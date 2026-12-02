@@ -3,7 +3,7 @@
 use std::io::{self, Read as _};
 use std::path::Path;
 
-use crate::cli::{Command, ImportCommand, LinkArgs, ProjectCommand, SprintCommand, StatusCommand, WorkflowCommand};
+use crate::cli::{Command, ImportCommand, LinkArgs, ProjectCommand, RenderCommand, SprintCommand, StatusCommand, WorkflowCommand};
 use crate::doctor;
 use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
@@ -472,6 +472,34 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 Ok(i18n::snapshot_written(lang, &path.display().to_string()))
             }
         }
+        Command::Render(arguments) => {
+            let outcome = match arguments.command {
+                RenderCommand::Wbs {
+                    out,
+                    jql,
+                    from,
+                    to,
+                    all,
+                    width,
+                } => crate::viz::png::render_wbs(
+                    store,
+                    crate::viz::png::WbsRenderOptions {
+                        out: &out,
+                        jql: &jql,
+                        from: from.as_deref(),
+                        to: to.as_deref(),
+                        all,
+                        width,
+                    },
+                    lang,
+                )?,
+                RenderCommand::Burndown { id, out, width } => crate::viz::png::render_sprint_burndown(store, id, &out, width, lang)?,
+            };
+            if let Some(warning) = outcome.warning {
+                eprintln!("{warning}");
+            }
+            Ok(outcome.message)
+        }
         Command::Tui(_) => Err(AppError::Internal("the TUI must be run by the terminal entry point".to_owned())),
     }
 }
@@ -506,6 +534,7 @@ pub fn writes_database(command: &Command) -> bool {
         | Command::Export(_)
         | Command::Backup(_)
         | Command::Snapshot(_)
+        | Command::Render(_)
         | Command::Tui(_) => false,
     }
 }

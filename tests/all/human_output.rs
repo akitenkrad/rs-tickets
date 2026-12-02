@@ -2,6 +2,14 @@ use tempfile::TempDir;
 
 use crate::support::{create_project, json, run, run_human, text};
 
+fn compact_table(value: &str) -> String {
+    value
+        .lines()
+        .map(|line| line.split('|').map(str::trim).collect::<Vec<_>>().join(" | "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn populated_issue() -> (TempDir, std::path::PathBuf) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
@@ -286,6 +294,7 @@ fn human_project_show_renders_english_and_japanese_tables() {
     ));
 
     let english = text(&run_human(&db, "en", &["project", "show", "MYTASK"]));
+    let english_compact = compact_table(&english);
     for expected in [
         "MYTASK  MYTASK",
         "Issue types",
@@ -298,9 +307,10 @@ fn human_project_show_renders_english_and_japanese_tables() {
         "Required fields",
         "Task | due_date",
     ] {
-        assert!(english.contains(expected), "missing {expected:?}:\n{english}");
+        assert!(english_compact.contains(expected), "missing {expected:?}:\n{english}");
     }
     let japanese = text(&run_human(&db, "ja", &["project", "show", "MYTASK"]));
+    let japanese_compact = compact_table(&japanese);
     for expected in [
         "MYTASK  MYTASK",
         "種別",
@@ -313,7 +323,7 @@ fn human_project_show_renders_english_and_japanese_tables() {
         "必須項目",
         "Task | due_date",
     ] {
-        assert!(japanese.contains(expected), "missing {expected:?}:\n{japanese}");
+        assert!(japanese_compact.contains(expected), "missing {expected:?}:\n{japanese}");
     }
 }
 
@@ -338,10 +348,16 @@ fn human_list_tree_stats_and_pick_use_localized_tables_and_due_marks() {
     ));
 
     let english = text(&run_human(&db, "en", &["list"]));
-    assert!(english.contains("Key | Type | Status | Priority | Due | Summary"), "{english}");
+    assert!(
+        compact_table(&english).contains("Key | Type | Status | Priority | Due | Summary"),
+        "{english}"
+    );
     assert!(english.contains("* 2026-12-02 today"), "{english}");
     let japanese = text(&run_human(&db, "ja", &["list"]));
-    assert!(japanese.contains("キー | 種別 | ステータス | 優先度 | 期限 | 件名"), "{japanese}");
+    assert!(
+        compact_table(&japanese).contains("キー | 種別 | ステータス | 優先度 | 期限 | 件名"),
+        "{japanese}"
+    );
     assert!(japanese.contains("* 2026-12-02 今日"), "{japanese}");
 
     let tree = text(&run_human(&db, "ja", &["list", "--tree"]));
@@ -350,10 +366,10 @@ fn human_list_tree_stats_and_pick_use_localized_tables_and_due_marks() {
     assert!(tree.contains("  MYTASK-1"), "{tree}");
 
     let stats = text(&run_human(&db, "ja", &["stats"]));
-    assert!(stats.contains("カテゴリ | 件数"), "{stats}");
-    assert!(stats.contains("期限切れ・今日期限の未完了 | 1"), "{stats}");
+    assert!(compact_table(&stats).contains("カテゴリ | 件数"), "{stats}");
+    assert!(compact_table(&stats).contains("期限切れ・今日期限の未完了 | 1"), "{stats}");
 
     let pick = text(&run_human(&db, "ja", &["pick", "Today"]));
-    assert!(pick.contains("キー | 種別 | ステータス | カテゴリ | 件名"), "{pick}");
-    assert!(pick.contains("MYTASK-1 | Task | To Do | new | Today"), "{pick}");
+    assert!(compact_table(&pick).contains("キー | 種別 | ステータス | カテゴリ | 件名"), "{pick}");
+    assert!(compact_table(&pick).contains("MYTASK-1 | Task | To Do | new | Today"), "{pick}");
 }

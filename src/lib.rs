@@ -17,4 +17,6 @@ pub mod output;
 pub(crate) mod query;
 pub mod snapshot;
 pub mod store;
+pub mod text;
 pub mod tui;
+pub mod viz;

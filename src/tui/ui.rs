@@ -1,15 +1,15 @@
 //! Ratatui rendering for the list, detail, and modal windows.
 
+use crate::i18n::{self, Lang};
+use crate::text::{pad_to_width, truncate_to_width};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
-use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+use term_graphics::image_cache::{ImageRegions, place_image};
 
-use crate::i18n::{self, Lang};
-
-use super::app::{App, CreateField, DateField, Modal, Row, Screen};
+use super::app::{App, CreateField, DateField, Modal, Row, Screen, SprintChoiceKind, SprintCreateField};
 
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
     let [header, content, footer] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(2)]).areas(frame.area());
@@ -17,6 +17,8 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     match app.screen() {
         Screen::List => draw_list(frame, app, content),
         Screen::Detail => draw_detail(frame, app, content),
+        Screen::Sprint => draw_sprint(frame, app, content),
+        Screen::Wbs => draw_wbs(frame, app, content),
     }
     draw_footer(frame, app, footer);
     if let Some(modal) = &app.modal {
@@ -26,8 +28,13 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
 
 fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let labels = i18n::tui_labels(app.lang);
-    let title = format!(" rs-tickets · {} ", labels.title);
-    let query = truncate_display(&format!("{}: {}", labels.query, app.query()), usize::from(area.width));
+    let screen_title = match app.screen() {
+        Screen::List | Screen::Detail => labels.title,
+        Screen::Sprint => labels.sprint,
+        Screen::Wbs => labels.wbs,
+    };
+    let title = format!(" rs-tickets · {screen_title} ");
+    let query = truncate_to_width(&format!("{}: {}", labels.query, app.query()), usize::from(area.width));
     let count = format!("{} {}", app.rows().len(), labels.issues);
     frame.render_widget(
         Paragraph::new(vec![
@@ -39,6 +46,291 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ]),
         area,
     );
+}
+
+fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let labels = i18n::tui_labels(app.lang);
+    let [card, body] = Layout::vertical([Constraint::Length(5), Constraint::Fill(1)]).areas(area);
+    let (table, chart) = if body.width >= 100 {
+        let [table, chart] = Layout::horizontal([Constraint::Percentage(66), Constraint::Fill(1)]).areas(body);
+        (table, chart)
+    } else {
+        let [table, chart] = Layout::vertical([Constraint::Fill(1), Constraint::Length(8)]).areas(body);
+        (table, chart)
+    };
+    let card_width = usize::from(card.width.saturating_sub(2));
+    let card_lines = app
+        .selected_sprint()
+        .map_or_else(
+            || vec![Line::styled(labels.no_items, Style::new().fg(Color::DarkGray))],
+            |sprint| {
+                let (done, total) = app.selected_sprint_progress();
+                vec![
+                    Line::styled(
+                        format!("{} · {} · {}", sprint.name, i18n::sprint_state(app.lang, &sprint.state), sprint.project),
+                        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    ),
+                    Line::raw(format!(
+                        "{}: {} — {}    {}: {}",
+                        labels.period,
+                        sprint.start.as_deref().unwrap_or("-"),
+                        sprint.end.as_deref().unwrap_or("-"),
+                        labels.remaining,
+                        sprint.days_left.map_or_else(|| "-".to_owned(), |days| days.to_string())
+                    )),
+                    Line::raw(format!("{}: {}", labels.goal, sprint.goal)),
+                    Line::raw(format!("{}: {done}/{total}", labels.done_total)),
+                ]
+            },
+        )
+        .into_iter()
+        .map(|line| Line::from(truncate_to_width(&line.to_string(), card_width)))
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(card_lines).block(Block::new().borders(Borders::ALL)), card);
+
+    let mut table_lines = vec![Line::styled(
+        format!(
+            "   {} {} {} {}",
+            pad_to_width(i18n::query_labels(app.lang).key, 12),
+            pad_to_width(i18n::issue_labels(app.lang).status, 14),
+            pad_to_width(i18n::issue_labels(app.lang).due, 10),
+            labels.summary
+        ),
+        Style::new().fg(Color::DarkGray),
+    )];
+    let mut previous_parent = None::<&str>;
+    for (index, issue) in app.sprint_rows().iter().enumerate() {
+        if issue.parent.as_deref() != previous_parent {
+            previous_parent = issue.parent.as_deref();
+            let epic = previous_parent
+                .and_then(|key| app.issue_summary(key).map(|summary| format!("{key} · {summary}")))
+                .unwrap_or_else(|| i18n::query_labels(app.lang).no_epic.to_owned());
+            table_lines.push(Line::styled(
+                truncate_to_width(&format!("── {epic} "), usize::from(table.width.saturating_sub(2))),
+                Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            ));
+        }
+        let mark = if index == app.sprint_selected() { ">" } else { " " };
+        let pinned = if issue.pinned { "▶" } else { " " };
+        let text = truncate_to_width(
+            &format!(
+                "{mark}{pinned} {} {} {} {}",
+                pad_to_width(&issue.key, 12),
+                pad_to_width(&issue.status, 14),
+                pad_to_width(issue.due.as_deref().unwrap_or("-"), 10),
+                issue.summary
+            ),
+            usize::from(table.width.saturating_sub(2)),
+        );
+        let style = if index == app.sprint_selected() {
+            Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        } else {
+            category_style(&issue.category)
+        };
+        table_lines.push(Line::styled(text, style));
+    }
+    frame.render_widget(Paragraph::new(table_lines).block(Block::new().borders(Borders::ALL)), table);
+
+    let points = app.burndown_points();
+    let inner = Rect::new(
+        chart.x.saturating_add(1),
+        chart.y.saturating_add(1),
+        chart.width.saturating_sub(2),
+        chart.height.saturating_sub(2),
+    );
+    frame.render_widget(Block::new().borders(Borders::ALL).title(format!(" {} ", labels.burndown)), chart);
+    let versions = app
+        .sprint_rows()
+        .iter()
+        .map(|issue| (issue.key.clone(), issue.version))
+        .collect::<Vec<_>>();
+    let (ideal_label, actual_label) = match app.lang {
+        Lang::En => ("Ideal", "Actual"),
+        Lang::Ja => ("理想", "実績"),
+    };
+    let max = crate::viz::burndown::maximum(&points).ceil() as usize;
+    let axis_width = u16::try_from(max.to_string().len()).unwrap_or(u16::MAX).saturating_add(1).max(3);
+    let plot = Rect::new(
+        inner.x.saturating_add(axis_width),
+        inner.y.saturating_add(1),
+        inner.width.saturating_sub(axis_width),
+        inner.height.saturating_sub(2),
+    );
+    let mut cache = app.chart_images.borrow_mut();
+    if plot.width > 1
+        && plot.height > 1
+        && let Some(protocol) = cache.burndown_protocol(
+            &app.graphics_detection,
+            &points,
+            &versions,
+            crate::clock::today().unwrap_or_else(|_| points.first().map_or_else(|| chrono::NaiveDate::MIN, |point| point.date)),
+            plot.width,
+            plot.height,
+        )
+    {
+        frame.render_widget(
+            Paragraph::new(format!("· {ideal_label}  • {actual_label}")),
+            Rect::new(inner.x, inner.y, inner.width, 1),
+        );
+        draw_burndown_terminal_axes(frame, &points, inner, plot, max);
+        let mut regions = ImageRegions::new();
+        regions.push(place_image(frame.buffer_mut(), protocol, plot));
+        debug_assert!(regions.intersects(plot));
+    } else {
+        let chart_text = crate::viz::burndown::render_burndown_text_with_labels(
+            &points,
+            usize::from(inner.width),
+            usize::from(inner.height),
+            ideal_label,
+            actual_label,
+        );
+        frame.render_widget(Paragraph::new(chart_text), inner);
+    }
+}
+
+fn draw_burndown_terminal_axes(frame: &mut Frame<'_>, points: &[crate::viz::burndown::BurndownPoint], inner: Rect, plot: Rect, max: usize) {
+    for tick in 0..=max {
+        let y = plot.y
+            + u16::try_from(crate::viz::burndown::point_y(tick as f64, max.max(1) as f64, f32::from(plot.height.saturating_sub(1))).round() as usize)
+                .unwrap_or(u16::MAX)
+                .min(plot.height.saturating_sub(1));
+        frame.render_widget(
+            Paragraph::new(tick.to_string()).alignment(Alignment::Right),
+            Rect::new(inner.x, y, plot.x.saturating_sub(inner.x), 1),
+        );
+    }
+    let mut dates = vec![' '; usize::from(inner.width)];
+    for (index, point) in points.iter().enumerate() {
+        let offset = crate::viz::burndown::point_x(index, points.len(), f32::from(plot.width.saturating_sub(1))).round() as usize;
+        let column = usize::from(plot.x.saturating_sub(inner.x)) + offset;
+        let label = format!("{:02}", chrono::Datelike::day(&point.date));
+        let start = column.saturating_sub(1).min(dates.len().saturating_sub(label.len()));
+        for (position, character) in label.chars().enumerate() {
+            dates[start + position] = character;
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(dates.into_iter().collect::<String>()),
+        Rect::new(inner.x, inner.y + inner.height.saturating_sub(1), inner.width, 1),
+    );
+}
+
+fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let labels = i18n::tui_labels(app.lang);
+    let left_width = area.width.min(48).min(area.width.saturating_sub(20));
+    let [left, right] = Layout::horizontal([Constraint::Length(left_width), Constraint::Fill(1)]).areas(area);
+    let [right_header, right_rows, right_footer] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(right);
+    let [left_header, left_rows, left_footer] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(left);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::styled(labels.wbs, Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Line::raw(format!(
+                "{}  {}  {}",
+                i18n::wbs_number(app.lang),
+                i18n::query_labels(app.lang).key,
+                labels.summary
+            )),
+        ]),
+        left_header,
+    );
+
+    let left_lines = app
+        .wbs_rows()
+        .iter()
+        .enumerate()
+        .take(usize::from(left_rows.height))
+        .map(|(index, row)| {
+            let selected = index == app.wbs_selected();
+            let text = truncate_to_width(
+                &format!(
+                    "{} {} {} {}",
+                    if selected { ">" } else { " " },
+                    pad_to_width(app.wbs_numbers().get(index).map_or("", String::as_str), 6),
+                    pad_to_width(&row.key, 11),
+                    row.summary
+                ),
+                usize::from(left_rows.width),
+            );
+            Line::styled(
+                text,
+                if selected {
+                    Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+                } else {
+                    Style::new()
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(left_lines), left_rows);
+
+    let window = app.wbs_window();
+    let span = (window.to - window.from).num_days() as f64 + 1.0;
+    let chart_width = usize::from(right_rows.width);
+    let mut months = vec![' '; chart_width];
+    let mut month_end = None::<usize>;
+    for tick in crate::viz::geometry::month_ticks(window.from, window.to) {
+        let column = ((tick.left / span) * chart_width as f64)
+            .floor()
+            .clamp(0.0, chart_width.saturating_sub(1) as f64) as usize;
+        let characters = tick.label.chars().collect::<Vec<_>>();
+        if column + characters.len() <= months.len() && month_end.is_none_or(|end| column > end) {
+            months[column..column + characters.len()].copy_from_slice(&characters);
+            month_end = Some(column + characters.len() - 1);
+        }
+    }
+    let mut weeks = vec![' '; chart_width];
+    let mut week_end = None::<usize>;
+    for tick in crate::viz::geometry::week_ticks(window.from, window.to, Some(chart_width / 6))
+        .into_iter()
+        .filter(|tick| tick.show_label)
+    {
+        let column = ((tick.left / span) * chart_width as f64)
+            .floor()
+            .clamp(0.0, chart_width.saturating_sub(1) as f64) as usize;
+        let characters = tick.label.chars().collect::<Vec<_>>();
+        if column + characters.len() <= weeks.len() && week_end.is_none_or(|end| column > end) {
+            weeks[column..column + characters.len()].copy_from_slice(&characters);
+            week_end = Some(column + characters.len() - 1);
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::raw(months.into_iter().collect::<String>()),
+            Line::raw(weeks.into_iter().collect::<String>()),
+        ]),
+        right_header,
+    );
+    let items = app
+        .wbs_rows()
+        .iter()
+        .map(|row| crate::viz::gantt::GanttItem {
+            key: row.key.clone(),
+            version: row.version,
+            start: row.start.as_deref().and_then(crate::viz::geometry::parse_day),
+            due: row.due.as_deref().and_then(crate::viz::geometry::parse_day),
+            category: row.category.clone(),
+            is_epic: row.hierarchy == 1,
+        })
+        .collect::<Vec<_>>();
+    let today = crate::clock::today().unwrap_or(window.from);
+    let mut cache = app.chart_images.borrow_mut();
+    if let Some(protocol) = cache.gantt_protocol(&app.graphics_detection, &items, window, today, right_rows.width, right_rows.height) {
+        let mut regions = ImageRegions::new();
+        regions.push(place_image(frame.buffer_mut(), protocol, right_rows));
+        debug_assert!(regions.intersects(right_rows));
+    } else {
+        let chart_lines = crate::viz::gantt::render_gantt_text(&items, window, today, chart_width)
+            .into_iter()
+            .take(usize::from(right_rows.height))
+            .map(Line::raw)
+            .collect::<Vec<_>>();
+        frame.render_widget(Paragraph::new(chart_lines), right_rows);
+    }
+    frame.render_widget(
+        Paragraph::new(format!("{}: {} — {}", labels.period, window.from, window.to)),
+        right_footer,
+    );
+    frame.render_widget(Paragraph::new(labels.tabs), left_footer);
 }
 
 fn draw_list(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -58,7 +350,7 @@ fn draw_list(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .take(height)
             .map(|row| {
                 let selected = app.selected_key() == Some(row.key.as_str());
-                let text = truncate_display(&format_row(app, row, selected), width);
+                let text = truncate_to_width(&format_row(app, row, selected), width);
                 let mut style = match row.due_state {
                     "overdue" => Style::new().fg(Color::Red),
                     "today" => Style::new().fg(Color::Yellow),
@@ -72,9 +364,33 @@ fn draw_list(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .collect()
     };
     frame.render_widget(Paragraph::new(lines), area);
+    let selected = app
+        .selected_key()
+        .and_then(|key| app.rows().iter().position(|row| row.key == key))
+        .unwrap_or(0);
+    let offset = selected.saturating_sub(usize::from(area.height).saturating_sub(1));
+    let today = crate::clock::today().unwrap_or(chrono::NaiveDate::MIN);
+    let mut cache = app.chart_images.borrow_mut();
+    let mut regions = ImageRegions::new();
+    for (line, row) in app.rows().iter().skip(offset).take(usize::from(area.height)).enumerate() {
+        let Some(counts) = row.progress.filter(|counts| counts.done + counts.in_progress + counts.not_started > 0) else {
+            continue;
+        };
+        let columns = 10_u16.min(area.width);
+        if let Some(protocol) = cache.progress_protocol(&app.graphics_detection, (row.key.clone(), row.version), counts, today, columns) {
+            let image_area = Rect::new(
+                area.x + area.width.saturating_sub(columns),
+                area.y + u16::try_from(line).unwrap_or(u16::MAX),
+                columns,
+                1,
+            );
+            regions.push(place_image(frame.buffer_mut(), protocol, image_area));
+        }
+    }
 }
 
 fn format_row(app: &App, row: &Row, selected: bool) -> String {
+    const TREE_WIDTH: usize = 20;
     const TYPE_WIDTH: usize = 9;
     const STATUS_WIDTH: usize = 13;
     const PRIORITY_WIDTH: usize = 7;
@@ -94,20 +410,20 @@ fn format_row(app: &App, row: &Row, selected: bool) -> String {
     };
     let priority = row.priority.as_deref().unwrap_or("-");
     let due = row.due.as_deref().unwrap_or("-");
-    let issue_type = fit_display(&row.issue_type, TYPE_WIDTH);
-    let status = fit_display(&format!("{pinned}{}", row.status), STATUS_WIDTH);
-    let priority = fit_display(priority, PRIORITY_WIDTH);
-    let due = fit_display(&format!("{due_mark}{due}"), DUE_WIDTH);
+    let tree = pad_to_width(&format!("{}{branch} {}", "  ".repeat(row.depth), row.key), TREE_WIDTH);
+    let issue_type = pad_to_width(&row.issue_type, TYPE_WIDTH);
+    let status = pad_to_width(&format!("{pinned}{}", row.status), STATUS_WIDTH);
+    let priority = pad_to_width(priority, PRIORITY_WIDTH);
+    let due = pad_to_width(&format!("{due_mark}{due}"), DUE_WIDTH);
     let progress = row
         .progress
-        .filter(|(_, total)| *total > 0)
-        .map_or_else(String::new, |(done, total)| format!(" {done}/{total}"));
-    format!(
-        "{cursor} {}{branch} {}  {issue_type} {status} {priority} {due}  {}{progress}",
-        "  ".repeat(row.depth),
-        row.key,
-        row.summary
-    )
+        .filter(|counts| counts.done + counts.in_progress + counts.not_started > 0)
+        .map_or_else(String::new, |counts| {
+            let total = counts.done + counts.in_progress + counts.not_started;
+            let bar = crate::viz::progress::render_progress_text(counts, 10);
+            format!(" {}/{total} {bar}", counts.done)
+        });
+    format!("{cursor}{tree} {issue_type} {status} {priority} {due}  {}{progress}", row.summary)
 }
 
 fn category_style(category: &str) -> Style {
@@ -220,12 +536,14 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let help = match app.screen() {
         Screen::List => labels.list_help,
         Screen::Detail => labels.detail_help,
+        Screen::Sprint => labels.sprint_help,
+        Screen::Wbs => labels.wbs_help,
     };
     let status = app.status_message().unwrap_or("");
     frame.render_widget(
         Paragraph::new(vec![
-            Line::styled(truncate_display(status, usize::from(area.width)), Style::new().fg(Color::Yellow)),
-            Line::styled(truncate_display(help, usize::from(area.width)), Style::new().fg(Color::DarkGray)),
+            Line::styled(truncate_to_width(status, usize::from(area.width)), Style::new().fg(Color::Yellow)),
+            Line::styled(truncate_to_width(help, usize::from(area.width)), Style::new().fg(Color::DarkGray)),
         ]),
         area,
     );
@@ -286,6 +604,35 @@ fn draw_modal(frame: &mut Frame<'_>, lang: Lang, modal: &Modal) {
             ],
             8,
         ),
+        Modal::SprintCreate {
+            name,
+            start,
+            end,
+            goal,
+            field,
+        } => (
+            labels.sprint_create,
+            vec![
+                modal_field(labels.sprint_name, name, matches!(field, SprintCreateField::Name)),
+                modal_field(i18n::issue_labels(lang).start, start, matches!(field, SprintCreateField::Start)),
+                modal_field(i18n::issue_labels(lang).due, end, matches!(field, SprintCreateField::End)),
+                modal_field(labels.goal, goal, matches!(field, SprintCreateField::Goal)),
+                Line::styled(labels.create_hint, Style::new().fg(Color::DarkGray)),
+            ],
+            7,
+        ),
+        Modal::SprintChoice { kind, options, selected, .. } => (
+            match kind {
+                SprintChoiceKind::Complete(_) => labels.carry_over,
+                SprintChoiceKind::Move => labels.move_issue,
+            },
+            options
+                .iter()
+                .enumerate()
+                .map(|(index, (label, _))| Line::raw(format!("{} {label}", if index == *selected { ">" } else { " " })))
+                .collect(),
+            (options.len() as u16 + 2).clamp(4, 14),
+        ),
     };
     let area = centered(frame.area(), 64, height);
     frame.render_widget(Clear, area);
@@ -310,34 +657,6 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
         width,
         height,
     )
-}
-
-fn truncate_display(value: &str, width: usize) -> String {
-    if value.width() <= width {
-        return value.to_owned();
-    }
-    if width == 0 {
-        return String::new();
-    }
-    let target = width.saturating_sub(1);
-    let mut used = 0;
-    let mut output = String::new();
-    for character in value.chars() {
-        let character_width = character.width().unwrap_or(0);
-        if used + character_width > target {
-            break;
-        }
-        used += character_width;
-        output.push(character);
-    }
-    output.push('…');
-    output
-}
-
-fn fit_display(value: &str, width: usize) -> String {
-    let value = truncate_display(value, width);
-    let padding = width.saturating_sub(value.width());
-    format!("{value}{}", " ".repeat(padding))
 }
 
 fn display_time(value: &str) -> String {

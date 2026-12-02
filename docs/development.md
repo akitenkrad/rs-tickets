@@ -36,6 +36,7 @@ Integration tests always point the application at a temporary database. They nev
 | `src/doctor.rs` | Run database integrity checks and format their results |
 | `src/store/` | Resolve the database path, configure SQLite, migrate schemas, and run transactional persistence operations |
 | `src/tui/` | Keep TUI state and key handling separate from ratatui drawing, editor suspension, and the terminal event loop |
+| `src/viz/` | Compute calendar geometry, draw the three pixel/text charts, cache terminal image protocols, and export PNG files |
 | `tests/all/` | Exercise the CLI and store through one integration-test executable |
 | `tests/perf/` | Measure the release-build list query with 4,000 issues |
 
@@ -133,3 +134,16 @@ TUI integration tests construct `App` over temporary databases, send its termina
 | `tui_detail.rs` | Fields, minimally styled Markdown, comments, history, scrolling, Japanese labels, and return-to-list behavior | `detail_draws_fields_markdown_comments_and_history_in_english`, `detail_uses_japanese_labels_scrolls_and_q_returns_to_list` |
 | `tui_actions.rs` | Transition, date validation/editing, creation, description/comment editors, `tui` actor, configured snapshots, unchanged content, temporary-file cleanup, optimistic conflict, and reload | `status_dates_and_creation_write_as_tui_and_update_snapshot`, `date_dialog_rejects_start_after_due_without_writing`, `description_and_comment_use_editor_arguments_remove_temp_files_and_record_tui_actor`, `unchanged_editor_content_does_not_write`, `optimistic_conflict_reports_reload_message_and_refreshes_issue` |
 | `tui_refresh.rs` | Two-second max-event-id polling, forced refresh, external transition, and preservation of selection and expansion | `periodic_revision_check_reloads_only_after_change_and_preserves_selection_and_expansion`, `r_forces_refresh_and_all_documented_non_modal_keys_are_accepted` |
+
+## P7 test coverage
+
+All terminal integration tests use the text fallback through `TestBackend`. Pixel tests inspect deterministic `tiny-skia` pixels, while PNG tests write only beneath temporary directories.
+
+| Plan §9.5 file | Covered behavior | Integration tests |
+|---|---|---|
+| `viz_geometry.rs` | All 29 `wbs.test.mjs` cases, with percentage positions expressed as fractional days | `parse_day_reads_a_calendar_day_and_rejects_invalid_input` through `span_days_counts_both_ends` |
+| `viz_pixels.rs` | Fractional day edges, exact cell-height rows, today/weekend/week lines, overdue color, burndown ideal/actual marks, image-cache reuse, version/today invalidation, and graphics-off behavior | `gantt_pixels_keep_fractional_day_edges_and_row_cell_height`, `gantt_pixels_draw_today_weekends_week_boundaries_and_overdue`, `gantt_rows_use_exactly_one_cell_height_each`, `burndown_pixels_include_ideal_endpoints_and_actual_points`, `image_cache_key_reuses_unchanged_issues_and_changes_for_version_or_today`, `graphics_off_never_builds_an_image` |
+| `viz_text.rs` | Gantt, burndown, and three-state progress text rendered through `TestBackend` | `text_gantt_has_bars_points_clipping_and_today`, `text_burndown_uses_actual_points_and_an_ideal_line`, `text_progress_uses_three_segments_and_exact_display_width` |
+| `tui_sprint.rs` | Localized text layout, sprint switching/sorting, create/start/complete/membership writes, `tui` actor, and snapshots | `sprint_screen_draws_card_issue_table_and_text_burndown_in_both_languages`, `sprint_create_start_complete_and_membership_use_tui_actor_and_snapshot`, `sprint_brackets_switch_cards_and_o_cycles_sorting` |
+| `tui_wbs.rs` | Localized text layout, WBS numbering, window movement/scales/all/today, date writes, and screen cycling | `wbs_screen_draws_terminal_headings_numbers_and_text_gantt`, `wbs_moves_zooms_shows_all_and_returns_to_today`, `wbs_date_edit_writes_through_store_with_tui_actor`, `tab_cycles_list_sprint_and_wbs` |
+| `render.rs` | WBS and burndown PNG dimensions, missing-font warning with exit 0, same-directory temporary cleanup, and an optional environment-provided font | `render_wbs_writes_requested_width_atomically_without_a_font`, `render_burndown_writes_a_png_with_requested_width`, `render_uses_an_optional_test_font_when_available` |

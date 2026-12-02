@@ -36,6 +36,7 @@ cargo test --locked --offline
 | `src/doctor.rs` | DB の整合性検査と結果の整形 |
 | `src/store/` | DB パスの解決，SQLite の設定，スキーマ移行，トランザクション内の永続化操作 |
 | `src/tui/` | TUI の状態・キー処理を，ratatui 描画・エディタ用の端末切り替え・イベントループから分離 |
+| `src/viz/` | 暦日の座標計算，3 図の画像版・文字版，端末画像のキャッシュ，PNG 書き出し |
 | `tests/all/` | 1 つの結合テスト実行ファイルから CLI と store を検査 |
 | `tests/perf/` | 4,000 件で release ビルドの一覧検索時間を計測 |
 
@@ -133,3 +134,16 @@ TUI の結合テストは，一時 DB 上で `App` を作り，端末に依存�
 | `tui_detail.rs` | 項目，Markdown の最低限の装飾，コメント，履歴，スクロール，日本語ラベル，一覧への復帰 | `detail_draws_fields_markdown_comments_and_history_in_english`，`detail_uses_japanese_labels_scrolls_and_q_returns_to_list` |
 | `tui_actions.rs` | 遷移，日付の検査・編集，作成，説明・コメントのエディタ，`tui` actor，設定済みスナップショット，無変更，一時ファイル除去，楽観ロック競合，再読込 | `status_dates_and_creation_write_as_tui_and_update_snapshot`，`date_dialog_rejects_start_after_due_without_writing`，`description_and_comment_use_editor_arguments_remove_temp_files_and_record_tui_actor`，`unchanged_editor_content_does_not_write`，`optimistic_conflict_reports_reload_message_and_refreshes_issue` |
 | `tui_refresh.rs` | 2 秒ごとの最大 event id 検査，強制再読込，外部遷移，選択・開閉の保持 | `periodic_revision_check_reloads_only_after_change_and_preserves_selection_and_expansion`，`r_forces_refresh_and_all_documented_non_modal_keys_are_accepted` |
+
+## P7 のテスト対応
+
+端末の結合テストはすべて，`TestBackend` で文字版を描きます．画素テストは決定的な `tiny-skia` の画素を調べ，PNG のテストは一時ディレクトリの下だけへ書きます．
+
+| 計画書 §9.5 のファイル | 観点 | 結合テスト |
+|---|---|---|
+| `viz_geometry.rs` | `wbs.test.mjs` の29ケース全て．% の位置は窓左端からの小数の日数に置換 | `parse_day_reads_a_calendar_day_and_rejects_invalid_input` から `span_days_counts_both_ends` |
+| `viz_pixels.rs` | 小数の日境界，セル高と一致する行，今日・週末・週境界，期限切れ色，バーンダウンの理想線・実績点，画像キャッシュの再利用，version・今日による無効化，画像無効時の非構築 | `gantt_pixels_keep_fractional_day_edges_and_row_cell_height`，`gantt_pixels_draw_today_weekends_week_boundaries_and_overdue`，`gantt_rows_use_exactly_one_cell_height_each`，`burndown_pixels_include_ideal_endpoints_and_actual_points`，`image_cache_key_reuses_unchanged_issues_and_changes_for_version_or_today`，`graphics_off_never_builds_an_image` |
+| `viz_text.rs` | `TestBackend` に描くガント，バーンダウン，3状態の進捗 | `text_gantt_has_bars_points_clipping_and_today`，`text_burndown_uses_actual_points_and_an_ideal_line`，`text_progress_uses_three_segments_and_exact_display_width` |
+| `tui_sprint.rs` | 日本語・英語の文字版，切り替え・並べ替え，作成・開始・終了・出し入れ，`tui` actor，スナップショット | `sprint_screen_draws_card_issue_table_and_text_burndown_in_both_languages`，`sprint_create_start_complete_and_membership_use_tui_actor_and_snapshot`，`sprint_brackets_switch_cards_and_o_cycles_sorting` |
+| `tui_wbs.rs` | 日本語の文字版，WBS番号，窓の移動・段・全期間・今日，日付書き込み，画面切り替え | `wbs_screen_draws_terminal_headings_numbers_and_text_gantt`，`wbs_moves_zooms_shows_all_and_returns_to_today`，`wbs_date_edit_writes_through_store_with_tui_actor`，`tab_cycles_list_sprint_and_wbs` |
+| `render.rs` | WBS・バーンダウン PNG の寸法，フォントなしの警告と終了コード0，同じディレクトリの一時ファイル除去，環境変数で与えたフォントの条件付き経路 | `render_wbs_writes_requested_width_atomically_without_a_font`，`render_burndown_writes_a_png_with_requested_width`，`render_uses_an_optional_test_font_when_available` |

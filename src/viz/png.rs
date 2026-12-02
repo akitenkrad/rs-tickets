@@ -1,0 +1,338 @@
+//! PNG export with optional TrueType headings and atomic replacement.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use term_graphics::graphics::CellPixels;
+use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
+
+use crate::config;
+use crate::error::{AppError, AppResult};
+use crate::i18n::{self, Lang};
+use crate::store::Store;
+
+use super::burndown::{BurndownPoint, maximum, point_x, point_y, render_burndown};
+use super::gantt::{GanttItem, render_gantt};
+use super::geometry::{DateSpan, Window, gantt_window, month_ticks, parse_day};
+use super::palette;
+
+const DEFAULT_FONT: &str = "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc";
+
+pub struct RenderOutcome {
+    pub message: String,
+    pub warning: Option<String>,
+}
+
+pub struct WbsRenderOptions<'a> {
+    pub out: &'a Path,
+    pub jql: &'a str,
+    pub from: Option<&'a str>,
+    pub to: Option<&'a str>,
+    pub all: bool,
+    pub width: u32,
+}
+
+pub fn render_wbs(store: &Store, options: WbsRenderOptions<'_>, lang: Lang) -> AppResult<RenderOutcome> {
+    let WbsRenderOptions {
+        out,
+        jql,
+        from,
+        to,
+        all,
+        width,
+    } = options;
+    if width == 0 {
+        return Err(AppError::Invalid("PNG width must be greater than zero".to_owned()));
+    }
+    let tree = store.issue_tree(jql, None, false)?;
+    let mut issues = Vec::new();
+    let mut numbers = Vec::new();
+    for (group_index, group) in tree.groups.into_iter().enumerate() {
+        let top = (group_index + 1).to_string();
+        if let Some(mut epic) = group.epic {
+            let dates = group
+                .tasks
+                .iter()
+                .flat_map(|task| std::iter::once(&task.issue).chain(task.subtasks.iter()))
+                .flat_map(|issue| [issue.start.as_deref(), issue.due.as_deref()])
+                .flatten()
+                .filter_map(parse_day)
+                .collect::<Vec<_>>();
+            if epic.start.is_none() {
+                epic.start = dates.iter().min().map(ToString::to_string);
+            }
+            if epic.due.is_none() {
+                epic.due = dates.iter().max().map(ToString::to_string);
+            }
+            issues.push(epic);
+            numbers.push(top.clone());
+        }
+        for (task_index, task) in group.tasks.into_iter().enumerate() {
+            let middle = format!("{top}.{}", task_index + 1);
+            issues.push(task.issue);
+            numbers.push(middle.clone());
+            for (subtask_index, subtask) in task.subtasks.into_iter().enumerate() {
+                issues.push(subtask);
+                numbers.push(format!("{middle}.{}", subtask_index + 1));
+            }
+        }
+    }
+    let items = issues
+        .iter()
+        .map(|issue| GanttItem {
+            key: issue.key.clone(),
+            version: issue.version,
+            start: issue.start.as_deref().and_then(parse_day),
+            due: issue.due.as_deref().and_then(parse_day),
+            category: issue.category.clone(),
+            is_epic: issue.hierarchy == 1,
+        })
+        .collect::<Vec<_>>();
+    let today = crate::clock::today()?;
+    let window = match (from, to) {
+        (Some(from), Some(to)) => Window {
+            from: parse_day(from).ok_or_else(|| AppError::Invalid(format!("invalid date {from}")))?,
+            to: parse_day(to).ok_or_else(|| AppError::Invalid(format!("invalid date {to}")))?,
+        },
+        (None, None) => {
+            let spans = items.iter().map(|item| DateSpan::new(item.start, item.due)).collect::<Vec<_>>();
+            gantt_window(if all { "all" } else { "3m" }, today, &spans)
+        }
+        _ => return Err(AppError::Invalid("both --from and --to are required".to_owned())),
+    };
+    if window.to < window.from {
+        return Err(AppError::Invalid("--from must not be after --to".to_owned()));
+    }
+
+    let left_width = (width / 3).clamp(180, 420).min(width.saturating_sub(1));
+    let chart_width = width.saturating_sub(left_width).max(1);
+    let row_height = 24_u32;
+    let header = 64_u32;
+    let footer = 32_u32;
+    let rows = u32::try_from(items.len()).unwrap_or(u32::MAX).max(1);
+    let height = header.saturating_add(rows.saturating_mul(row_height)).saturating_add(footer);
+    let mut pixmap = Pixmap::new(width, height).ok_or_else(|| AppError::Internal("PNG dimensions are too large".to_owned()))?;
+    pixmap.fill(color(palette::BACKGROUND));
+    let chart = render_gantt(&items, window, today, chart_width, CellPixels::new(8, row_height as u16));
+    pixmap.draw_pixmap(
+        left_width as i32,
+        header as i32,
+        chart.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+
+    let (font, warning) = font_for_database(store.path(), lang)?;
+    if let Some(font) = font.as_ref() {
+        draw_text(&mut pixmap, font, i18n::render_wbs_title(lang), 16.0, 35.0, 24.0, palette::DONE);
+        for tick in month_ticks(window.from, window.to) {
+            let span = (window.to - window.from).num_days() as f32 + 1.0;
+            let x = left_width as f32 + tick.left as f32 * chart_width as f32 / span;
+            draw_text(&mut pixmap, font, &tick.label, x + 2.0, 58.0, 13.0, palette::IDEAL);
+        }
+        for (index, issue) in issues.iter().enumerate() {
+            let baseline = header as f32 + index as f32 * row_height as f32 + 17.0;
+            draw_text(
+                &mut pixmap,
+                font,
+                &format!("{}  {}  {}", numbers[index], issue.key, issue.summary),
+                12.0,
+                baseline,
+                14.0,
+                palette::IDEAL,
+            );
+        }
+        draw_text(
+            &mut pixmap,
+            font,
+            &format!("{} — {}", window.from, window.to),
+            left_width as f32 + 4.0,
+            height as f32 - 9.0,
+            13.0,
+            palette::IDEAL,
+        );
+    }
+    write_png_atomic(out, &pixmap)?;
+    Ok(RenderOutcome {
+        message: i18n::render_written(lang, &out.display().to_string()),
+        warning,
+    })
+}
+
+pub fn render_sprint_burndown(store: &Store, sprint_id: i64, out: &Path, width: u32, lang: Lang) -> AppResult<RenderOutcome> {
+    if width == 0 {
+        return Err(AppError::Invalid("PNG width must be greater than zero".to_owned()));
+    }
+    let report = store.burndown(sprint_id)?;
+    let points = report
+        .days
+        .iter()
+        .map(|day| {
+            Ok(BurndownPoint::new(
+                parse_day(&day.date).ok_or_else(|| AppError::Internal(format!("invalid stored date {}", day.date)))?,
+                day.remaining as f64,
+            ))
+        })
+        .collect::<AppResult<Vec<_>>>()?;
+    let header = 88_u32;
+    let footer = 64_u32;
+    let left_margin = 64_u32.min(width.saturating_sub(1));
+    let right_margin = 24_u32.min(width.saturating_sub(left_margin).saturating_sub(1));
+    let chart_width = width.saturating_sub(left_margin).saturating_sub(right_margin).max(1);
+    let chart_height = (chart_width * 3 / 8).clamp(180, 480);
+    let height = header + chart_height + footer;
+    let mut pixmap = Pixmap::new(width, height).ok_or_else(|| AppError::Internal("PNG dimensions are too large".to_owned()))?;
+    pixmap.fill(color(palette::BACKGROUND));
+    let chart = render_burndown(&points, chart_width, chart_height);
+    pixmap.draw_pixmap(
+        left_margin as i32,
+        header as i32,
+        chart.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    let (font, warning) = font_for_database(store.path(), lang)?;
+    if let Some(font) = font.as_ref() {
+        draw_text(
+            &mut pixmap,
+            font,
+            &format!("{} — {}", report.sprint.name, i18n::render_burndown_title(lang)),
+            16.0,
+            36.0,
+            24.0,
+            palette::DONE,
+        );
+        let (ideal, actual, count) = match lang {
+            Lang::En => ("Ideal", "Actual", "Count"),
+            Lang::Ja => ("理想", "実績", "件数"),
+        };
+        draw_text(&mut pixmap, font, &format!("· {ideal}"), 16.0, 68.0, 14.0, palette::IDEAL);
+        draw_text(&mut pixmap, font, &format!("● {actual}"), 112.0, 68.0, 14.0, palette::ACTUAL);
+        draw_text(&mut pixmap, font, count, 8.0, header as f32 - 4.0, 13.0, palette::AXIS);
+        let max = maximum(&points).ceil() as usize;
+        for tick in 0..=max {
+            let y = header as f32 + point_y(tick as f64, max.max(1) as f64, chart_height.saturating_sub(1) as f32);
+            draw_text(&mut pixmap, font, &tick.to_string(), 12.0, y + 5.0, 13.0, palette::AXIS);
+        }
+        for (index, point) in points.iter().enumerate() {
+            let x = left_margin as f32 + point_x(index, points.len(), chart_width.saturating_sub(1) as f32);
+            draw_text(
+                &mut pixmap,
+                font,
+                &point.date.format("%m/%d").to_string(),
+                (x - 16.0).max(0.0),
+                header as f32 + chart_height as f32 + 20.0,
+                12.0,
+                palette::AXIS,
+            );
+        }
+    }
+    write_png_atomic(out, &pixmap)?;
+    Ok(RenderOutcome {
+        message: i18n::render_written(lang, &out.display().to_string()),
+        warning,
+    })
+}
+
+fn font_for_database(database: &Path, lang: Lang) -> AppResult<(Option<Vec<u8>>, Option<String>)> {
+    let configured = config::load(database)?.render.font;
+    let path = PathBuf::from(configured.unwrap_or_else(|| DEFAULT_FONT.to_owned()));
+    match fs::read(&path) {
+        Ok(bytes) if ttf_parser::Face::parse(&bytes, 0).is_ok() => Ok((Some(bytes), None)),
+        _ => Ok((None, Some(i18n::render_font_warning(lang, &path.display().to_string())))),
+    }
+}
+
+fn write_png_atomic(path: &Path, pixmap: &Pixmap) -> AppResult<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("chart.png");
+    let temporary = parent.join(format!(".{name}.tmp-{}", std::process::id()));
+    let result = image::save_buffer_with_format(
+        &temporary,
+        pixmap.data(),
+        pixmap.width(),
+        pixmap.height(),
+        image::ColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .map_err(|error| AppError::Internal(format!("PNG: {error}")))
+    .and_then(|()| fs::rename(&temporary, path).map_err(AppError::from));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn draw_text(pixmap: &mut Pixmap, bytes: &[u8], text: &str, mut x: f32, baseline: f32, pixels: f32, rgba: [u8; 4]) {
+    let Ok(face) = ttf_parser::Face::parse(bytes, 0) else { return };
+    let scale = pixels / f32::from(face.units_per_em());
+    for character in text.chars() {
+        let Some(glyph) = face.glyph_index(character) else {
+            x += pixels * 0.55;
+            continue;
+        };
+        let mut builder = GlyphBuilder {
+            path: PathBuilder::new(),
+            x,
+            baseline,
+            scale,
+        };
+        if face.outline_glyph(glyph, &mut builder).is_some()
+            && let Some(path) = builder.path.finish()
+        {
+            let mut paint = Paint::default();
+            paint.set_color(color(rgba));
+            paint.anti_alias = true;
+            pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+        x += f32::from(face.glyph_hor_advance(glyph).unwrap_or(face.units_per_em() / 2)) * scale;
+    }
+}
+
+struct GlyphBuilder {
+    path: PathBuilder,
+    x: f32,
+    baseline: f32,
+    scale: f32,
+}
+
+impl ttf_parser::OutlineBuilder for GlyphBuilder {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.path.move_to(self.x + x * self.scale, self.baseline - y * self.scale);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.path.line_to(self.x + x * self.scale, self.baseline - y * self.scale);
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.path.quad_to(
+            self.x + x1 * self.scale,
+            self.baseline - y1 * self.scale,
+            self.x + x * self.scale,
+            self.baseline - y * self.scale,
+        );
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.path.cubic_to(
+            self.x + x1 * self.scale,
+            self.baseline - y1 * self.scale,
+            self.x + x2 * self.scale,
+            self.baseline - y2 * self.scale,
+            self.x + x * self.scale,
+            self.baseline - y * self.scale,
+        );
+    }
+
+    fn close(&mut self) {
+        self.path.close();
+    }
+}
+
+fn color(rgba: [u8; 4]) -> tiny_skia::Color {
+    tiny_skia::Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3])
+}

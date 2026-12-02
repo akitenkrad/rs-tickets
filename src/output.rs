@@ -89,66 +89,74 @@ pub fn issue(issue: &IssueView, lang: Lang) -> AppResult<String> {
 pub fn project(project: &ProjectView, lang: Lang) -> String {
     let labels = i18n::project_labels(lang);
     let mut lines = vec![format!("{}  {}", project.key, project.name), format!("{}:", labels.issue_types)];
-    lines.push(format!("{} | {} | {}", labels.name, labels.hierarchy, labels.aliases));
-    lines.extend(
-        project
-            .issue_types
-            .iter()
-            .map(|issue_type| format!("{} | {} | {}", issue_type.name, issue_type.hierarchy, optional_join(&issue_type.aliases))),
-    );
+    let mut rows = vec![vec![labels.name.to_owned(), labels.hierarchy.to_owned(), labels.aliases.to_owned()]];
+    rows.extend(project.issue_types.iter().map(|issue_type| {
+        vec![
+            issue_type.name.clone(),
+            issue_type.hierarchy.to_string(),
+            optional_join(&issue_type.aliases),
+        ]
+    }));
+    lines.extend(crate::text::format_table(&rows));
     lines.push(format!("{}:", labels.statuses));
-    lines.push(format!("{} | {} | {} | {}", labels.name, labels.category, labels.position, labels.pinned));
-    lines.extend(
-        project
-            .statuses
-            .iter()
-            .map(|status| format!("{} | {} | {} | {}", status.name, status.category, status.position, status.pinned)),
-    );
+    let mut rows = vec![vec![
+        labels.name.to_owned(),
+        labels.category.to_owned(),
+        labels.position.to_owned(),
+        labels.pinned.to_owned(),
+    ]];
+    rows.extend(project.statuses.iter().map(|status| {
+        vec![
+            status.name.clone(),
+            status.category.clone(),
+            status.position.to_string(),
+            status.pinned.to_string(),
+        ]
+    }));
+    lines.extend(crate::text::format_table(&rows));
     lines.push(format!("{}:", labels.transitions));
-    lines.push(format!("{} | {} | {}", labels.from, labels.to, labels.transition_name));
+    let mut rows = vec![vec![labels.from.to_owned(), labels.to.to_owned(), labels.transition_name.to_owned()]];
+    rows.extend(project.transitions.iter().map(|transition| {
+        vec![
+            optional(transition.from.as_deref()).to_owned(),
+            transition.to.clone(),
+            optional(transition.name.as_deref()).to_owned(),
+        ]
+    }));
     if project.transitions.is_empty() {
-        lines.push("- | - | -".to_owned());
-    } else {
-        lines.extend(project.transitions.iter().map(|transition| {
-            format!(
-                "{} | {} | {}",
-                optional(transition.from.as_deref()),
-                transition.to,
-                optional(transition.name.as_deref())
-            )
-        }));
+        rows.push(vec!["-".into(), "-".into(), "-".into()]);
     }
+    lines.extend(crate::text::format_table(&rows));
     lines.push(format!("{}:", labels.required_fields));
-    lines.push(format!("{} | {}", labels.issue_type, labels.field));
+    let mut rows = vec![vec![labels.issue_type.to_owned(), labels.field.to_owned()]];
+    rows.extend(
+        project
+            .required_fields
+            .iter()
+            .map(|required| vec![required.issue_type.clone(), required.field.clone()]),
+    );
     if project.required_fields.is_empty() {
-        lines.push("- | -".to_owned());
-    } else {
-        lines.extend(
-            project
-                .required_fields
-                .iter()
-                .map(|required| format!("{} | {}", required.issue_type, required.field)),
-        );
+        rows.push(vec!["-".into(), "-".into()]);
     }
+    lines.extend(crate::text::format_table(&rows));
     lines.join("\n")
 }
 
 pub fn projects(projects: &ProjectList, lang: Lang) -> String {
     let labels = i18n::project_labels(lang);
-    let mut lines = vec![
-        format!("{}:", labels.projects),
-        format!("{} | {} | {}", labels.key, labels.name, labels.next_sequence),
-    ];
+    let mut lines = vec![format!("{}:", labels.projects)];
+    let mut rows = vec![vec![labels.key.to_owned(), labels.name.to_owned(), labels.next_sequence.to_owned()]];
     if projects.projects.is_empty() {
-        lines.push("- | - | -".to_owned());
+        rows.push(vec!["-".into(), "-".into(), "-".into()]);
     } else {
-        lines.extend(
+        rows.extend(
             projects
                 .projects
                 .iter()
-                .map(|project| format!("{} | {} | {}", project.key, project.name, project.next_seq)),
+                .map(|project| vec![project.key.clone(), project.name.clone(), project.next_seq.to_string()]),
         );
     }
+    lines.extend(crate::text::format_table(&rows));
     lines.join("\n")
 }
 
@@ -158,34 +166,42 @@ pub fn transitions(transitions: &TransitionsView, lang: Lang) -> String {
         format!("{}  {}", transitions.key, transitions.current),
         format!("{}:", labels.transitions),
     ];
-    lines.push(format!("{} | {} | {}", labels.statuses, labels.category, labels.transition_name));
+    let mut rows = vec![vec![
+        labels.statuses.to_owned(),
+        labels.category.to_owned(),
+        labels.transition_name.to_owned(),
+    ]];
     if transitions.available.is_empty() {
-        lines.push("- | - | -".to_owned());
+        rows.push(vec!["-".into(), "-".into(), "-".into()]);
     } else {
-        lines.extend(transitions.available.iter().map(|transition| {
-            format!(
-                "{} | {} | {}",
-                transition.status,
-                transition.category,
-                optional(transition.name.as_deref())
-            )
+        rows.extend(transitions.available.iter().map(|transition| {
+            vec![
+                transition.status.clone(),
+                transition.category.clone(),
+                optional(transition.name.as_deref()).to_owned(),
+            ]
         }));
     }
+    lines.extend(crate::text::format_table(&rows));
     lines.join("\n")
 }
 
 pub fn list(list: &ListView, lang: Lang) -> String {
     let labels = i18n::query_labels(lang);
-    let mut lines = vec![format!(
-        "{} | {} | {} | {} | {} | {}",
-        labels.key, labels.issue_type, labels.status, labels.priority, labels.due, labels.summary
-    )];
+    let mut rows = vec![vec![
+        labels.key.to_owned(),
+        labels.issue_type.to_owned(),
+        labels.status.to_owned(),
+        labels.priority.to_owned(),
+        labels.due.to_owned(),
+        labels.summary.to_owned(),
+    ]];
     if list.issues.is_empty() {
-        lines.push("- | - | - | - | - | -".to_owned());
+        rows.push(vec!["-".into(), "-".into(), "-".into(), "-".into(), "-".into(), "-".into()]);
     } else {
-        lines.extend(list.issues.iter().map(|issue| issue_row(issue, lang)));
+        rows.extend(list.issues.iter().map(|issue| issue_cells(issue, lang)));
     }
-    lines.join("\n")
+    crate::text::format_table(&rows).join("\n")
 }
 
 pub fn tree(tree: &TreeView, lang: Lang) -> String {
@@ -215,34 +231,40 @@ pub fn tree(tree: &TreeView, lang: Lang) -> String {
 
 pub fn stats(stats: &StatsView, lang: Lang) -> String {
     let labels = i18n::query_labels(lang);
-    [
-        format!("{} | {}", labels.category, labels.count),
-        format!("new | {}", stats.by_category.new),
-        format!("indeterminate | {}", stats.by_category.indeterminate),
-        format!("done | {}", stats.by_category.done),
-        format!("{} | {}", labels.pinned_open, stats.pinned_open),
-        format!("{} | {}", labels.due_open, stats.due_open),
-    ]
+    crate::text::format_table(&[
+        vec![labels.category.to_owned(), labels.count.to_owned()],
+        vec!["new".into(), stats.by_category.new.to_string()],
+        vec!["indeterminate".into(), stats.by_category.indeterminate.to_string()],
+        vec!["done".into(), stats.by_category.done.to_string()],
+        vec![labels.pinned_open.to_owned(), stats.pinned_open.to_string()],
+        vec![labels.due_open.to_owned(), stats.due_open.to_string()],
+    ])
     .join("\n")
 }
 
 pub fn pick(pick: &PickView, lang: Lang) -> String {
     let labels = i18n::query_labels(lang);
-    let mut lines = vec![format!(
-        "{} | {} | {} | {} | {}",
-        labels.key, labels.issue_type, labels.status, labels.category, labels.summary
-    )];
+    let mut rows = vec![vec![
+        labels.key.to_owned(),
+        labels.issue_type.to_owned(),
+        labels.status.to_owned(),
+        labels.category.to_owned(),
+        labels.summary.to_owned(),
+    ]];
     if pick.issues.is_empty() {
-        lines.push("- | - | - | - | -".to_owned());
+        rows.push(vec!["-".into(), "-".into(), "-".into(), "-".into(), "-".into()]);
     } else {
-        lines.extend(pick.issues.iter().map(|issue| {
-            format!(
-                "{} | {} | {} | {} | {}",
-                issue.key, issue.issue_type, issue.status, issue.category, issue.summary
-            )
+        rows.extend(pick.issues.iter().map(|issue| {
+            vec![
+                issue.key.clone(),
+                issue.issue_type.clone(),
+                issue.status.clone(),
+                issue.category.clone(),
+                issue.summary.clone(),
+            ]
         }));
     }
-    lines.join("\n")
+    crate::text::format_table(&rows).join("\n")
 }
 
 pub fn sprint(sprint: &SprintView, lang: Lang) -> String {
@@ -252,78 +274,105 @@ pub fn sprint(sprint: &SprintView, lang: Lang) -> String {
         Lang::Ja => ("プロジェクト", "状態", "開始日", "終了日", "ゴール", "作成", "完了", "残り日数", "課題"),
     };
     let mut lines = vec![format!("{}  {}", value.id, value.name)];
-    lines.push(format!(
-        "{project} | {state} | {start} | {end} | {goal} | {created} | {completed} | {days_left}"
-    ));
-    lines.push(format!(
-        "{} | {} | {} | {} | {} | {} | {} | {}",
-        value.project,
-        localized_sprint_state(lang, &value.state),
-        optional(value.start.as_deref()),
-        optional(value.end.as_deref()),
-        if value.goal.is_empty() { "-" } else { &value.goal },
-        value.created,
-        optional(value.completed.as_deref()),
-        value.days_left.map_or_else(|| "-".to_owned(), |days| days.to_string())
-    ));
+    lines.extend(crate::text::format_table(&[
+        vec![
+            project.into(),
+            state.into(),
+            start.into(),
+            end.into(),
+            goal.into(),
+            created.into(),
+            completed.into(),
+            days_left.into(),
+        ],
+        vec![
+            value.project.clone(),
+            localized_sprint_state(lang, &value.state).to_owned(),
+            optional(value.start.as_deref()).to_owned(),
+            optional(value.end.as_deref()).to_owned(),
+            if value.goal.is_empty() { "-".to_owned() } else { value.goal.clone() },
+            value.created.clone(),
+            optional(value.completed.as_deref()).to_owned(),
+            value.days_left.map_or_else(|| "-".to_owned(), |days| days.to_string()),
+        ],
+    ]));
     if let Some(values) = &sprint.issues {
         lines.push(format!("{issues}:"));
-        lines.push(match lang {
-            Lang::En => "Key | Type | Status | Summary".to_owned(),
-            Lang::Ja => "キー | 種別 | ステータス | 件名".to_owned(),
-        });
+        let mut rows = vec![match lang {
+            Lang::En => vec!["Key".into(), "Type".into(), "Status".into(), "Summary".into()],
+            Lang::Ja => vec!["キー".into(), "種別".into(), "ステータス".into(), "件名".into()],
+        }];
         if values.is_empty() {
-            lines.push("- | - | - | -".to_owned());
+            rows.push(vec!["-".into(), "-".into(), "-".into(), "-".into()]);
         } else {
-            lines.extend(
+            rows.extend(
                 values
                     .iter()
-                    .map(|issue| format!("{} | {} | {} | {}", issue.key, issue.issue_type, issue.status, issue.summary)),
+                    .map(|issue| vec![issue.key.clone(), issue.issue_type.clone(), issue.status.clone(), issue.summary.clone()]),
             );
         }
+        lines.extend(crate::text::format_table(&rows));
     }
     lines.join("\n")
 }
 
 pub fn sprints(sprints: &SprintList, lang: Lang) -> String {
-    let mut lines = vec![match lang {
-        Lang::En => "ID | Name | State | Start | End | Goal".to_owned(),
-        Lang::Ja => "ID | 名前 | 状態 | 開始日 | 終了日 | ゴール".to_owned(),
+    let mut rows = vec![match lang {
+        Lang::En => vec!["ID".into(), "Name".into(), "State".into(), "Start".into(), "End".into(), "Goal".into()],
+        Lang::Ja => vec![
+            "ID".into(),
+            "名前".into(),
+            "状態".into(),
+            "開始日".into(),
+            "終了日".into(),
+            "ゴール".into(),
+        ],
     }];
     if sprints.sprints.is_empty() {
-        lines.push("- | - | - | - | - | -".to_owned());
+        rows.push(vec!["-".into(), "-".into(), "-".into(), "-".into(), "-".into(), "-".into()]);
     } else {
-        lines.extend(sprints.sprints.iter().map(|sprint| {
-            format!(
-                "{} | {} | {} | {} | {} | {}",
-                sprint.id,
-                sprint.name,
-                localized_sprint_state(lang, &sprint.state),
-                optional(sprint.start.as_deref()),
-                optional(sprint.end.as_deref()),
-                if sprint.goal.is_empty() { "-" } else { &sprint.goal }
-            )
+        rows.extend(sprints.sprints.iter().map(|sprint| {
+            vec![
+                sprint.id.to_string(),
+                sprint.name.clone(),
+                localized_sprint_state(lang, &sprint.state).to_owned(),
+                optional(sprint.start.as_deref()).to_owned(),
+                optional(sprint.end.as_deref()).to_owned(),
+                if sprint.goal.is_empty() { "-".to_owned() } else { sprint.goal.clone() },
+            ]
         }));
     }
-    lines.join("\n")
+    crate::text::format_table(&rows).join("\n")
 }
 
 pub fn burndown(burndown: &BurndownView, lang: Lang) -> String {
     let mut lines = vec![format!("{}  {}", burndown.sprint.id, burndown.sprint.name)];
-    lines.push(match lang {
-        Lang::En => "Date | Total | Done | Remaining | Added | Removed".to_owned(),
-        Lang::Ja => "日付 | 全体 | 完了 | 残り | 追加 | 削除".to_owned(),
-    });
+    let mut rows = vec![match lang {
+        Lang::En => vec![
+            "Date".into(),
+            "Total".into(),
+            "Done".into(),
+            "Remaining".into(),
+            "Added".into(),
+            "Removed".into(),
+        ],
+        Lang::Ja => vec!["日付".into(), "全体".into(), "完了".into(), "残り".into(), "追加".into(), "削除".into()],
+    }];
     if burndown.days.is_empty() {
-        lines.push("- | - | - | - | - | -".to_owned());
+        rows.push(vec!["-".into(), "-".into(), "-".into(), "-".into(), "-".into(), "-".into()]);
     } else {
-        lines.extend(burndown.days.iter().map(|day| {
-            format!(
-                "{} | {} | {} | {} | {} | {}",
-                day.date, day.total, day.done, day.remaining, day.added, day.removed
-            )
+        rows.extend(burndown.days.iter().map(|day| {
+            vec![
+                day.date.clone(),
+                day.total.to_string(),
+                day.done.to_string(),
+                day.remaining.to_string(),
+                day.added.to_string(),
+                day.removed.to_string(),
+            ]
         }));
     }
+    lines.extend(crate::text::format_table(&rows));
     lines.join("\n")
 }
 
@@ -337,15 +386,18 @@ fn localized_sprint_state(lang: Lang, state: &str) -> &str {
 }
 
 fn issue_row(issue: &ListIssue, lang: Lang) -> String {
-    format!(
-        "{} | {} | {} | {} | {} | {}",
-        issue.key,
-        issue.issue_type,
-        issue.status,
-        optional(issue.priority.as_deref()),
+    crate::text::format_table(&[issue_cells(issue, lang)]).remove(0)
+}
+
+fn issue_cells(issue: &ListIssue, lang: Lang) -> Vec<String> {
+    vec![
+        issue.key.clone(),
+        issue.issue_type.clone(),
+        issue.status.clone(),
+        optional(issue.priority.as_deref()).to_owned(),
         display_due(issue, lang),
-        issue.summary
-    )
+        issue.summary.clone(),
+    ]
 }
 
 fn display_due(issue: &ListIssue, lang: Lang) -> String {

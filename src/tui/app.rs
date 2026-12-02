@@ -1,10 +1,12 @@
 //! TUI state and key handling, independent of drawing and terminal setup.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use term_graphics::graphics::GraphicsPreference;
+use chrono::{Days, NaiveDate};
+use term_graphics::graphics::{GraphicsDetection, GraphicsMode, GraphicsPreference, GraphicsReason};
 
 use crate::config;
 use crate::error::{AppError, AppResult};
@@ -13,10 +15,15 @@ use crate::snapshot;
 use crate::store::Store;
 use crate::store::issues::{CreateIssueInput, EditIssueInput, IssueView};
 use crate::store::query::{ListIssue, TreeView};
+use crate::store::sprints::{CreateSprintInput, SprintData};
+use crate::viz::cache::ChartImageCache;
+use crate::viz::geometry::{DateSpan, Window, gantt_window, shift_window};
+use crate::viz::progress::ProgressCounts;
 
 use super::editor::{CrosstermTerminalMode, Editor, ProcessEditor};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+const WBS_ZOOM_DAYS: [i64; 5] = [30, 60, 90, 180, 365];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Key {
@@ -35,6 +42,8 @@ pub enum Key {
 pub(crate) enum Screen {
     List,
     Detail,
+    Sprint,
+    Wbs,
 }
 
 #[derive(Clone, Debug)]
@@ -49,12 +58,13 @@ pub(crate) struct Row {
     pub category: String,
     pub pinned: bool,
     pub priority: Option<String>,
+    pub start: Option<String>,
     pub due: Option<String>,
     pub due_state: &'static str,
     pub version: i64,
     pub depth: usize,
     pub expandable: bool,
-    pub progress: Option<(usize, usize)>,
+    pub progress: Option<ProgressCounts>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -70,6 +80,50 @@ pub(crate) enum CreateField {
     Parent,
     Start,
     Due,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SprintChoiceKind {
+    Complete(i64),
+    Move,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SprintSort {
+    Key,
+    Summary,
+    Due,
+    Status,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SprintCreateField {
+    Name,
+    Start,
+    End,
+    Goal,
+}
+
+impl SprintCreateField {
+    fn next(self) -> Self {
+        match self {
+            Self::Name => Self::Start,
+            Self::Start => Self::End,
+            Self::End => Self::Goal,
+            Self::Goal => Self::Name,
+        }
+    }
+}
+
+impl SprintSort {
+    fn next(self) -> Self {
+        match self {
+            Self::Key => Self::Summary,
+            Self::Summary => Self::Due,
+            Self::Due => Self::Status,
+            Self::Status => Self::Key,
+        }
+    }
 }
 
 impl CreateField {
@@ -111,6 +165,19 @@ pub(crate) enum Modal {
         due: String,
         field: CreateField,
     },
+    SprintCreate {
+        name: String,
+        start: String,
+        end: String,
+        goal: String,
+        field: SprintCreateField,
+    },
+    SprintChoice {
+        kind: SprintChoiceKind,
+        issue_key: Option<String>,
+        options: Vec<(String, Option<i64>)>,
+        selected: usize,
+    },
 }
 
 pub struct App {
@@ -124,6 +191,7 @@ pub struct App {
     selected: Option<String>,
     expanded: BTreeSet<String>,
     screen: Screen,
+    detail_return: Screen,
     detail: Option<IssueView>,
     pub(crate) detail_scroll: u16,
     pub(crate) modal: Option<Modal>,
@@ -132,6 +200,18 @@ pub struct App {
     revision: i64,
     last_revision_check: Instant,
     editor: Box<dyn Editor>,
+    sprints: Vec<SprintData>,
+    sprint_index: usize,
+    sprint_rows: Vec<ListIssue>,
+    sprint_selected: usize,
+    sprint_sort: SprintSort,
+    wbs_rows: Vec<Row>,
+    wbs_numbers: Vec<String>,
+    wbs_selected: usize,
+    wbs_window: Window,
+    wbs_zoom: usize,
+    pub(crate) graphics_detection: GraphicsDetection,
+    pub(crate) chart_images: RefCell<ChartImageCache>,
 }
 
 impl App {
@@ -159,6 +239,7 @@ impl App {
         };
         let tree = store.issue_tree(&query, None, false)?;
         let revision = store.revision()?;
+        let today = crate::clock::today()?;
         let mut app = Self {
             store,
             lang,
@@ -170,6 +251,7 @@ impl App {
             selected: None,
             expanded: BTreeSet::new(),
             screen: Screen::List,
+            detail_return: Screen::List,
             detail: None,
             detail_scroll: 0,
             modal: None,
@@ -178,8 +260,26 @@ impl App {
             revision,
             last_revision_check: Instant::now(),
             editor,
+            sprints: Vec::new(),
+            sprint_index: 0,
+            sprint_rows: Vec::new(),
+            sprint_selected: 0,
+            sprint_sort: SprintSort::Key,
+            wbs_rows: Vec::new(),
+            wbs_numbers: Vec::new(),
+            wbs_selected: 0,
+            wbs_window: gantt_window("3m", today, &[]),
+            wbs_zoom: 3,
+            graphics_detection: GraphicsDetection {
+                mode: GraphicsMode::Off,
+                cell_pixels: None,
+                reason: GraphicsReason::Disabled,
+            },
+            chart_images: RefCell::new(ChartImageCache::new()),
         };
         app.rebuild_rows();
+        app.rebuild_wbs_rows();
+        app.reload_sprints()?;
         Ok(app)
     }
 
@@ -188,9 +288,26 @@ impl App {
         if self.modal.is_some() {
             return self.handle_modal(key);
         }
+        match key {
+            Key::Char('1') => return self.switch_screen(Screen::List),
+            Key::Char('2') => return self.switch_screen(Screen::Sprint),
+            Key::Char('3') => return self.switch_screen(Screen::Wbs),
+            Key::Tab if self.screen != Screen::Detail => {
+                let next = match self.screen {
+                    Screen::List => Screen::Sprint,
+                    Screen::Sprint => Screen::Wbs,
+                    Screen::Wbs => Screen::List,
+                    Screen::Detail => Screen::List,
+                };
+                return self.switch_screen(next);
+            }
+            _ => {}
+        }
         match self.screen {
             Screen::List => self.handle_list_key(key),
             Screen::Detail => self.handle_detail_key(key),
+            Screen::Sprint => self.handle_sprint_key(key),
+            Screen::Wbs => self.handle_wbs_key(key),
         }
     }
 
@@ -231,6 +348,26 @@ impl App {
         self.screen == Screen::Detail
     }
 
+    pub fn is_sprint(&self) -> bool {
+        self.screen == Screen::Sprint
+    }
+
+    pub fn is_wbs(&self) -> bool {
+        self.screen == Screen::Wbs
+    }
+
+    pub fn selected_sprint_id(&self) -> Option<i64> {
+        self.sprints.get(self.sprint_index).map(|sprint| sprint.id)
+    }
+
+    pub fn wbs_window(&self) -> Window {
+        self.wbs_window
+    }
+
+    pub fn set_graphics_detection(&mut self, detection: GraphicsDetection) {
+        self.graphics_detection = detection;
+    }
+
     pub fn should_quit(&self) -> bool {
         self.quit
     }
@@ -265,6 +402,60 @@ impl App {
 
     pub(crate) fn detail(&self) -> Option<&IssueView> {
         self.detail.as_ref()
+    }
+
+    pub(crate) fn selected_sprint(&self) -> Option<&SprintData> {
+        self.sprints.get(self.sprint_index)
+    }
+
+    pub(crate) fn selected_sprint_progress(&self) -> (usize, usize) {
+        self.selected_sprint_id()
+            .and_then(|id| self.store.sprint(id, true).ok())
+            .and_then(|sprint| sprint.issues)
+            .map(|issues| {
+                let done = issues.iter().filter(|issue| issue.category == "done").count();
+                (done, issues.len())
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn sprint_rows(&self) -> &[ListIssue] {
+        &self.sprint_rows
+    }
+
+    pub(crate) fn sprint_selected(&self) -> usize {
+        self.sprint_selected
+    }
+
+    pub(crate) fn issue_summary(&self, key: &str) -> Option<&str> {
+        self.wbs_rows.iter().find(|row| row.key == key).map(|row| row.summary.as_str())
+    }
+
+    pub(crate) fn wbs_rows(&self) -> &[Row] {
+        &self.wbs_rows
+    }
+
+    pub(crate) fn wbs_numbers(&self) -> &[String] {
+        &self.wbs_numbers
+    }
+
+    pub(crate) fn wbs_selected(&self) -> usize {
+        self.wbs_selected
+    }
+
+    pub(crate) fn burndown_points(&self) -> Vec<crate::viz::burndown::BurndownPoint> {
+        self.selected_sprint_id()
+            .and_then(|id| self.store.burndown(id).ok())
+            .map(|report| {
+                report
+                    .days
+                    .into_iter()
+                    .filter_map(|day| {
+                        crate::viz::geometry::parse_day(&day.date).map(|date| crate::viz::burndown::BurndownPoint::new(date, day.remaining as f64))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn handle_list_key(&mut self, key: Key) -> AppResult<()> {
@@ -313,6 +504,84 @@ impl App {
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
             Key::Char('?') => self.modal = Some(Modal::Help),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn handle_sprint_key(&mut self, key: Key) -> AppResult<()> {
+        match key {
+            Key::Up | Key::Char('k') => self.sprint_selected = self.sprint_selected.saturating_sub(1),
+            Key::Down | Key::Char('j') => {
+                self.sprint_selected = (self.sprint_selected + 1).min(self.sprint_rows.len().saturating_sub(1));
+            }
+            Key::Char('[') => {
+                if !self.sprints.is_empty() {
+                    self.sprint_index = self.sprint_index.checked_sub(1).unwrap_or(self.sprints.len() - 1);
+                }
+            }
+            Key::Char(']') => {
+                if !self.sprints.is_empty() {
+                    self.sprint_index = (self.sprint_index + 1) % self.sprints.len();
+                }
+            }
+            Key::Char('N') => {
+                self.modal = Some(Modal::SprintCreate {
+                    name: String::new(),
+                    start: String::new(),
+                    end: String::new(),
+                    goal: String::new(),
+                    field: SprintCreateField::Name,
+                });
+            }
+            Key::Char('S') => {
+                if let Some(id) = self.selected_sprint_id() {
+                    let result = self.store.start_sprint(id, "tui");
+                    self.finish_write(result.map(|_| ()))?;
+                }
+            }
+            Key::Char('C') => self.open_sprint_complete(),
+            Key::Char('m') => self.open_sprint_move(),
+            Key::Char('o') => {
+                self.sprint_sort = self.sprint_sort.next();
+                self.sort_sprint_rows();
+            }
+            Key::Enter => self.enter_sprint_issue()?,
+            Key::Char('r') => {
+                self.reload()?;
+                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
+            }
+            Key::Char('?') => self.modal = Some(Modal::Help),
+            Key::Char('q') => self.quit = true,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn handle_wbs_key(&mut self, key: Key) -> AppResult<()> {
+        match key {
+            Key::Up | Key::Char('k') => self.wbs_selected = self.wbs_selected.saturating_sub(1),
+            Key::Down | Key::Char('j') => self.wbs_selected = (self.wbs_selected + 1).min(self.wbs_rows.len().saturating_sub(1)),
+            Key::Left => self.wbs_window = shift_window(self.wbs_window, -7.0),
+            Key::Right => self.wbs_window = shift_window(self.wbs_window, 7.0),
+            Key::Char('+') => {
+                self.wbs_zoom = self.wbs_zoom.saturating_sub(1);
+                self.center_wbs_window(crate::clock::today()?);
+            }
+            Key::Char('-') => {
+                self.wbs_zoom = (self.wbs_zoom + 1).min(WBS_ZOOM_DAYS.len() - 1);
+                self.center_wbs_window(crate::clock::today()?);
+            }
+            Key::Char('a') => self.set_wbs_all(),
+            Key::Char('t') => self.center_wbs_window(crate::clock::today()?),
+            Key::Char('d') => self.open_dates()?,
+            Key::Enter => self.enter_wbs_issue()?,
+            Key::Char('r') => {
+                self.reload()?;
+                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
+            }
+            Key::Char('?') => self.modal = Some(Modal::Help),
+            Key::Char('q') => self.quit = true,
             _ => {}
         }
         Ok(())
@@ -441,6 +710,85 @@ impl App {
                 }
                 _ => true,
             },
+            Modal::SprintCreate {
+                name,
+                start,
+                end,
+                goal,
+                field,
+            } => match key {
+                Key::Tab => {
+                    *field = field.next();
+                    true
+                }
+                Key::Backspace => {
+                    active_sprint_create(name, start, end, goal, *field).pop();
+                    true
+                }
+                Key::Char(character) => {
+                    active_sprint_create(name, start, end, goal, *field).push(character);
+                    true
+                }
+                Key::Enter => {
+                    let project = self.current_project()?;
+                    let created = self.store.create_sprint(
+                        CreateSprintInput {
+                            project,
+                            name: (!name.trim().is_empty()).then(|| name.clone()),
+                            start: (!start.is_empty()).then(|| start.clone()),
+                            end: (!end.is_empty()).then(|| end.clone()),
+                            goal: (!goal.is_empty()).then(|| goal.clone()),
+                        },
+                        "tui",
+                    );
+                    match created {
+                        Ok(created) => {
+                            let id = created.sprint.id;
+                            self.finish_write(Ok(()))?;
+                            if let Some(index) = self.sprints.iter().position(|sprint| sprint.id == id) {
+                                self.sprint_index = index;
+                            }
+                        }
+                        Err(error) => self.finish_write(Err(error))?,
+                    }
+                    false
+                }
+                _ => true,
+            },
+            Modal::SprintChoice {
+                kind,
+                issue_key,
+                options,
+                selected,
+            } => match key {
+                Key::Up | Key::Char('k') => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                Key::Down | Key::Char('j') => {
+                    *selected = (*selected + 1).min(options.len().saturating_sub(1));
+                    true
+                }
+                Key::Enter if !options.is_empty() => {
+                    let target = options[*selected].1;
+                    let result = match *kind {
+                        SprintChoiceKind::Complete(id) => {
+                            let carry = target.map_or_else(|| "backlog".to_owned(), |id| id.to_string());
+                            self.store.complete_sprint(id, &carry, "tui").map(|_| ())
+                        }
+                        SprintChoiceKind::Move => {
+                            let keys = vec![issue_key.clone().unwrap_or_default()];
+                            match target {
+                                Some(id) => self.store.add_to_sprint(id, &keys, "tui").map(|_| ()),
+                                None => self.store.remove_from_sprints(&keys, "tui").map(|_| ()),
+                            }
+                        }
+                    };
+                    self.finish_write(result)?;
+                    false
+                }
+                _ => true,
+            },
         };
         if keep {
             self.modal = Some(modal);
@@ -478,6 +826,7 @@ impl App {
         }
         self.detail = Some(self.store.issue(&row.key, true, true)?);
         self.detail_scroll = 0;
+        self.detail_return = Screen::List;
         self.screen = Screen::Detail;
         Ok(())
     }
@@ -492,9 +841,155 @@ impl App {
     }
 
     fn close_detail(&mut self) {
-        self.screen = Screen::List;
+        self.screen = self.detail_return;
         self.detail = None;
         self.detail_scroll = 0;
+    }
+
+    fn switch_screen(&mut self, screen: Screen) -> AppResult<()> {
+        self.detail = None;
+        self.detail_scroll = 0;
+        self.screen = screen;
+        if screen == Screen::Sprint {
+            self.reload_sprints()?;
+        }
+        Ok(())
+    }
+
+    fn current_project(&self) -> AppResult<String> {
+        self.selected_row()
+            .map(|row| row.project.clone())
+            .or_else(|| self.sprint_rows.first().map(|issue| issue.project.clone()))
+            .or_else(|| self.wbs_rows.first().map(|row| row.project.clone()))
+            .or_else(|| {
+                self.store
+                    .projects()
+                    .ok()
+                    .and_then(|projects| projects.projects.first().map(|project| project.key.clone()))
+            })
+            .ok_or_else(|| AppError::NotFound("project".to_owned()))
+    }
+
+    fn reload_sprints(&mut self) -> AppResult<()> {
+        let selected_id = self.selected_sprint_id();
+        let project = match self.current_project() {
+            Ok(project) => project,
+            Err(_) => {
+                self.sprints.clear();
+                self.sprint_rows.clear();
+                return Ok(());
+            }
+        };
+        self.sprints = self.store.sprints(&project, &[])?.sprints;
+        self.sprint_index = selected_id
+            .and_then(|id| self.sprints.iter().position(|sprint| sprint.id == id))
+            .unwrap_or(0)
+            .min(self.sprints.len().saturating_sub(1));
+        self.sprint_rows = self
+            .store
+            .list_issues(&format!("project = {project}"), None, false)?
+            .issues
+            .into_iter()
+            .filter(|issue| issue.hierarchy == 0)
+            .collect();
+        self.sort_sprint_rows();
+        self.sprint_selected = self.sprint_selected.min(self.sprint_rows.len().saturating_sub(1));
+        Ok(())
+    }
+
+    fn sort_sprint_rows(&mut self) {
+        let sort = self.sprint_sort;
+        self.sprint_rows.sort_by(|left, right| {
+            right.pinned.cmp(&left.pinned).then_with(|| match sort {
+                SprintSort::Key => left.key.cmp(&right.key),
+                SprintSort::Summary => left.summary.cmp(&right.summary).then_with(|| left.key.cmp(&right.key)),
+                SprintSort::Due => left.due.cmp(&right.due).then_with(|| left.key.cmp(&right.key)),
+                SprintSort::Status => left.status.cmp(&right.status).then_with(|| left.key.cmp(&right.key)),
+            })
+        });
+    }
+
+    fn open_sprint_complete(&mut self) {
+        let Some(id) = self.selected_sprint_id() else { return };
+        let mut options = vec![(i18n::tui_labels(self.lang).backlog.to_owned(), None)];
+        options.extend(
+            self.sprints
+                .iter()
+                .filter(|sprint| sprint.id != id && sprint.state == "future")
+                .map(|sprint| (sprint.name.clone(), Some(sprint.id))),
+        );
+        self.modal = Some(Modal::SprintChoice {
+            kind: SprintChoiceKind::Complete(id),
+            issue_key: None,
+            options,
+            selected: 0,
+        });
+    }
+
+    fn open_sprint_move(&mut self) {
+        let Some(issue) = self.sprint_rows.get(self.sprint_selected) else {
+            return;
+        };
+        let mut options = vec![(i18n::tui_labels(self.lang).backlog.to_owned(), None)];
+        options.extend(
+            self.sprints
+                .iter()
+                .filter(|sprint| matches!(sprint.state.as_str(), "future" | "active"))
+                .map(|sprint| (sprint.name.clone(), Some(sprint.id))),
+        );
+        self.modal = Some(Modal::SprintChoice {
+            kind: SprintChoiceKind::Move,
+            issue_key: Some(issue.key.clone()),
+            options,
+            selected: 0,
+        });
+    }
+
+    fn enter_sprint_issue(&mut self) -> AppResult<()> {
+        let Some(issue) = self.sprint_rows.get(self.sprint_selected) else {
+            return Ok(());
+        };
+        self.selected = Some(issue.key.clone());
+        self.detail = Some(self.store.issue(&issue.key, true, true)?);
+        self.detail_return = Screen::Sprint;
+        self.screen = Screen::Detail;
+        Ok(())
+    }
+
+    fn enter_wbs_issue(&mut self) -> AppResult<()> {
+        let Some(row) = self.wbs_rows.get(self.wbs_selected) else {
+            return Ok(());
+        };
+        self.selected = Some(row.key.clone());
+        self.detail = Some(self.store.issue(&row.key, true, true)?);
+        self.detail_return = Screen::Wbs;
+        self.screen = Screen::Detail;
+        Ok(())
+    }
+
+    fn center_wbs_window(&mut self, center: NaiveDate) {
+        let days = WBS_ZOOM_DAYS[self.wbs_zoom];
+        let left = days / 2;
+        self.wbs_window = Window {
+            from: center.checked_sub_days(Days::new(left as u64)).expect("calendar range"),
+            to: center.checked_add_days(Days::new((days - left) as u64)).expect("calendar range"),
+        };
+    }
+
+    fn set_wbs_all(&mut self) {
+        let items = self
+            .wbs_rows
+            .iter()
+            .map(|row| {
+                DateSpan::new(
+                    row.start.as_deref().and_then(crate::viz::geometry::parse_day),
+                    row.due.as_deref().and_then(crate::viz::geometry::parse_day),
+                )
+            })
+            .collect::<Vec<_>>();
+        if let Ok(today) = crate::clock::today() {
+            self.wbs_window = gantt_window("all", today, &items);
+        }
     }
 
     fn open_status(&mut self) -> AppResult<()> {
@@ -614,6 +1109,7 @@ impl App {
                 self.status = Some(match &error {
                     AppError::Invalid(detail) if detail == "start date must not be after due date" => labels.start_after_due.to_owned(),
                     AppError::Invalid(detail) if detail.starts_with("invalid date ") => labels.invalid_date.to_owned(),
+                    _ if self.lang == Lang::Ja => labels.operation_failed.to_owned(),
                     _ => error.render(false, self.lang),
                 });
                 Ok(())
@@ -656,6 +1152,8 @@ impl App {
         let selected = self.selected.clone();
         self.tree = self.store.issue_tree(&self.query, None, false)?;
         self.rebuild_rows();
+        self.rebuild_wbs_rows();
+        self.reload_sprints()?;
         if selected.as_ref().is_some_and(|key| self.rows.iter().any(|row| &row.key == key)) {
             self.selected = selected;
         }
@@ -677,7 +1175,12 @@ impl App {
                     epic,
                     0,
                     !group.tasks.is_empty(),
-                    Some((group.stats.done, group.stats.total)),
+                    Some(progress_counts(
+                        group
+                            .tasks
+                            .iter()
+                            .flat_map(|task| std::iter::once(&task.issue).chain(task.subtasks.iter())),
+                    )),
                 ));
                 if !self.expanded.contains(&epic.key) {
                     continue;
@@ -689,7 +1192,7 @@ impl App {
                     &task.issue,
                     task_depth,
                     !task.subtasks.is_empty(),
-                    Some((task.subtask_progress.done, task.subtask_progress.total)),
+                    Some(progress_counts(task.subtasks.iter())),
                 ));
                 if self.expanded.contains(&task.issue.key) {
                     rows.extend(task.subtasks.iter().map(|subtask| row_from_issue(subtask, task_depth + 1, false, None)));
@@ -700,6 +1203,62 @@ impl App {
         if self.selected.as_ref().is_none_or(|key| !self.rows.iter().any(|row| &row.key == key)) {
             self.selected = self.rows.first().map(|row| row.key.clone());
         }
+    }
+
+    fn rebuild_wbs_rows(&mut self) {
+        let mut rows = Vec::new();
+        let mut numbers = Vec::new();
+        for (group_index, group) in self.tree.groups.iter().enumerate() {
+            let top = (group_index + 1).to_string();
+            if let Some(epic) = &group.epic {
+                let mut row = row_from_issue(
+                    epic,
+                    0,
+                    false,
+                    Some(progress_counts(
+                        group
+                            .tasks
+                            .iter()
+                            .flat_map(|task| std::iter::once(&task.issue).chain(task.subtasks.iter())),
+                    )),
+                );
+                if row.start.is_none() || row.due.is_none() {
+                    let dates = group
+                        .tasks
+                        .iter()
+                        .flat_map(|task| std::iter::once(&task.issue).chain(task.subtasks.iter()))
+                        .flat_map(|issue| [issue.start.as_deref(), issue.due.as_deref()])
+                        .flatten()
+                        .filter_map(crate::viz::geometry::parse_day)
+                        .collect::<Vec<_>>();
+                    if row.start.is_none() {
+                        row.start = dates.iter().min().map(ToString::to_string);
+                    }
+                    if row.due.is_none() {
+                        row.due = dates.iter().max().map(ToString::to_string);
+                    }
+                }
+                rows.push(row);
+                numbers.push(top.clone());
+            }
+            for (task_index, task) in group.tasks.iter().enumerate() {
+                let middle = format!("{top}.{}", task_index + 1);
+                rows.push(row_from_issue(
+                    &task.issue,
+                    usize::from(group.epic.is_some()),
+                    false,
+                    Some(progress_counts(task.subtasks.iter())),
+                ));
+                numbers.push(middle.clone());
+                for (subtask_index, subtask) in task.subtasks.iter().enumerate() {
+                    rows.push(row_from_issue(subtask, usize::from(group.epic.is_some()) + 1, false, None));
+                    numbers.push(format!("{middle}.{}", subtask_index + 1));
+                }
+            }
+        }
+        self.wbs_rows = rows;
+        self.wbs_numbers = numbers;
+        self.wbs_selected = self.wbs_selected.min(self.wbs_rows.len().saturating_sub(1));
     }
 
     fn expand_all(&mut self) {
@@ -723,7 +1282,11 @@ impl App {
     }
 
     fn selected_identity(&self) -> Option<(String, i64)> {
-        self.selected_row().map(|row| (row.key.clone(), row.version))
+        match self.screen {
+            Screen::Sprint => self.sprint_rows.get(self.sprint_selected).map(|issue| (issue.key.clone(), issue.version)),
+            Screen::Wbs => self.wbs_rows.get(self.wbs_selected).map(|row| (row.key.clone(), row.version)),
+            Screen::List | Screen::Detail => self.selected_row().map(|row| (row.key.clone(), row.version)),
+        }
     }
 }
 
@@ -736,7 +1299,7 @@ fn default_query(store: &Store) -> AppResult<String> {
     }))
 }
 
-fn row_from_issue(issue: &ListIssue, depth: usize, expandable: bool, progress: Option<(usize, usize)>) -> Row {
+fn row_from_issue(issue: &ListIssue, depth: usize, expandable: bool, progress: Option<ProgressCounts>) -> Row {
     Row {
         key: issue.key.clone(),
         project: issue.project.clone(),
@@ -748,6 +1311,7 @@ fn row_from_issue(issue: &ListIssue, depth: usize, expandable: bool, progress: O
         category: issue.category.clone(),
         pinned: issue.pinned,
         priority: issue.priority.clone(),
+        start: issue.start.clone(),
         due: issue.due.clone(),
         due_state: issue.due_state,
         version: issue.version,
@@ -755,6 +1319,18 @@ fn row_from_issue(issue: &ListIssue, depth: usize, expandable: bool, progress: O
         expandable,
         progress,
     }
+}
+
+fn progress_counts<'a>(issues: impl Iterator<Item = &'a ListIssue>) -> ProgressCounts {
+    let mut counts = ProgressCounts::default();
+    for issue in issues {
+        match issue.category.as_str() {
+            "done" => counts.done += 1,
+            "indeterminate" => counts.in_progress += 1,
+            _ => counts.not_started += 1,
+        }
+    }
+    counts
 }
 
 fn active_date<'a>(start: &'a mut String, due: &'a mut String, field: DateField) -> &'a mut String {
@@ -778,6 +1354,21 @@ fn active_create<'a>(
         CreateField::Parent => parent,
         CreateField::Start => start,
         CreateField::Due => due,
+    }
+}
+
+fn active_sprint_create<'a>(
+    name: &'a mut String,
+    start: &'a mut String,
+    end: &'a mut String,
+    goal: &'a mut String,
+    field: SprintCreateField,
+) -> &'a mut String {
+    match field {
+        SprintCreateField::Name => name,
+        SprintCreateField::Start => start,
+        SprintCreateField::End => end,
+        SprintCreateField::Goal => goal,
     }
 }
 

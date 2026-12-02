@@ -19,8 +19,12 @@ pub mod ui;
 const EVENT_POLL: Duration = Duration::from_millis(100);
 
 pub fn run(database: &Path, jql: Option<String>, graphics: GraphicsPreference, lang: Lang) -> AppResult<()> {
-    let app = App::open(database, jql, graphics, lang)?;
-    terminal::run(graphics, None, |terminal, _detected| run_loop(terminal, app)).map_err(AppError::from)
+    let mut app = App::open(database, jql, graphics, lang)?;
+    terminal::run(graphics, None, |terminal, detected| {
+        app.set_graphics_detection(detected.result);
+        run_loop(terminal, app)
+    })
+    .map_err(AppError::from)
 }
 
 fn run_loop(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> std::io::Result<()> {

@@ -88,6 +88,41 @@ pub enum Command {
     Snapshot(SnapshotArgs),
     /// Open the interactive issue browser.
     Tui(TuiArgs),
+    /// Write a chart as a PNG image.
+    Render(RenderArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RenderArgs {
+    #[command(subcommand)]
+    pub command: RenderCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RenderCommand {
+    /// Render a WBS Gantt chart.
+    Wbs {
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value = "")]
+        jql: String,
+        #[arg(long, requires = "to", conflicts_with = "all")]
+        from: Option<String>,
+        #[arg(long, requires = "from", conflicts_with = "all")]
+        to: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long, default_value_t = 1200)]
+        width: u32,
+    },
+    /// Render a sprint burndown chart.
+    Burndown {
+        id: i64,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 960)]
+        width: u32,
+    },
 }
 
 #[derive(Debug, Args)]

@@ -8,7 +8,7 @@ rs-tickets --db /path/to/tickets.db --lang ja tui --jql 'project = MYTASK'
 rs-tickets --db /path/to/tickets.db tui --graphics off
 ```
 
-`--graphics` accepts `auto`, `kitty`, `sixel`, `iterm2`, and `off`. P6 retains the preference while using text rendering; image rendering is reserved for P7.
+`--graphics` accepts `auto`, `kitty`, `sixel`, `iterm2`, and `off`. WBS Gantt bars, sprint burndown charts, and epic progress use terminal images when the terminal reports an image protocol and cell size. Headings and issue text stay as terminal text. `off`, an unavailable protocol, and `TestBackend` use the text versions (`▕█▏`, `◆`, `•`, `·`, and `█▓░`).
 
 ## Initial query
 
@@ -25,7 +25,9 @@ default_jql = "project = MYTASK AND statusCategory != Done ORDER BY due ASC"
 
 Entering `/` accepts JQL. Text that is not JQL becomes a case-insensitive summary search. `x` removes or restores the `statusCategory != Done` clause.
 
-## Keys
+## Screens and keys
+
+`1`, `2`, and `3` select the issue list, sprint, and WBS screens. `Tab` cycles through them.
 
 | Key | List | Detail |
 |---|---|---|
@@ -46,6 +48,26 @@ Entering `/` accepts JQL. Text that is not JQL becomes a case-insensitive summar
 | `q` | Quit | Return to the list |
 
 Dialogs use `Tab` to move between fields, `Enter` to apply, and `Esc` to cancel.
+
+The sprint screen uses `[` and `]` to switch sprints, `N` to create one, `S` to start it, `C` to complete it and choose a carry-over target, `m` to move the selected issue to another open sprint or the backlog, and `o` to cycle issue sorting. Pinned issues sort first.
+
+The WBS screen uses `←` and `→` to move the calendar window by seven days, `+` and `-` to select the 30, 60, 90, 180, or 365-day scale, `a` for the full dated range with seven-day margins, and `t` to return to today. `d` edits the selected issue dates and `Enter` opens its details.
+
+## PNG export
+
+Charts can also be written without opening the TUI:
+
+```sh
+rs-tickets --db tickets.db render wbs --out wbs.png --jql 'project = MYTASK' --all --width 1200
+rs-tickets --db tickets.db render burndown 42 --out burndown.png --width 960
+```
+
+`render wbs` also accepts a paired `--from YYYY-MM-DD --to YYYY-MM-DD`. The renderer reads `[render] font` from the database-adjacent configuration. Without it, macOS tries `/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc`, face 0. An unreadable font produces a warning and a successful PNG without text. Output is written to a same-directory temporary file and renamed into place.
+
+```toml
+[render]
+font = "/path/to/font.ttc"
+```
 
 ## Marks and refresh
 

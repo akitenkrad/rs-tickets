@@ -1838,15 +1838,19 @@ dependencies = [
  "base64",
  "chrono",
  "clap",
+ "image",
  "ratatui",
+ "ratatui-image",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "term-graphics",
  "thiserror 1.0.69",
+ "tiny-skia",
  "toml",
  "toml_edit",
+ "ttf-parser",
  "unicode-width",
  "ureq",
 ]
@@ -2449,6 +2453,12 @@ name = "toml_write"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "typenum"

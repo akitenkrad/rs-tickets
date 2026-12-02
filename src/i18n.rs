@@ -87,6 +87,22 @@ pub struct TuiLabels {
     pub dates_hint: &'static str,
     pub search_hint: &'static str,
     pub create_hint: &'static str,
+    pub tabs: &'static str,
+    pub sprint: &'static str,
+    pub wbs: &'static str,
+    pub goal: &'static str,
+    pub period: &'static str,
+    pub remaining: &'static str,
+    pub done_total: &'static str,
+    pub backlog: &'static str,
+    pub sprint_help: &'static str,
+    pub wbs_help: &'static str,
+    pub sprint_create: &'static str,
+    pub carry_over: &'static str,
+    pub move_issue: &'static str,
+    pub sprint_name: &'static str,
+    pub burndown: &'static str,
+    pub operation_failed: &'static str,
 }
 
 pub fn tui_labels(lang: Lang) -> TuiLabels {
@@ -114,6 +130,22 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             dates_hint: "Tab: field · Enter: save · Esc: cancel",
             search_hint: "Enter: apply · Esc: cancel",
             create_hint: "Tab: field · Enter: create · Esc: cancel",
+            tabs: "1 Issues  2 Sprint  3 WBS",
+            sprint: "Sprint",
+            wbs: "WBS",
+            goal: "Goal",
+            period: "Period",
+            remaining: "Remaining",
+            done_total: "Done/Total",
+            backlog: "Backlog",
+            sprint_help: "[] sprint  ↑↓ move  N new  S start  C complete  m move  o sort  Enter details",
+            wbs_help: "←→ 7 days  +/- zoom  a all  t today  d dates  Enter details",
+            sprint_create: "Create sprint",
+            carry_over: "Carry over",
+            move_issue: "Move issue",
+            sprint_name: "Name",
+            burndown: "Burndown",
+            operation_failed: "Operation failed",
         },
         Lang::Ja => TuiLabels {
             title: "課題",
@@ -138,6 +170,22 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             dates_hint: "Tab: 項目切替 · Enter: 保存 · Esc: 中止",
             search_hint: "Enter: 適用 · Esc: 中止",
             create_hint: "Tab: 項目切替 · Enter: 作成 · Esc: 中止",
+            tabs: "1 課題  2 スプリント  3 WBS",
+            sprint: "スプリント",
+            wbs: "WBS",
+            goal: "ゴール",
+            period: "期間",
+            remaining: "残り",
+            done_total: "完了/全体",
+            backlog: "バックログ",
+            sprint_help: "[] スプリント  ↑↓ 移動  N 作成  S 開始  C 終了  m 出し入れ  o 並べ替え  Enter 詳細",
+            wbs_help: "←→ 7日移動  +/- 拡大縮小  a 全期間  t 今日  d 日付  Enter 詳細",
+            sprint_create: "スプリントの作成",
+            carry_over: "持ち越し先",
+            move_issue: "課題の出し入れ",
+            sprint_name: "名前",
+            burndown: "バーンダウン",
+            operation_failed: "操作できませんでした",
         },
     }
 }
@@ -459,6 +507,50 @@ pub fn sprint_removed(lang: Lang, count: usize) -> String {
     match lang {
         Lang::En => format!("Moved {count} issues to the backlog"),
         Lang::Ja => format!("課題を {count} 件バックログへ移しました"),
+    }
+}
+
+pub fn render_written(lang: Lang, path: &str) -> String {
+    match lang {
+        Lang::En => format!("PNG written to {path}"),
+        Lang::Ja => format!("PNG を {path} へ保存しました"),
+    }
+}
+
+pub fn render_font_warning(lang: Lang, path: &str) -> String {
+    match lang {
+        Lang::En => format!("warning: could not read font {path}; writing PNG without text"),
+        Lang::Ja => format!("警告: フォント {path} を読めないため，文字なしで PNG を書き出します"),
+    }
+}
+
+pub fn sprint_state(lang: Lang, state: &str) -> &str {
+    match (lang, state) {
+        (Lang::Ja, "future") => "予定",
+        (Lang::Ja, "active") => "進行中",
+        (Lang::Ja, "closed") => "終了",
+        _ => state,
+    }
+}
+
+pub fn render_wbs_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "WBS / Gantt",
+        Lang::Ja => "WBS / ガント",
+    }
+}
+
+pub fn render_burndown_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Burndown",
+        Lang::Ja => "バーンダウン",
+    }
+}
+
+pub fn wbs_number(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "No.",
+        Lang::Ja => "番号",
     }
 }
 

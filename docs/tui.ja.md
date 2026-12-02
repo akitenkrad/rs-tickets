@@ -8,7 +8,7 @@ rs-tickets --db /path/to/tickets.db --lang ja tui --jql 'project = MYTASK'
 rs-tickets --db /path/to/tickets.db tui --graphics off
 ```
 
-`--graphics` は `auto`，`kitty`，`sixel`，`iterm2`，`off` を受け取ります．P6 では指定を保持し，文字で描画します．画像の描画は P7 で追加します．
+`--graphics` は `auto`，`kitty`，`sixel`，`iterm2`，`off` を受け取ります．端末から画像方式とセルの画素数を取得できた場合は，WBS のガント，スプリントのバーンダウン，エピックの進捗を画像で描きます．見出しと課題の文字は端末の文字のままです．`off`，画像方式を使えない端末，`TestBackend` では文字版（`▕█▏`，`◆`，`•`，`·`，`█▓░`）を使います．
 
 ## 最初の検索条件
 
@@ -25,7 +25,9 @@ default_jql = "project = MYTASK AND statusCategory != Done ORDER BY due ASC"
 
 `/` の入力は JQL として扱います．JQL でなければ，件名の大文字小文字を区別しない部分一致にします．`x` は `statusCategory != Done` を外すか戻します．
 
-## キー
+## 画面とキー
+
+`1`，`2`，`3` で課題一覧，スプリント，WBS を選びます．`Tab` で順に切り替えます．
 
 | キー | 一覧 | 詳細 |
 |---|---|---|
@@ -46,6 +48,26 @@ default_jql = "project = MYTASK AND statusCategory != Done ORDER BY due ASC"
 | `q` | 終了 | 一覧へ戻る |
 
 小窓では `Tab` で項目を移動し，`Enter` で適用し，`Esc` で取り消します．
+
+スプリント画面では，`[` と `]` でスプリントを切り替え，`N` で作成，`S` で開始，`C` で終了して持ち越し先を選びます．`m` は選択中の課題を別の開いたスプリントまたはバックログへ移し，`o` は課題の並べ替え項目を切り替えます．固定表示の課題は先頭に置きます．
+
+WBS 画面では，`←` と `→` で日付の窓を7日動かし，`+` と `-` で30日・60日・90日・180日・365日の段を選びます．`a` は日付を持つ全課題に前後7日の余白を付けた範囲，`t` は今日を中心とする範囲へ戻します．`d` は選択中の課題の日付を編集し，`Enter` は詳細を開きます．
+
+## PNG 書き出し
+
+TUI を開かずに図を書き出せます．
+
+```sh
+rs-tickets --db tickets.db render wbs --out wbs.png --jql 'project = MYTASK' --all --width 1200
+rs-tickets --db tickets.db render burndown 42 --out burndown.png --width 960
+```
+
+`render wbs` は，対になった `--from YYYY-MM-DD --to YYYY-MM-DD` も受け取ります．描画は DB の隣の設定にある `[render] font` を読みます．設定が無い場合，macOS では `/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc` の0番を試します．フォントを読めない場合は警告を出し，文字なしの PNG を終了コード0で保存します．出力は同じディレクトリの一時ファイルへ書いた後，`rename` で置き換えます．
+
+```toml
+[render]
+font = "/path/to/font.ttc"
+```
 
 ## 印と再読込
 

@@ -1,0 +1,286 @@
+use chrono::Days;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use tempfile::TempDir;
+use term_graphics::graphics::GraphicsPreference;
+
+use rs_tickets::i18n::Lang;
+use rs_tickets::store::Store;
+use rs_tickets::store::issues::CreateIssueInput;
+use rs_tickets::store::sprints::CreateSprintInput;
+use rs_tickets::tui::app::{App, Key};
+use rs_tickets::tui::{editor::NoopEditor, ui};
+
+fn fixture() -> (TempDir, App) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "幅検査", "test").unwrap();
+    store.add_status("MYTASK", "今日やる", "new", true, None, "test").unwrap();
+    store.allow_transition("MYTASK", Some("To Do"), "今日やる", None, "test").unwrap();
+    store.allow_transition("MYTASK", Some("To Do"), "In Progress", None, "test").unwrap();
+    let today = rs_tickets::clock::today().unwrap();
+    let epic = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Epic".into(),
+                summary: "ローカルチケット管理への移行".into(),
+                parent: None,
+                priority: Some("Highest".into()),
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: "日本語の詳細説明です．".into(),
+            },
+            "test",
+        )
+        .unwrap();
+    let japanese = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "JIRA から全件を取り込んで照合する".into(),
+                parent: Some(epic.key.clone()),
+                priority: Some("High".into()),
+                start: Some(today.checked_sub_days(Days::new(3)).unwrap().to_string()),
+                due: Some(today.checked_add_days(Days::new(2)).unwrap().to_string()),
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store.transition_issue(&japanese.key, "今日やる", Some(japanese.version), "test").unwrap();
+    let english = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "TUI の一覧と詳細を実装する".into(),
+                parent: Some(epic.key),
+                priority: Some("Medium".into()),
+                start: Some(today.checked_sub_days(Days::new(1)).unwrap().to_string()),
+                due: Some(today.checked_add_days(Days::new(4)).unwrap().to_string()),
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store
+        .transition_issue(&english.key, "In Progress", Some(english.version), "test")
+        .unwrap();
+    for index in 0..7 {
+        store
+            .create_issue(
+                CreateIssueInput {
+                    project: "MYTASK".into(),
+                    issue_type: "Task".into(),
+                    summary: if index == 6 {
+                        "日付を持たない十番目の課題".into()
+                    } else {
+                        format!("追加課題{index}")
+                    },
+                    parent: None,
+                    priority: Some("Low".into()),
+                    start: None,
+                    due: None,
+                    points: None,
+                    labels: vec![],
+                    description: String::new(),
+                },
+                "test",
+            )
+            .unwrap();
+    }
+    let sprint = store
+        .create_sprint(
+            CreateSprintInput {
+                project: "MYTASK".into(),
+                name: Some("Week-49・日本語".into()),
+                start: Some(today.checked_sub_days(Days::new(3)).unwrap().to_string()),
+                end: Some(today.checked_add_days(Days::new(3)).unwrap().to_string()),
+                goal: Some("日本語を含む長いスプリントゴール".into()),
+            },
+            "test",
+        )
+        .unwrap();
+    store.add_to_sprint(sprint.sprint.id, &[japanese.key, english.key], "test").unwrap();
+    store.start_sprint(sprint.sprint.id, "test").unwrap();
+    drop(store);
+    let mut app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK ORDER BY key ASC".into()),
+        GraphicsPreference::Off,
+        Lang::Ja,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    app.handle_key(Key::Char('Z')).unwrap();
+    (temp, app)
+}
+
+fn draw(app: &App, width: u16, height: u16) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| ui::draw(frame, app)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn find_ascii(buffer: &Buffer, width: u16, y: u16, needle: &str) -> Option<u16> {
+    (0..width).find(|&x| {
+        needle.as_bytes().iter().enumerate().all(|(offset, expected)| {
+            let column = x + u16::try_from(offset).unwrap();
+            column < width && buffer[(column, y)].symbol().as_bytes() == [*expected]
+        })
+    })
+}
+
+fn find_symbol(buffer: &Buffer, width: u16, y: u16, symbol: &str) -> Option<u16> {
+    (0..width).find(|&x| buffer[(x, y)].symbol() == symbol)
+}
+
+fn row_with(buffer: &Buffer, width: u16, height: u16, needle: &str) -> u16 {
+    (0..height).find(|&y| find_ascii(buffer, width, y, needle).is_some()).unwrap_or_else(|| {
+        let screen = (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        panic!("row containing {needle:?} was not drawn:\n{screen}")
+    })
+}
+
+fn assert_modal_border(app: &App, width: u16, height: u16) {
+    let buffer = draw(app, width, height);
+    let mut corners = Vec::new();
+    for y in 0..height {
+        for x in 1..width {
+            if buffer[(x, y)].symbol() == "┌" {
+                corners.push((x, y));
+            }
+        }
+    }
+    let (left, top) = *corners.iter().max_by_key(|(x, _)| *x).expect("modal top-left border");
+    let right = left + 63_u16.min(width - 1 - left);
+    assert_eq!(buffer[(right, top)].symbol(), "┐");
+    let bottom = ((top + 1)..height)
+        .find(|&y| buffer[(left, y)].symbol() == "└")
+        .expect("modal bottom-left border");
+    assert_eq!(buffer[(right, bottom)].symbol(), "┘");
+    for y in top + 1..bottom {
+        assert_eq!(buffer[(right, y)].symbol(), "│", "right modal border moved at row {y}");
+    }
+}
+
+#[test]
+fn display_width_helpers_pad_and_truncate_full_width_text() {
+    assert_eq!(rs_tickets::text::pad_to_width("今日", 6), "今日  ");
+    assert_eq!(rs_tickets::text::truncate_to_width("今日やる", 5), "今日…");
+    assert_eq!(
+        unicode_width::UnicodeWidthStr::width(rs_tickets::text::pad_to_width("今日やる", 8).as_str()),
+        8
+    );
+}
+
+#[test]
+fn display_table_aligns_columns_with_japanese_and_english_cells() {
+    let rows = vec![
+        vec!["キー".to_owned(), "ステータス".to_owned(), "件名".to_owned()],
+        vec!["MYTASK-1".to_owned(), "今日やる".to_owned(), "日本語".to_owned()],
+        vec!["MYTASK-10".to_owned(), "In Progress".to_owned(), "English".to_owned()],
+    ];
+    let lines = rs_tickets::text::format_table(&rows);
+    let separators = lines
+        .iter()
+        .map(|line| {
+            line.match_indices('|')
+                .map(|(byte, _)| unicode_width::UnicodeWidthStr::width(&line[..byte]))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert!(separators.windows(2).all(|pair| pair[0] == pair[1]), "{lines:#?}");
+}
+
+#[test]
+fn list_detail_sprint_and_wbs_keep_columns_and_borders_at_110_and_80_cells() {
+    for (width, height) in [(110, 28), (80, 24)] {
+        let (_temp, mut app) = fixture();
+        let list = draw(&app, width, height);
+        let ja_row = row_with(&list, width, height, "MYTASK-2");
+        let en_row = row_with(&list, width, height, "MYTASK-3");
+        assert_eq!(find_symbol(&list, width, ja_row, "今"), find_ascii(&list, width, en_row, "In Progress"));
+        assert_eq!(find_ascii(&list, width, ja_row, "High"), find_ascii(&list, width, en_row, "Medium"));
+        assert_eq!(find_ascii(&list, width, ja_row, "2026-"), find_ascii(&list, width, en_row, "2026-"));
+
+        app.handle_key(Key::Enter).unwrap();
+        let detail = draw(&app, width, height);
+        for y in 2..height - 2 {
+            assert!(matches!(detail[(width - 1, y)].symbol(), "┐" | "│" | "┘"));
+        }
+        app.handle_key(Key::Esc).unwrap();
+
+        app.handle_key(Key::Char('2')).unwrap();
+        app.handle_key(Key::Char('o')).unwrap();
+        app.handle_key(Key::Char('o')).unwrap();
+        app.handle_key(Key::Char('o')).unwrap();
+        let sprint = draw(&app, width, height);
+        let ja_row = row_with(&sprint, width, height, "MYTASK-2");
+        let en_row = row_with(&sprint, width, height, "MYTASK-3");
+        assert_eq!(
+            find_symbol(&sprint, width, ja_row, "今"),
+            find_ascii(&sprint, width, en_row, "In Progress")
+        );
+        assert_eq!(find_ascii(&sprint, width, ja_row, "2026-"), find_ascii(&sprint, width, en_row, "2026-"));
+        assert_eq!(find_ascii(&sprint, width, ja_row, "JIRA"), find_ascii(&sprint, width, en_row, "TUI"));
+        for y in 2..7 {
+            assert!(matches!(sprint[(width - 1, y)].symbol(), "┐" | "│" | "┘"));
+        }
+
+        app.handle_key(Key::Char('3')).unwrap();
+        let wbs = draw(&app, width, height);
+        let short = row_with(&wbs, width, height, "MYTASK-2");
+        let long = row_with(&wbs, width, height, "MYTASK-10");
+        assert_eq!(find_ascii(&wbs, width, short, "MYTASK"), find_ascii(&wbs, width, long, "MYTASK"));
+        assert_eq!(find_symbol(&wbs, width, short, "J"), find_symbol(&wbs, width, long, "日"));
+        let month_header = (48..width).map(|x| wbs[(x, 2)].symbol()).collect::<String>();
+        for label in month_header.split_whitespace() {
+            let (year, month) = label
+                .split_once('/')
+                .unwrap_or_else(|| panic!("partial month label {label:?}: {month_header:?}"));
+            assert_eq!(year.len(), 4, "partial month label: {month_header:?}");
+            assert!((1..=2).contains(&month.len()), "partial month label: {month_header:?}");
+        }
+        let today_column = (48..width).find(|&x| wbs[(x, short)].symbol() == "│").expect("today line");
+        for y in 4..(4 + 10).min(height - 3) {
+            assert_eq!(wbs[(today_column, y)].symbol(), "│", "today line moved at row {y}");
+        }
+    }
+}
+
+#[test]
+fn every_modal_keeps_its_right_border_at_110_and_80_cells() {
+    let paths: &[&[Key]] = &[
+        &[Key::Char('?')],
+        &[Key::Char('s')],
+        &[Key::Char('d')],
+        &[Key::Char('/')],
+        &[Key::Char('n')],
+        &[Key::Char('2'), Key::Char('N')],
+        &[Key::Char('2'), Key::Char('m')],
+        &[Key::Char('2'), Key::Char('C')],
+    ];
+    for (width, height) in [(110, 28), (80, 24)] {
+        for keys in paths {
+            let (_temp, mut app) = fixture();
+            for key in *keys {
+                app.handle_key(*key).unwrap();
+            }
+            assert_modal_border(&app, width, height);
+        }
+    }
+}

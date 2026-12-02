@@ -11,6 +11,7 @@ pub struct Config {
     pub backup: BackupConfig,
     pub snapshot: SnapshotConfig,
     pub tui: TuiConfig,
+    pub render: RenderConfig,
 }
 
 #[derive(Debug, Default)]
@@ -26,6 +27,11 @@ pub struct SnapshotConfig {
 #[derive(Debug, Default)]
 pub struct TuiConfig {
     pub default_jql: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct RenderConfig {
+    pub font: Option<String>,
 }
 
 pub fn load(database: &Path) -> AppResult<Config> {
@@ -73,10 +79,21 @@ pub fn load(database: &Path) -> AppResult<Config> {
                 .ok_or_else(|| AppError::Invalid(format!("invalid {}: tui.default_jql must be a string", path.display())))?,
         ),
     };
+    let render = table(&document, "render", &path)?;
+    let font = match render.and_then(|table| table.get("font")) {
+        None => None,
+        Some(item) => Some(
+            item.as_value()
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| AppError::Invalid(format!("invalid {}: render.font must be a string", path.display())))?,
+        ),
+    };
     Ok(Config {
         backup: BackupConfig { mirrors },
         snapshot: SnapshotConfig { path: snapshot_path },
         tui: TuiConfig { default_jql },
+        render: RenderConfig { font },
     })
 }
 
@@ -107,6 +124,14 @@ pub fn save(database: &Path, config: &Config) -> AppResult<()> {
         None => {
             if let Some(table) = document.get_mut("tui").and_then(Item::as_table_mut) {
                 table.remove("default_jql");
+            }
+        }
+    }
+    match &config.render.font {
+        Some(font) => replace_preserving_decor(&mut document["render"]["font"], value(font)),
+        None => {
+            if let Some(table) = document.get_mut("render").and_then(Item::as_table_mut) {
+                table.remove("font");
             }
         }
     }

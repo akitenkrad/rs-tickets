@@ -21,6 +21,7 @@ fn config_is_loaded_beside_the_selected_database_and_missing_config_uses_default
     let defaults = config::load(&second_db).unwrap();
     assert!(defaults.backup.mirrors.is_empty());
     assert!(defaults.snapshot.path.is_none());
+    assert!(defaults.render.font.is_none());
 }
 
 #[test]
@@ -58,6 +59,7 @@ fn invalid_config_value_types_are_rejected_instead_of_using_defaults() {
         "[backup]\nmirrors = [1]\n",
         "snapshot = \"not a table\"\n",
         "[snapshot]\npath = 1\n",
+        "[render]\nfont = 1\n",
     ] {
         fs::write(&path, invalid).unwrap();
         assert!(config::load(&db).is_err(), "accepted invalid config: {invalid}");
