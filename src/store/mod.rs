@@ -11,6 +11,7 @@ pub mod issues;
 pub mod migrate;
 pub mod paths;
 pub mod projects;
+pub mod query;
 
 pub struct Store {
     path: PathBuf,

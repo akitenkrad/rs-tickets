@@ -67,6 +67,37 @@ pub enum Command {
     Status(StatusArgs),
     /// Manage allowed workflow transitions.
     Workflow(WorkflowArgs),
+    /// List issues matching a JQL query.
+    List(ListArgs),
+    /// Summarize issues matching a JQL query.
+    Stats(StatsArgs),
+    /// Find issues quickly by key or summary.
+    Pick(PickArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    #[arg(long, default_value = "")]
+    pub jql: String,
+    #[arg(long)]
+    pub tree: bool,
+    #[arg(long)]
+    pub limit: Option<usize>,
+    #[arg(long)]
+    pub include_archived: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StatsArgs {
+    #[arg(long, default_value = "")]
+    pub jql: String,
+}
+
+#[derive(Debug, Args)]
+pub struct PickArgs {
+    pub text: String,
+    #[arg(long, default_value_t = 20)]
+    pub limit: usize,
 }
 
 #[derive(Debug, Args)]

@@ -73,7 +73,7 @@ pub struct IssueView {
     pub history: Option<Vec<HistoryView>>,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct LinkView {
     #[serde(rename = "type")]
     pub link_type: String,

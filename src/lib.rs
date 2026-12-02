@@ -9,4 +9,5 @@ pub mod error;
 pub mod i18n;
 pub mod model;
 pub mod output;
+pub(crate) mod query;
 pub mod store;

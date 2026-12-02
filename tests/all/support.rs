@@ -8,6 +8,12 @@ pub fn run(db: &Path, args: &[&str]) -> Output {
     command(db, args).output().unwrap()
 }
 
+pub fn run_at(db: &Path, now: &str, args: &[&str]) -> Output {
+    let mut command = command(db, args);
+    command.env("RS_TICKETS_NOW", now);
+    command.output().unwrap()
+}
+
 pub fn run_with_stdin(db: &Path, args: &[&str], stdin: &str) -> Output {
     let mut child = command(db, args)
         .stdin(Stdio::piped())
@@ -39,6 +45,15 @@ pub fn text(output: &Output) -> String {
 pub fn json(output: &Output) -> serde_json::Value {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+pub fn issue_keys(value: &serde_json::Value) -> Vec<String> {
+    value["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["key"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 pub fn error_json(output: &Output, code: i32) -> serde_json::Value {

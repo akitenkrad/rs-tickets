@@ -19,6 +19,13 @@ pub enum AppError {
     Hierarchy(String),
     #[error("workflow rejected the operation: {0}")]
     Workflow(String),
+    #[error("query error at character {position}: {reason}; found {found:?}, expected {expected}")]
+    Query {
+        position: usize,
+        found: String,
+        expected: String,
+        reason: String,
+    },
     #[error("version conflict for {key}: expected {expected}, found {actual}")]
     Conflict { key: String, expected: i64, actual: i64 },
     #[error("internal error: {0}")]
@@ -45,6 +52,7 @@ impl AppError {
             Self::MissingFields(_) => "missing_fields",
             Self::Hierarchy(_) => "hierarchy",
             Self::Workflow(_) => "workflow",
+            Self::Query { .. } => "query",
             Self::Conflict { .. } => "conflict",
             Self::Internal(_) | Self::HomeMissing | Self::NewerSchema { .. } | Self::Io(_) | Self::Database(_) | Self::Json(_) => "internal",
         }
@@ -54,7 +62,13 @@ impl AppError {
         match self {
             Self::Conflict { .. } => 2,
             Self::Internal(_) | Self::HomeMissing | Self::NewerSchema { .. } | Self::Io(_) | Self::Database(_) | Self::Json(_) => 3,
-            Self::Invalid(_) | Self::InvalidNow(_) | Self::NotFound(_) | Self::MissingFields(_) | Self::Hierarchy(_) | Self::Workflow(_) => 1,
+            Self::Invalid(_)
+            | Self::InvalidNow(_)
+            | Self::NotFound(_)
+            | Self::MissingFields(_)
+            | Self::Hierarchy(_)
+            | Self::Workflow(_)
+            | Self::Query { .. } => 1,
         }
     }
 
@@ -79,6 +93,12 @@ impl AppError {
             Self::MissingFields(fields) => i18n::missing_fields(lang, fields),
             Self::Hierarchy(detail) => i18n::hierarchy(lang, detail),
             Self::Workflow(detail) => i18n::workflow(lang, detail),
+            Self::Query {
+                position,
+                found,
+                expected,
+                reason,
+            } => i18n::query(lang, *position, found, expected, reason),
             Self::Conflict { key, expected, actual } => i18n::conflict(lang, key, *expected, *actual),
             Self::Internal(detail) => i18n::internal(lang, detail),
             Self::HomeMissing => i18n::home_missing(lang),
@@ -96,6 +116,9 @@ impl AppError {
             Self::Conflict { key, expected, actual } => {
                 json!({ "key": key, "expected": expected, "actual": actual })
             }
+            Self::Query {
+                position, found, expected, ..
+            } => json!({ "position": position, "found": found, "expected": expected }),
             _ => json!({}),
         }
     }

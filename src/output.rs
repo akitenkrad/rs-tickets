@@ -7,6 +7,7 @@ use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
 use crate::store::issues::{IssueView, TransitionsView};
 use crate::store::projects::{ProjectList, ProjectView};
+use crate::store::query::{ListIssue, ListView, PickView, StatsView, TreeView};
 
 pub fn json_line<T: Serialize>(value: &T) -> AppResult<String> {
     Ok(serde_json::to_string(value)?)
@@ -170,6 +171,102 @@ pub fn transitions(transitions: &TransitionsView, lang: Lang) -> String {
         }));
     }
     lines.join("\n")
+}
+
+pub fn list(list: &ListView, lang: Lang) -> String {
+    let labels = i18n::query_labels(lang);
+    let mut lines = vec![format!(
+        "{} | {} | {} | {} | {} | {}",
+        labels.key, labels.issue_type, labels.status, labels.priority, labels.due, labels.summary
+    )];
+    if list.issues.is_empty() {
+        lines.push("- | - | - | - | - | -".to_owned());
+    } else {
+        lines.extend(list.issues.iter().map(|issue| issue_row(issue, lang)));
+    }
+    lines.join("\n")
+}
+
+pub fn tree(tree: &TreeView, lang: Lang) -> String {
+    let labels = i18n::query_labels(lang);
+    let mut lines = Vec::new();
+    for group in &tree.groups {
+        let title = group
+            .epic
+            .as_ref()
+            .map_or_else(|| labels.no_epic.to_owned(), |epic| format!("{}  {}", epic.key, epic.summary));
+        lines.push(format!("{title}  {}: {}/{}", labels.progress, group.stats.done, group.stats.total));
+        for task in &group.tasks {
+            lines.push(format!("  {}", issue_row(&task.issue, lang)));
+            for subtask in &task.subtasks {
+                lines.push(format!("    {}", issue_row(subtask, lang)));
+            }
+            if !task.subtasks.is_empty() {
+                lines.push(format!(
+                    "    {}: {}/{}",
+                    labels.progress, task.subtask_progress.done, task.subtask_progress.total
+                ));
+            }
+        }
+    }
+    if lines.is_empty() { "-".to_owned() } else { lines.join("\n") }
+}
+
+pub fn stats(stats: &StatsView, lang: Lang) -> String {
+    let labels = i18n::query_labels(lang);
+    [
+        format!("{} | {}", labels.category, labels.count),
+        format!("new | {}", stats.by_category.new),
+        format!("indeterminate | {}", stats.by_category.indeterminate),
+        format!("done | {}", stats.by_category.done),
+        format!("{} | {}", labels.pinned_open, stats.pinned_open),
+        format!("{} | {}", labels.due_open, stats.due_open),
+    ]
+    .join("\n")
+}
+
+pub fn pick(pick: &PickView, lang: Lang) -> String {
+    let labels = i18n::query_labels(lang);
+    let mut lines = vec![format!(
+        "{} | {} | {} | {} | {}",
+        labels.key, labels.issue_type, labels.status, labels.category, labels.summary
+    )];
+    if pick.issues.is_empty() {
+        lines.push("- | - | - | - | -".to_owned());
+    } else {
+        lines.extend(pick.issues.iter().map(|issue| {
+            format!(
+                "{} | {} | {} | {} | {}",
+                issue.key, issue.issue_type, issue.status, issue.category, issue.summary
+            )
+        }));
+    }
+    lines.join("\n")
+}
+
+fn issue_row(issue: &ListIssue, lang: Lang) -> String {
+    format!(
+        "{} | {} | {} | {} | {} | {}",
+        issue.key,
+        issue.issue_type,
+        issue.status,
+        optional(issue.priority.as_deref()),
+        display_due(issue, lang),
+        issue.summary
+    )
+}
+
+fn display_due(issue: &ListIssue, lang: Lang) -> String {
+    let Some(due) = &issue.due else {
+        return "-".to_owned();
+    };
+    match (lang, issue.due_state) {
+        (Lang::En, "overdue") => format!("! {due} overdue"),
+        (Lang::Ja, "overdue") => format!("! {due} 期限超過"),
+        (Lang::En, "today") => format!("* {due} today"),
+        (Lang::Ja, "today") => format!("* {due} 今日"),
+        _ => due.clone(),
+    }
 }
 
 fn local_time(value: &str) -> AppResult<String> {

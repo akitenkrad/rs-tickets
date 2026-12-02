@@ -316,3 +316,44 @@ fn human_project_show_renders_english_and_japanese_tables() {
         assert!(japanese.contains(expected), "missing {expected:?}:\n{japanese}");
     }
 }
+
+#[test]
+fn human_list_tree_stats_and_pick_use_localized_tables_and_due_marks() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    create_project(&db, "MYTASK");
+    json(&run(
+        &db,
+        &[
+            "create",
+            "--project",
+            "MYTASK",
+            "--type",
+            "Task",
+            "--summary",
+            "Today",
+            "--due",
+            "2026-12-02",
+        ],
+    ));
+
+    let english = text(&run_human(&db, "en", &["list"]));
+    assert!(english.contains("Key | Type | Status | Priority | Due | Summary"), "{english}");
+    assert!(english.contains("* 2026-12-02 today"), "{english}");
+    let japanese = text(&run_human(&db, "ja", &["list"]));
+    assert!(japanese.contains("キー | 種別 | ステータス | 優先度 | 期限 | 件名"), "{japanese}");
+    assert!(japanese.contains("* 2026-12-02 今日"), "{japanese}");
+
+    let tree = text(&run_human(&db, "ja", &["list", "--tree"]));
+    assert!(tree.contains("(エピックなし)"), "{tree}");
+    assert!(tree.contains("完了/全体: 0/1"), "{tree}");
+    assert!(tree.contains("  MYTASK-1"), "{tree}");
+
+    let stats = text(&run_human(&db, "ja", &["stats"]));
+    assert!(stats.contains("カテゴリ | 件数"), "{stats}");
+    assert!(stats.contains("期限切れ・今日期限の未完了 | 1"), "{stats}");
+
+    let pick = text(&run_human(&db, "ja", &["pick", "Today"]));
+    assert!(pick.contains("キー | 種別 | ステータス | カテゴリ | 件名"), "{pick}");
+    assert!(pick.contains("MYTASK-1 | Task | To Do | new | Today"), "{pick}");
+}

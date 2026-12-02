@@ -229,6 +229,27 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 }
             }
         },
+        Command::List(arguments) => {
+            if arguments.tree {
+                let tree = store.issue_tree(&arguments.jql, arguments.limit, arguments.include_archived)?;
+                if json { output::json_line(&tree) } else { Ok(output::tree(&tree, lang)) }
+            } else {
+                let list = store.list_issues(&arguments.jql, arguments.limit, arguments.include_archived)?;
+                if json { output::json_line(&list) } else { Ok(output::list(&list, lang)) }
+            }
+        }
+        Command::Stats(arguments) => {
+            let stats = store.issue_stats(&arguments.jql)?;
+            if json {
+                output::json_line(&stats)
+            } else {
+                Ok(output::stats(&stats, lang))
+            }
+        }
+        Command::Pick(arguments) => {
+            let pick = store.pick_issues(&arguments.text, arguments.limit)?;
+            if json { output::json_line(&pick) } else { Ok(output::pick(&pick, lang)) }
+        }
     }
 }
 

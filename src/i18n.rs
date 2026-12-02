@@ -49,6 +49,54 @@ pub struct ProjectLabels {
     pub next_sequence: &'static str,
 }
 
+pub struct QueryLabels {
+    pub key: &'static str,
+    pub issue_type: &'static str,
+    pub status: &'static str,
+    pub priority: &'static str,
+    pub due: &'static str,
+    pub summary: &'static str,
+    pub progress: &'static str,
+    pub no_epic: &'static str,
+    pub category: &'static str,
+    pub count: &'static str,
+    pub pinned_open: &'static str,
+    pub due_open: &'static str,
+}
+
+pub fn query_labels(lang: Lang) -> QueryLabels {
+    match lang {
+        Lang::En => QueryLabels {
+            key: "Key",
+            issue_type: "Type",
+            status: "Status",
+            priority: "Priority",
+            due: "Due",
+            summary: "Summary",
+            progress: "Done/Total",
+            no_epic: "(No epic)",
+            category: "Category",
+            count: "Count",
+            pinned_open: "Pinned open",
+            due_open: "Due open",
+        },
+        Lang::Ja => QueryLabels {
+            key: "キー",
+            issue_type: "種別",
+            status: "ステータス",
+            priority: "優先度",
+            due: "期限",
+            summary: "件名",
+            progress: "完了/全体",
+            no_epic: "(エピックなし)",
+            category: "カテゴリ",
+            count: "件数",
+            pinned_open: "固定中の未完了",
+            due_open: "期限切れ・今日期限の未完了",
+        },
+    }
+}
+
 pub fn issue_labels(lang: Lang) -> IssueLabels {
     match lang {
         Lang::En => IssueLabels {
@@ -263,6 +311,13 @@ pub fn workflow(lang: Lang, detail: &str) -> String {
     match lang {
         Lang::En => format!("workflow rejected the operation: {detail}"),
         Lang::Ja => format!("ワークフローが操作を拒否しました: {detail}"),
+    }
+}
+
+pub fn query(lang: Lang, position: usize, found: &str, expected: &str, reason: &str) -> String {
+    match lang {
+        Lang::En => format!("query error at character {position}: {reason}; found {found:?}, expected {expected}"),
+        Lang::Ja => format!("クエリの {position} 文字目が正しくありません: {reason}（{found:?}，期待値: {expected}）"),
     }
 }
 
