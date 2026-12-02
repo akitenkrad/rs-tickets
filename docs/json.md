@@ -1,0 +1,164 @@
+# JSON output contract
+
+This document is the normative contract for `--json` output. **The first table is read by `tests/all/json_contract.rs`.** Keep its header and three-column Markdown format unchanged. Keys are comma-separated and written in serialization order; a trailing `?` means that the key is conditional. A test verifies that required keys are present and that no undocumented key is emitted.
+
+Every command writes exactly one compact JSON object followed by a newline to standard output. Errors are written to standard error. Timestamps are UTC RFC 3339 strings with millisecond precision; dates use `YYYY-MM-DD`. Object keys and array ordering are stable for the same database and `RS_TICKETS_NOW`.
+
+| Schema | Top-level keys in serialization order | Produced by |
+|---|---|---|
+| `rs-tickets.issue/v1` | `schema`, `key`, `project`, `seq`, `type`, `hierarchy`, `parent`, `summary`, `description`, `note_links`, `status`, `category`, `pinned`, `priority`, `start`, `due`, `story_points`, `labels`, `links`, `sprint`, `closed_sprints`, `created`, `updated`, `resolved`, `archived`, `version`, `comments?`, `history?` | `create`, `show`, `edit`, `transition`, `comment`, `link`, `unlink` |
+| `rs-tickets.list/v1` | `schema`, `query`, `total`, `issues` | `list` |
+| `rs-tickets.tree/v1` | `schema`, `query`, `groups` | `list --tree` |
+| `rs-tickets.stats/v1` | `schema`, `by_category`, `pinned_open`, `due_open` | `stats` |
+| `rs-tickets.pick/v1` | `schema`, `issues` | `pick` |
+| `rs-tickets.transitions/v1` | `schema`, `key`, `current`, `available` | `transitions` |
+| `rs-tickets.project/v1` | `schema`, `key`, `name`, `next_seq`, `issue_types`, `statuses`, `transitions`, `required_fields` | project configuration commands |
+| `rs-tickets.sprint/v1` | `schema`, `id`, `project`, `name`, `state`, `start`, `end`, `goal`, `created`, `completed`, `days_left`, `issues?` | sprint create/show/edit/start/complete/add |
+| `rs-tickets.sprints/v1` | `schema`, `sprints` | `sprint list` |
+| `rs-tickets.burndown/v1` | `schema`, `sprint`, `days` | `sprint burndown` |
+| `rs-tickets.snapshot/v1` | `schema`, `generated_at`, `revision`, `today`, `projects`, `issues`, `sprints`, `links` | `snapshot` and automatic snapshot writes |
+| `rs-tickets.import-report/v1` | `schema`, `issue_types?`, `categories?`, `sprints?`, `comments?`, `links?`, `lossy_adf?`, `unmapped_priorities?`, `unmapped_link_types?`, `missing_parents?`, `browse_links?`, `local_conflicts?`, `deleted?`, `unchanged?`, `phase?`, `project?` | `import jira` |
+| `rs-tickets.import-verify/v1` | `schema`, `project`, `jira_total`, `database_total`, `jira_done`, `database_done`, `matches` | `import verify` |
+| `rs-tickets.export/v1` | `schema`, `schema_version`, `tables` | `export`, `restore` |
+| `rs-tickets.doctor/v1` | `schema`, `db`, `schema_version`, `integrity`, `foreign_key_violations` | `doctor` |
+| `rs-tickets.error/v1` | `schema`, `code`, `message`, `details` | any failed command except reportable import differences |
+| `rs-tickets.projects/v1` | `schema`, `projects` | `project list` |
+| `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
+| `rs-tickets.sprint-membership/v1` | `schema`, `removed` | `sprint remove` |
+
+The first 16 rows are the P5 schemas. The final three rows document additional schemas already emitted by P1–P4 commands.
+
+## Shared nested objects
+
+| Object | Keys and types | Nullable fields |
+|---|---|---|
+| List issue | issue keys except `description` and optional expansions, plus `due_state: string` | `parent`, `priority`, `start`, `due`, `story_points`, `sprint`, `resolved`, `archived` |
+| Link | `type: string`, `direction: string`, `verb: string`, `key: string` | none |
+| Sprint reference | `id: integer`, `name: string`, `state: string` | none |
+| Sprint | `schema: string`, `id: integer`, `project: string`, `name: string`, `state: string`, `start: string`, `end: string`, `goal: string`, `created: string`, `completed: string`, `days_left: integer` | `start`, `end`, `completed`, `days_left` |
+| Project issue type | `name: string`, `hierarchy: integer`, `aliases: string[]` | none |
+| Project status | `name: string`, `category: string`, `position: integer`, `pinned: boolean` | none |
+| Required field | `type: string`, `field: string` | none |
+
+## Schema details
+
+### `rs-tickets.issue/v1`
+
+| Key | Type | Nullable | Notes or example |
+|---|---|:---:|---|
+| `schema` | string | no | `rs-tickets.issue/v1` |
+| `key`, `project`, `type`, `summary`, `status`, `category` | string | no | `MYTASK-1`, `Task`, `To Do`, `new` |
+| `seq`, `hierarchy`, `version` | integer | no | `1`, `0`, `1` |
+| `parent`, `priority`, `start`, `due`, `resolved`, `archived` | string | yes | dates use `YYYY-MM-DD`; timestamps use RFC 3339 |
+| `description` | string | no | Markdown; omitted only from list and snapshot issue shapes |
+| `note_links` | string[] | no | at most five extracted Obsidian note paths |
+| `pinned` | boolean | no | status pin state |
+| `story_points` | number | yes | `3.5` |
+| `labels`, `closed_sprints` | string[] / integer[] | no | both are sorted deterministically |
+| `links` | link[] | no | sorted by type and issue key |
+| `sprint` | sprint reference | yes | current future or active sprint |
+| `created`, `updated` | string | no | UTC timestamps |
+| `comments` | object[] | key optional | `{id,body,created,updated,source}`, oldest first |
+| `history` | object[] | key optional | `{at,actor,kind,field,old,new}`, oldest first; the last three values may be null |
+
+Example: `{"schema":"rs-tickets.issue/v1","key":"MYTASK-1","project":"MYTASK","seq":1,"type":"Task","hierarchy":0,"parent":null,"summary":"Example","description":"","note_links":[],"status":"To Do","category":"new","pinned":false,"priority":null,"start":null,"due":null,"story_points":null,"labels":[],"links":[],"sprint":null,"closed_sprints":[],"created":"2026-12-02T03:04:05.678Z","updated":"2026-12-02T03:04:05.678Z","resolved":null,"archived":null,"version":1}`
+
+### Query result schemas
+
+| Schema | Key | Type | Nullable | Notes or example |
+|---|---|---|:---:|---|
+| `list/v1` | `query` | string | no | original query |
+| `list/v1` | `total` | integer | no | count before `--limit` |
+| `list/v1` | `issues` | list issue[] | no | key order unless `ORDER BY` is given |
+| `tree/v1` | `query` | string | no | original query |
+| `tree/v1` | `groups` | object[] | no | `{epic,extra,tasks,stats}`; `epic` may be null |
+| `stats/v1` | `by_category` | object | no | `{new,indeterminate,done}` integer counts |
+| `stats/v1` | `pinned_open`, `due_open` | integer | no | independent counts |
+| `pick/v1` | `issues` | object[] | no | `{key,summary,type,status,category}` |
+| `transitions/v1` | `key`, `current` | string | no | issue key and current status |
+| `transitions/v1` | `available` | object[] | no | `{status,category,name}`; `name` may be null |
+
+Examples: `{"schema":"rs-tickets.list/v1","query":"","total":0,"issues":[]}`; `{"schema":"rs-tickets.stats/v1","by_category":{"new":0,"indeterminate":0,"done":0},"pinned_open":0,"due_open":0}`.
+
+Tree task objects are `{issue,extra,subtasks,subtask_progress}`. `subtask_progress` is `{done,total,pct}`. Group statistics are `{total,done,open,overdue,today,soon,nearest_due,task_count,subtask_count,updated}`; `nearest_due` and `updated` may be null.
+
+### `rs-tickets.project/v1`
+
+| Key | Type | Nullable | Notes or example |
+|---|---|:---:|---|
+| `schema` | string | no | `rs-tickets.project/v1` |
+| `key`, `name` | string | no | `MYTASK`, `My tasks` |
+| `next_seq` | integer | no | next issue sequence |
+| `issue_types` | object[] | no | `{name,hierarchy,aliases}` |
+| `statuses` | object[] | no | `{name,category,position,pinned}` |
+| `transitions` | object[] | no | `{from,to,name}`; `from` and `name` may be null |
+| `required_fields` | object[] | no | `{type,field}` |
+
+Example: `{"schema":"rs-tickets.project/v1","key":"MYTASK","name":"My tasks","next_seq":1,"issue_types":[],"statuses":[],"transitions":[],"required_fields":[]}`.
+
+### Sprint schemas
+
+| Schema | Key | Type | Nullable | Notes or example |
+|---|---|---|:---:|---|
+| `sprint/v1` | sprint fields | see shared sprint object | as above | fields are flattened at the top level |
+| `sprint/v1` | `issues` | issue[] | key optional | present only for `sprint show --issues`; subtasks are excluded |
+| `sprints/v1` | `sprints` | sprint[] | no | active, future, then closed |
+| `burndown/v1` | `sprint` | sprint | no | sprint metadata |
+| `burndown/v1` | `days` | object[] | no | `{date,total,done,remaining,added,removed}` integers after `date` |
+
+Example: `{"schema":"rs-tickets.sprints/v1","sprints":[]}`.
+
+### `rs-tickets.snapshot/v1`
+
+| Key | Type | Nullable | Notes or example |
+|---|---|:---:|---|
+| `schema` | string | no | `rs-tickets.snapshot/v1` |
+| `generated_at` | string | no | UTC generation timestamp |
+| `revision` | integer | no | maximum event id, or `0` |
+| `today` | string | no | local calendar date |
+| `projects` | object[] | no | `{key,name,issue_types,statuses,required_fields}`, key order |
+| `issues` | object[] | no | all issues, including archived issues, in project-key and numeric-sequence order |
+| `sprints` | sprint[] | no | project then id order; no issue array |
+| `links` | object[] | no | `{type,source,target}`, type/source/target order |
+
+Snapshot issues retain `schema: "rs-tickets.issue/v1"`, omit `description`, and add `due_state: string`, `note_links: string[]`, `has_description: boolean`, and `comment_count: integer`; they retain `sprint` and `closed_sprints`. Snapshot sprints retain `schema: "rs-tickets.sprint/v1"`. `due_state` is one of `none`, `overdue`, `today`, `soon`, or `later`.
+
+Example: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05.678Z","revision":0,"today":"2026-12-02","projects":[],"issues":[],"sprints":[],"links":[]}`.
+
+### Import, export, and health schemas
+
+| Schema | Keys and types | Nullable | Notes or example |
+|---|---|:---:|---|
+| `import-report/v1` | map fields `issue_types`, `categories`, `sprints`; integer fields `comments`, `links`, `browse_links`, `unchanged`; array fields `lossy_adf`, `unmapped_priorities`, `unmapped_link_types`, `missing_parents`, `local_conflicts`, `deleted` | keys conditional | convert/all report |
+| `import-report/v1` | `phase: string`, `project: string` | keys conditional | fetch-only report |
+| `import-verify/v1` | `project: string`, `jira_total: integer`, `database_total: integer`, `jira_done: integer`, `database_done: integer`, `matches: boolean` | no | count comparison |
+| `export/v1` | `schema_version: integer`, `tables: object<string,integer>` | no | deterministic table row counts |
+| `doctor/v1` | `db: string`, `schema_version: integer`, `integrity: string`, `foreign_key_violations: integer` | no | database health |
+
+Example: `{"schema":"rs-tickets.import-verify/v1","project":"MYTASK","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`.
+
+### `rs-tickets.error/v1`
+
+| Key | Type | Nullable | Notes or example |
+|---|---|:---:|---|
+| `schema` | string | no | `rs-tickets.error/v1` |
+| `code` | string | no | stable code below |
+| `message` | string | no | localized for `--lang` |
+| `details` | object | no | command-specific structured details, possibly empty |
+
+| Exit status | Codes |
+|---:|---|
+| 0 | success; automatic snapshot failure is only a warning |
+| 1 | `invalid`, `not_found`, `missing_fields`, `hierarchy`, `workflow`, `query` |
+| 2 | `conflict` |
+| 3 | `internal` |
+
+Errors are one JSON line on standard error and leave standard output empty. Import differences use their report schema on standard error with exit status 1.
+
+### Additional schemas
+
+| Schema | Keys and types | Nullable | Example |
+|---|---|:---:|---|
+| `projects/v1` | `projects: {key:string,name:string,next_seq:integer}[]` | no | `{"schema":"rs-tickets.projects/v1","projects":[]}` |
+| `backup/v1` | `directory:string`, `database:string`, `export:string`, `skipped_mirrors:string[]` | no | backup artifact names |
+| `sprint-membership/v1` | `removed:string[]` | no | `{"schema":"rs-tickets.sprint-membership/v1","removed":[]}` |

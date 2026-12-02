@@ -8,6 +8,7 @@ The project is a single Rust package using edition 2024. Its dependencies are av
 cargo build --locked --offline
 cargo fmt --check
 cargo clippy --all-targets --locked --offline -- -D warnings
+cargo clippy --all-targets --locked --offline --no-default-features -- -D warnings
 cargo test --locked --offline
 ```
 
@@ -22,7 +23,8 @@ Integration tests always point the application at a temporary database. They nev
 | `src/i18n.rs` | Hold English and Japanese user-facing messages |
 | `src/error.rs` | Define application errors, stable codes, and exit statuses |
 | `src/clock.rs` | Provide application time and the deterministic test override |
-| `src/config.rs` | Read backup mirrors from `config.toml` beside the selected database |
+| `src/config.rs` | Read and comment-preservingly update `config.toml` beside the selected database |
+| `src/snapshot.rs` | Build deterministic dashboard snapshots and replace files atomically |
 | `src/jira.rs` | Fetch Jira JSON through a replaceable client and convert `import_raw` offline |
 | `src/markdown/` | Convert ADF to Markdown and extract Obsidian note links |
 | `src/archive.rs` | Write and restore deterministic JSON Lines exports |
@@ -107,3 +109,15 @@ All P4 integration tests inspect JSON CLI output from a temporary database with 
 | F-SP-04 | `sprint_complete::sprint_complete_carries_incomplete_issues_and_keeps_done_issues_in_the_closed_sprint`, `sprint_complete::sprint_complete_rolls_back_everything_for_each_invalid_carry_over_target` |
 | F-SP-05 | `sprint_create::sprint_create_rejects_invalid_or_reversed_dates_without_writing`, `sprint_lifecycle::sprint_days_left_is_clamped_and_closed_sprints_cannot_be_edited` |
 | F-SP-06 | `burndown::burndown_reconstructs_five_local_end_of_day_snapshots_from_membership_and_transitions` |
+
+## P5 test coverage
+
+The automatic snapshot hook is selected once by `commands::writes_database`; successful write commands then call the public `snapshot::write_configured` entry point. Read commands and failed commands do not reach that call.
+
+| Plan §7.4 file | Covered behavior | Integration tests |
+|---|---|---|
+| `config.rs` | Database-adjacent lookup, absent-file defaults, snapshot and backup values, and comment/unknown-section preservation on write | `config_is_loaded_beside_the_selected_database_and_missing_config_uses_defaults`, `config_write_preserves_comments_and_unknown_sections` |
+| `snapshot.rs` | Automatic writes after create/edit/transition/sprint changes, no writes after reads or failures, revision growth, compact content without description bodies, note/comment metadata, deterministic bytes, warning-only write failure, temporary-file cleanup, missing-path validation, and centralized command classification | `automatic_snapshot_follows_successful_writes_but_not_reads_or_failures`, `snapshot_content_is_complete_compact_and_byte_deterministic`, `snapshot_write_failure_warns_keeps_json_valid_and_removes_the_temporary_file`, `snapshot_without_an_output_or_configured_path_is_invalid`, `write_command_classification_is_centralized_and_covers_every_command_family` |
+| `json_contract.rs` | Machine-read key tables for all 16 P5 schemas and the three additional schemas emitted by existing commands | `documented_json_schema_key_lists_match_every_p5_contract` |
+
+Automatic snapshots follow successful `project create/require/unrequire`, `create`, `edit` (including label changes), `transition`, `comment`, `link`, `unlink`, status changes, workflow changes, `restore`, mutating Jira import phases, and sprint create/edit/start/complete/add/remove commands. `import jira --phase convert --dry-run` is read-only.

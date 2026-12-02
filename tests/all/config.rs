@@ -1,0 +1,65 @@
+use std::fs;
+
+use rs_tickets::config;
+
+#[test]
+fn config_is_loaded_beside_the_selected_database_and_missing_config_uses_defaults() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let first_db = first.path().join("tickets.db");
+    let second_db = second.path().join("tickets.db");
+    fs::write(
+        first.path().join("config.toml"),
+        "[backup]\nmirrors = [\"/tmp/mirror\"]\n\n[snapshot]\npath = \"/tmp/snapshot.json\"\n",
+    )
+    .unwrap();
+
+    let loaded = config::load(&first_db).unwrap();
+    assert_eq!(loaded.backup.mirrors, ["/tmp/mirror"]);
+    assert_eq!(loaded.snapshot.path.as_deref(), Some("/tmp/snapshot.json"));
+
+    let defaults = config::load(&second_db).unwrap();
+    assert!(defaults.backup.mirrors.is_empty());
+    assert!(defaults.snapshot.path.is_none());
+}
+
+#[test]
+fn config_write_preserves_comments_and_unknown_sections() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    let path = directory.path().join("config.toml");
+    fs::write(
+        &path,
+        "# owner note\n[backup]\n# keep mirror note\nmirrors = [\"/tmp/one\"]\n\n[snapshot]\n# keep path note\npath = \"/tmp/old.json\"\n\n[custom]\nkeep = 42\n",
+    )
+    .unwrap();
+
+    let mut loaded = config::load(&db).unwrap();
+    loaded.snapshot.path = Some("/tmp/new.json".to_owned());
+    config::save(&db, &loaded).unwrap();
+
+    let written = fs::read_to_string(path).unwrap();
+    assert!(written.contains("# owner note"));
+    assert!(written.contains("# keep mirror note"));
+    assert!(written.contains("# keep path note"));
+    assert!(written.contains("[custom]\nkeep = 42"));
+    assert!(written.contains("path = \"/tmp/new.json\""));
+}
+
+#[test]
+fn invalid_config_value_types_are_rejected_instead_of_using_defaults() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    let path = directory.path().join("config.toml");
+
+    for invalid in [
+        "backup = \"not a table\"\n",
+        "[backup]\nmirrors = \"not an array\"\n",
+        "[backup]\nmirrors = [1]\n",
+        "snapshot = \"not a table\"\n",
+        "[snapshot]\npath = 1\n",
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert!(config::load(&db).is_err(), "accepted invalid config: {invalid}");
+    }
+}

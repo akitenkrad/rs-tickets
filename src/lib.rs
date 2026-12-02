@@ -15,4 +15,5 @@ pub mod markdown;
 pub mod model;
 pub mod output;
 pub(crate) mod query;
+pub mod snapshot;
 pub mod store;

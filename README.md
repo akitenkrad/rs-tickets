@@ -10,6 +10,8 @@ cargo install --locked --path .
 
 See [Development](docs/development.md) for test commands and the source layout.
 
+See the [JSON output contract](docs/json.md) for stable schemas, keys, types, and exit statuses.
+
 ## License
 
 This project is licensed under the [MIT License](LICENSE).

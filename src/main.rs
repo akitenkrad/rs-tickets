@@ -61,6 +61,10 @@ fn requested_output() -> (bool, Lang) {
 fn execute(cli: Cli) -> AppResult<()> {
     let path = paths::database_path(cli.db.as_deref())?;
     let mut store = Store::open(&path)?;
+    let writes_database = commands::writes_database(&cli.command);
     let output = commands::execute(&mut store, cli.command, &cli.actor, cli.json, cli.lang)?;
+    if writes_database && let Err(error) = rs_tickets::snapshot::write_configured(&store) {
+        eprintln!("{}", rs_tickets::i18n::snapshot_warning(cli.lang, &error.to_string()));
+    }
     writeln!(io::stdout().lock(), "{output}").map_err(AppError::from)
 }

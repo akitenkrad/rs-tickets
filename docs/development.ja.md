@@ -8,6 +8,7 @@
 cargo build --locked --offline
 cargo fmt --check
 cargo clippy --all-targets --locked --offline -- -D warnings
+cargo clippy --all-targets --locked --offline --no-default-features -- -D warnings
 cargo test --locked --offline
 ```
 
@@ -22,7 +23,8 @@ cargo test --locked --offline
 | `src/i18n.rs` | 利用者向けの英語と日本語の文言 |
 | `src/error.rs` | アプリケーションエラー，安定したコード，終了状態の定義 |
 | `src/clock.rs` | アプリケーション時刻とテスト用の固定時刻 |
-| `src/config.rs` | 選択した DB の隣にある `config.toml` からバックアップの写し先を読む |
+| `src/config.rs` | 選択した DB の隣にある `config.toml` を読み，コメントを保って更新する |
+| `src/snapshot.rs` | 決定的なダッシュボード用スナップショットを組み立て，原子的に置き換える |
 | `src/jira.rs` | 差し替え可能なクライアントで Jira JSON を取得し，`import_raw` をオフライン変換 |
 | `src/markdown/` | ADF から Markdown への変換と Obsidian ノートリンクの抽出 |
 | `src/archive.rs` | 決定的な JSON Lines の書き出しと復元 |
@@ -107,3 +109,15 @@ P4 の結合テストはすべて，一時 DB と固定したローカル日付�
 | F-SP-04 | `sprint_complete::sprint_complete_carries_incomplete_issues_and_keeps_done_issues_in_the_closed_sprint`，`sprint_complete::sprint_complete_rolls_back_everything_for_each_invalid_carry_over_target` |
 | F-SP-05 | `sprint_create::sprint_create_rejects_invalid_or_reversed_dates_without_writing`，`sprint_lifecycle::sprint_days_left_is_clamped_and_closed_sprints_cannot_be_edited` |
 | F-SP-06 | `burndown::burndown_reconstructs_five_local_end_of_day_snapshots_from_membership_and_transitions` |
+
+## P5 のテスト対応
+
+自動スナップショットの発火条件は `commands::writes_database` で一度だけ判定します．書き込みコマンドが成功した後，共通の公開入口 `snapshot::write_configured` を呼びます．読み取りコマンドと失敗したコマンドは，この呼び出しへ到達しません．
+
+| 計画書 §7.4 のファイル | 観点 | 結合テスト |
+|---|---|---|
+| `config.rs` | DB と同じディレクトリからの読み込み，ファイルが無い場合の既定値，snapshot と backup の値，書き戻し時のコメントと未知セクションの保持 | `config_is_loaded_beside_the_selected_database_and_missing_config_uses_defaults`，`config_write_preserves_comments_and_unknown_sections` |
+| `snapshot.rs` | create・edit・transition・sprint 変更後の自動出力，読み取り・失敗後の非出力，revision の増加，説明本文を除いた小さい内容，ノート・コメント情報，決定的なバイト列，書き出し失敗を警告だけにすること，一時ファイルの除去，出力先が無い場合の検査，コマンド分類の一元化 | `automatic_snapshot_follows_successful_writes_but_not_reads_or_failures`，`snapshot_content_is_complete_compact_and_byte_deterministic`，`snapshot_write_failure_warns_keeps_json_valid_and_removes_the_temporary_file`，`snapshot_without_an_output_or_configured_path_is_invalid`，`write_command_classification_is_centralized_and_covers_every_command_family` |
+| `json_contract.rs` | P5 の16スキーマと，既存コマンドが出力する追加3スキーマについて，文書から読み取ったキー一覧との一致 | `documented_json_schema_key_lists_match_every_p5_contract` |
+
+自動スナップショットの対象は，成功した `project create/require/unrequire`，`create`，`edit`（ラベル変更を含む），`transition`，`comment`，`link`，`unlink`，status 変更，workflow 変更，`restore`，DB を変更する Jira import phase，sprint create/edit/start/complete/add/remove です．`import jira --phase convert --dry-run` は読み取りとして扱います．

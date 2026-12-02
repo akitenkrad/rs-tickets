@@ -464,6 +464,47 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 }
             }
         },
+        Command::Snapshot(arguments) => {
+            let (snapshot, path) = crate::snapshot::write_requested(store, arguments.out.as_deref())?;
+            if json {
+                output::json_line(&snapshot)
+            } else {
+                Ok(i18n::snapshot_written(lang, &path.display().to_string()))
+            }
+        }
+    }
+}
+
+/// Returns whether a successful command may have changed database state.
+pub fn writes_database(command: &Command) -> bool {
+    match command {
+        Command::Project(arguments) => !matches!(arguments.command, ProjectCommand::Show { .. } | ProjectCommand::List),
+        Command::Create(_)
+        | Command::Edit(_)
+        | Command::Transition { .. }
+        | Command::Comment(_)
+        | Command::Link(_)
+        | Command::Unlink(_)
+        | Command::Status(_)
+        | Command::Workflow(_)
+        | Command::Restore { .. } => true,
+        Command::Import(arguments) => match &arguments.command {
+            ImportCommand::Jira(arguments) => arguments.phase != "convert" || !arguments.dry_run,
+            ImportCommand::Verify(_) => false,
+        },
+        Command::Sprint(arguments) => !matches!(
+            arguments.command,
+            SprintCommand::List { .. } | SprintCommand::Show { .. } | SprintCommand::Burndown { .. }
+        ),
+        Command::Doctor
+        | Command::Show { .. }
+        | Command::Transitions { .. }
+        | Command::List(_)
+        | Command::Stats(_)
+        | Command::Pick(_)
+        | Command::Export(_)
+        | Command::Backup(_)
+        | Command::Snapshot(_) => false,
     }
 }
 

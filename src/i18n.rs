@@ -300,6 +300,20 @@ pub fn backup_written(lang: Lang, directory: &str) -> String {
     }
 }
 
+pub fn snapshot_written(lang: Lang, path: &str) -> String {
+    match lang {
+        Lang::En => format!("Snapshot written to {path}"),
+        Lang::Ja => format!("スナップショットを {path} へ保存しました"),
+    }
+}
+
+pub fn snapshot_warning(lang: Lang, detail: &str) -> String {
+    match lang {
+        Lang::En => format!("warning: could not write snapshot: {detail}"),
+        Lang::Ja => format!("警告: スナップショットを書き出せませんでした: {detail}"),
+    }
+}
+
 pub fn skipped_mirror(lang: Lang, mirror: &str) -> String {
     match lang {
         Lang::En => format!("Warning: skipped unavailable backup mirror {mirror}"),

@@ -83,6 +83,14 @@ pub enum Command {
     Import(ImportArgs),
     /// Manage project sprints.
     Sprint(SprintArgs),
+    /// Write a deterministic dashboard snapshot.
+    Snapshot(SnapshotArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SnapshotArgs {
+    #[arg(long)]
+    pub out: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
