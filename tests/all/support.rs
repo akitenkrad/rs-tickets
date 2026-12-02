@@ -2,6 +2,9 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use rs_tickets::error::{AppError, AppResult};
+use rs_tickets::jira::JiraClient;
+
 pub const NOW: &str = "2026-12-02T03:04:05.678Z";
 
 pub fn run(db: &Path, args: &[&str]) -> Output {
@@ -80,4 +83,48 @@ fn command(db: &Path, args: &[&str]) -> Command {
         .env("RS_TICKETS_NOW", NOW)
         .env("TZ", "Asia/Tokyo");
     command
+}
+
+pub struct FixtureJiraClient;
+
+impl JiraClient for FixtureJiraClient {
+    fn get_json(&self, path: &str) -> AppResult<serde_json::Value> {
+        let text = if path == "/rest/api/3/project/DEMO" {
+            include_str!("../fixtures/jira/project.json")
+        } else if path == "/rest/api/3/project/DEMO/statuses" {
+            include_str!("../fixtures/jira/statuses.json")
+        } else if path == "/rest/api/3/field" {
+            include_str!("../fixtures/jira/fields.json")
+        } else if path.starts_with("/rest/api/3/search/jql?") {
+            include_str!("../fixtures/jira/search.json")
+        } else if path == "/rest/api/3/issue/DEMO-3/changelog?startAt=0" {
+            include_str!("../fixtures/jira/changelog.json")
+        } else if path.contains("/changelog?startAt=0") {
+            r#"{"startAt":0,"maxResults":100,"total":0,"isLast":true,"values":[]}"#
+        } else if path == "/rest/api/3/issue/DEMO-3/comment?startAt=0" {
+            include_str!("../fixtures/jira/comments.json")
+        } else if path.contains("/comment?startAt=0") {
+            r#"{"startAt":0,"maxResults":100,"total":0,"comments":[]}"#
+        } else if path == "/rest/agile/1.0/board?projectKeyOrId=DEMO&startAt=0" {
+            include_str!("../fixtures/jira/boards.json")
+        } else if path == "/rest/agile/1.0/board/20/sprint?state=future,active,closed&startAt=0" {
+            include_str!("../fixtures/jira/sprints.json")
+        } else {
+            return Err(AppError::Invalid(format!("unexpected fixture request: {path}")));
+        };
+        Ok(serde_json::from_str(text).unwrap())
+    }
+}
+
+pub fn fetch_demo(store: &mut rs_tickets::store::Store) -> rs_tickets::jira::SelectedFields {
+    rs_tickets::jira::fetch(
+        store,
+        &FixtureJiraClient,
+        &rs_tickets::jira::FetchOptions {
+            project: "DEMO".to_owned(),
+            since: None,
+            overrides: rs_tickets::jira::FieldOverrides::default(),
+        },
+    )
+    .unwrap()
 }

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, DatabaseName};
 
 use crate::error::AppResult;
 
@@ -20,12 +20,24 @@ pub struct Store {
 
 impl Store {
     pub fn open(path: &Path) -> AppResult<Self> {
+        let needs_pre_migrate_backup = path.metadata().is_ok_and(|metadata| metadata.len() > 0);
         if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_millis(5_000))?;
         connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+        let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if needs_pre_migrate_backup && current < migrate::SCHEMA_VERSION {
+            let directory = path.parent().unwrap_or_else(|| Path::new(".")).join("backups");
+            std::fs::create_dir_all(&directory)?;
+            let stamp = crate::clock::now()?.format("%Y%m%dT%H%M%S%.3fZ").to_string().replace('.', "");
+            connection.backup(
+                DatabaseName::Main,
+                directory.join(format!("pre-migrate-v{}-{stamp}.db", current + 1)),
+                None,
+            )?;
+        }
         migrate::migrate(&mut connection)?;
         Ok(Self {
             path: path.to_owned(),
@@ -39,5 +51,9 @@ impl Store {
 
     pub(crate) fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    pub(crate) fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.connection
     }
 }

@@ -1,0 +1,110 @@
+//! Online backup, mirror copying, and retention.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rusqlite::DatabaseName;
+use serde::Serialize;
+
+use crate::archive;
+use crate::clock;
+use crate::config;
+use crate::error::{AppError, AppResult};
+use crate::store::Store;
+
+#[derive(Debug, Serialize)]
+pub struct BackupReport {
+    pub schema: &'static str,
+    pub directory: String,
+    pub database: String,
+    pub export: String,
+    pub skipped_mirrors: Vec<String>,
+}
+
+pub fn run(store: &Store, requested: Option<&Path>) -> AppResult<BackupReport> {
+    let directory = match requested {
+        Some(path) => path.to_owned(),
+        None => PathBuf::from(std::env::var_os("HOME").ok_or(AppError::HomeMissing)?).join(".local/share/rs-tickets/backups"),
+    };
+    fs::create_dir_all(&directory)?;
+    let date = clock::now()?.with_timezone(&chrono::Local).date_naive();
+    let stamp = date.format("%Y%m%d").to_string();
+    let database_name = format!("tickets-{stamp}.db");
+    let export_name = format!("jsonl-{stamp}");
+    write_one(store, &directory, &database_name, &export_name)?;
+    prune(&directory)?;
+
+    let mut skipped = Vec::new();
+    for mirror in config::load(store.path())?.backup.mirrors {
+        let path = PathBuf::from(&mirror);
+        let parent_exists = path.parent().is_some_and(Path::exists);
+        if !parent_exists {
+            skipped.push(mirror);
+            continue;
+        }
+        fs::create_dir_all(&path).map_err(|error| AppError::Internal(format!("backup mirror {}: {error}", path.display())))?;
+        write_one(store, &path, &database_name, &export_name)
+            .map_err(|error| AppError::Internal(format!("backup mirror {}: {error}", path.display())))?;
+        prune(&path).map_err(|error| AppError::Internal(format!("backup mirror {}: {error}", path.display())))?;
+    }
+    Ok(BackupReport {
+        schema: "rs-tickets.backup/v1",
+        directory: directory.display().to_string(),
+        database: database_name,
+        export: export_name,
+        skipped_mirrors: skipped,
+    })
+}
+
+fn write_one(store: &Store, directory: &Path, database_name: &str, export_name: &str) -> AppResult<()> {
+    store.connection().backup(DatabaseName::Main, directory.join(database_name), None)?;
+    archive::export(store, &directory.join(export_name))?;
+    Ok(())
+}
+
+fn prune(directory: &Path) -> AppResult<()> {
+    let mut dates: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(date) = owned_date(&name, entry.file_type()?.is_dir()) {
+            dates.entry(date).or_default().push(entry.path());
+        }
+    }
+    let all = dates.keys().cloned().collect::<Vec<_>>();
+    let mut keep = all.iter().rev().take(14).cloned().collect::<BTreeSet<_>>();
+    let mut months = BTreeMap::<String, String>::new();
+    for date in &all {
+        months.entry(date[..6].to_owned()).or_insert_with(|| date.clone());
+    }
+    for (_, date) in months.into_iter().rev().take(12) {
+        keep.insert(date);
+    }
+    for (date, paths) in dates {
+        if keep.contains(&date) {
+            continue;
+        }
+        for path in paths {
+            if path.is_dir() {
+                fs::remove_dir_all(path)?;
+            } else {
+                fs::remove_file(path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn owned_date(name: &str, directory: bool) -> Option<String> {
+    let date = if directory {
+        name.strip_prefix("jsonl-")?
+    } else {
+        name.strip_prefix("tickets-")?.strip_suffix(".db")?
+    };
+    if date.len() != 8 || !date.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    chrono::NaiveDate::parse_from_str(date, "%Y%m%d").ok()?;
+    Some(date.to_owned())
+}

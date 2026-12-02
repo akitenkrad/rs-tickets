@@ -279,6 +279,55 @@ pub fn workflow_cleared(lang: Lang, key: &str) -> String {
     }
 }
 
+pub fn exported(lang: Lang, directory: &str) -> String {
+    match lang {
+        Lang::En => format!("Exported database to {directory}"),
+        Lang::Ja => format!("DB を {directory} へ書き出しました"),
+    }
+}
+
+pub fn restored(lang: Lang, directory: &str) -> String {
+    match lang {
+        Lang::En => format!("Restored database from {directory}"),
+        Lang::Ja => format!("{directory} から DB を復元しました"),
+    }
+}
+
+pub fn backup_written(lang: Lang, directory: &str) -> String {
+    match lang {
+        Lang::En => format!("Backup written to {directory}"),
+        Lang::Ja => format!("バックアップを {directory} へ保存しました"),
+    }
+}
+
+pub fn skipped_mirror(lang: Lang, mirror: &str) -> String {
+    match lang {
+        Lang::En => format!("Warning: skipped unavailable backup mirror {mirror}"),
+        Lang::Ja => format!("警告: 利用できないバックアップの写し先を飛ばしました: {mirror}"),
+    }
+}
+
+pub fn jira_fetched(lang: Lang, project: &str) -> String {
+    match lang {
+        Lang::En => format!("Fetched Jira project {project}"),
+        Lang::Ja => format!("Jira プロジェクト {project} を取得しました"),
+    }
+}
+
+pub fn jira_imported(lang: Lang, count: u64) -> String {
+    match lang {
+        Lang::En => format!("Imported {count} Jira issues"),
+        Lang::Ja => format!("Jira の課題を {count} 件取り込みました"),
+    }
+}
+
+pub fn jira_verified(lang: Lang, project: &str) -> String {
+    match lang {
+        Lang::En => format!("Verified Jira project {project}"),
+        Lang::Ja => format!("Jira プロジェクト {project} の件数を照合しました"),
+    }
+}
+
 pub fn invalid(lang: Lang, detail: &str) -> String {
     match lang {
         Lang::En => format!("invalid input: {detail}"),

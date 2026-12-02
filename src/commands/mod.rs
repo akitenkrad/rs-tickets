@@ -3,7 +3,7 @@
 use std::io::{self, Read as _};
 use std::path::Path;
 
-use crate::cli::{Command, LinkArgs, ProjectCommand, StatusCommand, WorkflowCommand};
+use crate::cli::{Command, ImportCommand, LinkArgs, ProjectCommand, StatusCommand, WorkflowCommand};
 use crate::doctor;
 use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
@@ -250,6 +250,116 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
             let pick = store.pick_issues(&arguments.text, arguments.limit)?;
             if json { output::json_line(&pick) } else { Ok(output::pick(&pick, lang)) }
         }
+        Command::Export(arguments) => {
+            let report = crate::archive::export(store, &arguments.out)?;
+            if json {
+                output::json_line(&report)
+            } else {
+                Ok(i18n::exported(lang, &arguments.out.display().to_string()))
+            }
+        }
+        Command::Restore { directory } => {
+            let report = crate::archive::restore(store, &directory)?;
+            if json {
+                output::json_line(&report)
+            } else {
+                Ok(i18n::restored(lang, &directory.display().to_string()))
+            }
+        }
+        Command::Backup(arguments) => {
+            let report = crate::backup::run(store, arguments.dir.as_deref())?;
+            if !json {
+                for mirror in &report.skipped_mirrors {
+                    eprintln!("{}", i18n::skipped_mirror(lang, mirror));
+                }
+            }
+            if json {
+                output::json_line(&report)
+            } else {
+                Ok(i18n::backup_written(lang, &report.directory))
+            }
+        }
+        Command::Import(arguments) => match arguments.command {
+            ImportCommand::Jira(arguments) => {
+                let overrides = crate::jira::FieldOverrides {
+                    start: arguments.start_field,
+                    sprint: arguments.sprint_field,
+                    points: arguments.points_field,
+                };
+                let selected = if matches!(arguments.phase.as_str(), "fetch" | "all") {
+                    #[cfg(feature = "jira-import")]
+                    {
+                        let credentials = crate::jira::JiraCredentials::load()?;
+                        let client = crate::jira::HttpJiraClient::new(&arguments.site, credentials)?;
+                        Some(crate::jira::fetch(
+                            store,
+                            &client,
+                            &crate::jira::FetchOptions {
+                                project: arguments.project.clone(),
+                                since: arguments.since,
+                                overrides: overrides.clone(),
+                            },
+                        )?)
+                    }
+                    #[cfg(not(feature = "jira-import"))]
+                    return Err(AppError::Invalid(
+                        "Jira fetching is disabled; rebuild with the jira-import feature".to_owned(),
+                    ));
+                } else {
+                    None
+                };
+                if arguments.phase == "fetch" {
+                    return if json {
+                        output::json_line(&serde_json::json!({"schema":"rs-tickets.import-report/v1","phase":"fetch","project":arguments.project}))
+                    } else {
+                        Ok(i18n::jira_fetched(lang, &arguments.project))
+                    };
+                }
+                let fields = match selected {
+                    Some(fields) => fields,
+                    None => crate::jira::selected_fields_from_raw(store, &overrides)?,
+                };
+                let options = crate::jira::ConvertOptions {
+                    project: arguments.project,
+                    fields,
+                };
+                let report = if arguments.dry_run {
+                    crate::jira::convert_dry_run(store, &options)?
+                } else {
+                    crate::jira::convert(store, &options)?
+                };
+                if !report.local_conflicts.is_empty() {
+                    return Err(AppError::Report(serde_json::to_value(report)?));
+                }
+                if json {
+                    output::json_line(&report)
+                } else {
+                    Ok(i18n::jira_imported(lang, report.issue_types.values().sum::<u64>()))
+                }
+            }
+            ImportCommand::Verify(arguments) => {
+                #[cfg(feature = "jira-import")]
+                {
+                    let credentials = crate::jira::JiraCredentials::load()?;
+                    let client = crate::jira::HttpJiraClient::new(&arguments.site, credentials)?;
+                    let report = crate::jira::verify(store, &client, &arguments.project)?;
+                    if !report.matches {
+                        return Err(AppError::Report(serde_json::to_value(report)?));
+                    }
+                    if json {
+                        output::json_line(&report)
+                    } else {
+                        Ok(i18n::jira_verified(lang, &arguments.project))
+                    }
+                }
+                #[cfg(not(feature = "jira-import"))]
+                let _ = arguments;
+                #[cfg(not(feature = "jira-import"))]
+                return Err(AppError::Invalid(
+                    "Jira verification is disabled; rebuild with the jira-import feature".to_owned(),
+                ));
+            }
+        },
     }
 }
 

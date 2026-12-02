@@ -42,12 +42,14 @@ pub enum AppError {
     Database(#[from] rusqlite::Error),
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("operation completed with reportable differences")]
+    Report(serde_json::Value),
 }
 
 impl AppError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Invalid(_) | Self::InvalidNow(_) => "invalid",
+            Self::Invalid(_) | Self::InvalidNow(_) | Self::Report(_) => "invalid",
             Self::NotFound(_) => "not_found",
             Self::MissingFields(_) => "missing_fields",
             Self::Hierarchy(_) => "hierarchy",
@@ -68,11 +70,15 @@ impl AppError {
             | Self::MissingFields(_)
             | Self::Hierarchy(_)
             | Self::Workflow(_)
-            | Self::Query { .. } => 1,
+            | Self::Query { .. }
+            | Self::Report(_) => 1,
         }
     }
 
     pub fn render(&self, json_output: bool, lang: Lang) -> String {
+        if json_output && let Self::Report(report) = self {
+            return report.to_string();
+        }
         let message = self.localized_message(lang);
         if !json_output {
             return message;
@@ -107,6 +113,7 @@ impl AppError {
             Self::Io(error) => i18n::internal(lang, &format!("I/O: {error}")),
             Self::Database(error) => i18n::internal(lang, &format!("database: {error}")),
             Self::Json(error) => i18n::internal(lang, &format!("JSON: {error}")),
+            Self::Report(report) => report.to_string(),
         }
     }
 

@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
+use crate::markdown::notes::extract_note_links;
 use crate::model::{self, LinkType, REQUIRED_FIELD_ORDER};
 
 use super::Store;
@@ -53,6 +54,7 @@ pub struct IssueView {
     pub parent: Option<String>,
     pub summary: String,
     pub description: String,
+    pub note_links: Vec<String>,
     pub status: String,
     pub category: String,
     pub pinned: bool,
@@ -239,6 +241,7 @@ impl Store {
             hierarchy: raw.hierarchy,
             parent: raw.parent,
             summary: raw.summary,
+            note_links: extract_note_links(&raw.description),
             description: raw.description,
             status: raw.status,
             category: raw.category,

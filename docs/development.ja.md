@@ -22,6 +22,11 @@ cargo test --locked --offline
 | `src/i18n.rs` | 利用者向けの英語と日本語の文言 |
 | `src/error.rs` | アプリケーションエラー，安定したコード，終了状態の定義 |
 | `src/clock.rs` | アプリケーション時刻とテスト用の固定時刻 |
+| `src/config.rs` | 選択した DB の隣にある `config.toml` からバックアップの写し先を読む |
+| `src/jira.rs` | 差し替え可能なクライアントで Jira JSON を取得し，`import_raw` をオフライン変換 |
+| `src/markdown/` | ADF から Markdown への変換と Obsidian ノートリンクの抽出 |
+| `src/archive.rs` | 決定的な JSON Lines の書き出しと復元 |
+| `src/backup.rs` | オンラインバックアップ，写し，世代管理 |
 | `src/model/` | DB に依存しないドメイン値と検証 |
 | `src/query.rs` | 対応する JQL 部分集合の解析と，検証済み AST からバインド SQL への変換 |
 | `src/commands/` | CLI 引数から store 操作と出力整形への振り分け |
@@ -68,3 +73,15 @@ P2 の結合テストは，ローカライズした人向け出力のテスト�
 | `pick.rs` | キー前方一致・件名部分一致，未完了優先・更新順，件数制限 | `pick_matches_key_prefix_or_summary_and_orders_open_then_recent` |
 | `human_output.rs` | 一覧・木・集計・pick の日本語・英語表と期限印 | `human_list_tree_stats_and_pick_use_localized_tables_and_due_marks` |
 | `tests/perf/main.rs` | 4,000 件とダッシュボード既定の未完了検索による release 時間 | `list_four_thousand_issues_with_dashboard_query` |
+
+## P3 のテスト対応
+
+| ファイル | 観点 | 結合テスト |
+|---|---|---|
+| `adf.rs` | JavaScript 原典のうち Rust で表せる `adfToText` 18 ケース，`findLossy` 3 ケース，取り込みコメント | `empty_description_is_empty_text` から `find_lossy_tolerates_invalid_inputs`，`imported_markdown_appends_lossy_node_types_in_one_comment_line` |
+| `note_links.rs` | URI のデコード，wikilink，重複除去，壊れたエスケープ，5 件の上限 | `clean_note_path_removes_markdown_escapes_and_trailing_punctuation`，`note_links_decode_uris_extract_wikilinks_deduplicate_and_stop_at_five`，`note_links_keep_malformed_percent_encoding_without_panicking` |
+| `import_convert.rs` | DEMO の件数，別名，UTC 時刻，スプリント日付，リンク方向，コメント，履歴，ノートリンク，非可逆 ADF | `fixture_conversion_imports_project_issues_comments_links_sprints_dates_and_history` |
+| `import_idempotent.rs` | 再変換，ローカル更新の停止，Jira から消えた課題，dry-run のロールバック | `converting_the_same_raw_rows_twice_changes_no_issue_version_timestamp_or_event`，`local_writes_after_import_block_conversion_and_missing_jira_issues_are_only_reported`，`dry_run_reports_conversion_without_writing_any_converted_rows` |
+| `import_fields.rs` | カスタムフィールドの自動決定と上書き，曖昧さのエラー，環境変数の認証，`Debug` の伏せ字 | `custom_fields_are_detected_from_real_v3_field_shapes_and_can_be_overridden`，`ambiguous_or_missing_custom_fields_are_invalid_and_list_candidates`，`environment_credentials_take_precedence_and_debug_always_redacts_secrets` |
+| `export_restore.rs` | 決定的なバイト列，列・キー順，REAL 値，空でない DB への復元拒否 | `export_restore_export_is_byte_identical_and_preserves_real_values`，`restore_rejects_a_database_with_user_data_without_mutating_it` |
+| `backup.rs` | 40 日分の世代管理，所有する名前だけの削除，写し先のスキップ，同日上書き，移行前バックアップ | `backup_writes_database_jsonl_prunes_only_owned_names_and_skips_missing_mirror_parent`，`opening_an_existing_older_database_writes_a_pre_migration_online_backup` |

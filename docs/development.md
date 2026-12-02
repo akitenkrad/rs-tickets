@@ -22,6 +22,11 @@ Integration tests always point the application at a temporary database. They nev
 | `src/i18n.rs` | Hold English and Japanese user-facing messages |
 | `src/error.rs` | Define application errors, stable codes, and exit statuses |
 | `src/clock.rs` | Provide application time and the deterministic test override |
+| `src/config.rs` | Read backup mirrors from `config.toml` beside the selected database |
+| `src/jira.rs` | Fetch Jira JSON through a replaceable client and convert `import_raw` offline |
+| `src/markdown/` | Convert ADF to Markdown and extract Obsidian note links |
+| `src/archive.rs` | Write and restore deterministic JSON Lines exports |
+| `src/backup.rs` | Create online backups, mirror them, and apply retention |
 | `src/model/` | Define database-independent domain values and validation |
 | `src/query.rs` | Parse the supported JQL subset and compile validated AST nodes to parameterized SQL |
 | `src/commands/` | Dispatch CLI arguments to store operations and output formatting |
@@ -68,3 +73,15 @@ All P2 integration tests inspect JSON CLI output except the localized human-outp
 | `pick.rs` | Key-prefix and summary matching, open-first/newest-first ordering, and limits | `pick_matches_key_prefix_or_summary_and_orders_open_then_recent` |
 | `human_output.rs` | Localized list/tree/stats/pick tables and due marks | `human_list_tree_stats_and_pick_use_localized_tables_and_due_marks` |
 | `tests/perf/main.rs` | Release latency with 4,000 issues and the dashboard's default open-issue query | `list_four_thousand_issues_with_dashboard_query` |
+
+## P3 test coverage
+
+| File | Covered behavior | Integration tests |
+|---|---|---|
+| `adf.rs` | The 18 representable `adfToText` cases and all three `findLossy` cases from the JavaScript source, plus the import warning comment | `empty_description_is_empty_text` through `find_lossy_tolerates_invalid_inputs`, `imported_markdown_appends_lossy_node_types_in_one_comment_line` |
+| `note_links.rs` | URI decoding, wikilinks, deduplication, malformed escapes, and the five-link limit | `clean_note_path_removes_markdown_escapes_and_trailing_punctuation`, `note_links_decode_uris_extract_wikilinks_deduplicate_and_stop_at_five`, `note_links_keep_malformed_percent_encoding_without_panicking` |
+| `import_convert.rs` | DEMO fixture counts, aliases, UTC timestamps, sprint dates, link direction, comments, history, note links, and lossy ADF | `fixture_conversion_imports_project_issues_comments_links_sprints_dates_and_history` |
+| `import_idempotent.rs` | Repeated conversion, local-write blocking, missing Jira issues, and rollback-only dry runs | `converting_the_same_raw_rows_twice_changes_no_issue_version_timestamp_or_event`, `local_writes_after_import_block_conversion_and_missing_jira_issues_are_only_reported`, `dry_run_reports_conversion_without_writing_any_converted_rows` |
+| `import_fields.rs` | Automatic and explicit custom fields, ambiguity errors, environment credentials, and redacted Debug output | `custom_fields_are_detected_from_real_v3_field_shapes_and_can_be_overridden`, `ambiguous_or_missing_custom_fields_are_invalid_and_list_candidates`, `environment_credentials_take_precedence_and_debug_always_redacts_secrets` |
+| `export_restore.rs` | Deterministic bytes, column/key order, REAL values, and nonempty restore rejection | `export_restore_export_is_byte_identical_and_preserves_real_values`, `restore_rejects_a_database_with_user_data_without_mutating_it` |
+| `backup.rs` | Forty-day retention, owned-name-only deletion, skipped mirrors, same-day replacement, and pre-migration backup | `backup_writes_database_jsonl_prunes_only_owned_names_and_skips_missing_mirror_parent`, `opening_an_existing_older_database_writes_a_pre_migration_online_backup` |

@@ -73,6 +73,68 @@ pub enum Command {
     Stats(StatsArgs),
     /// Find issues quickly by key or summary.
     Pick(PickArgs),
+    /// Export every database table as deterministic JSON Lines.
+    Export(ExportArgs),
+    /// Restore a deterministic export into an empty database.
+    Restore { directory: PathBuf },
+    /// Create and rotate an online database backup and JSON Lines export.
+    Backup(BackupArgs),
+    /// Import and verify Jira Cloud data.
+    Import(ImportArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ExportArgs {
+    #[arg(long, value_parser = ["jsonl"])]
+    pub format: String,
+    #[arg(long)]
+    pub out: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct BackupArgs {
+    #[arg(long)]
+    pub dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct ImportArgs {
+    #[command(subcommand)]
+    pub command: ImportCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ImportCommand {
+    Jira(JiraImportArgs),
+    Verify(JiraVerifyArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct JiraImportArgs {
+    #[arg(long)]
+    pub site: String,
+    #[arg(long)]
+    pub project: String,
+    #[arg(long, default_value = "all", value_parser = ["fetch", "convert", "all"])]
+    pub phase: String,
+    #[arg(long)]
+    pub since: Option<String>,
+    #[arg(long)]
+    pub start_field: Option<String>,
+    #[arg(long)]
+    pub sprint_field: Option<String>,
+    #[arg(long)]
+    pub points_field: Option<String>,
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct JiraVerifyArgs {
+    #[arg(long)]
+    pub site: String,
+    #[arg(long)]
+    pub project: String,
 }
 
 #[derive(Debug, Args)]
