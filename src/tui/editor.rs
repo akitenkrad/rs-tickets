@@ -1,18 +1,15 @@
 //! `$EDITOR` integration with a replaceable terminal-mode switch.
 
 use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::io::{self, Write};
+use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use ratatui::crossterm::cursor::{Hide, Show};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
 
 use crate::error::{AppError, AppResult};
-
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub trait Editor {
     /// Returns changed text, or `None` when the editor left the content unchanged.
@@ -71,13 +68,15 @@ impl<M: TerminalMode> ProcessEditor<M> {
 
 impl<M: TerminalMode> Editor for ProcessEditor<M> {
     fn edit(&mut self, initial: &str) -> AppResult<Option<String>> {
-        let path = temporary_path();
-        let temporary = TemporaryFile(path.clone());
-        fs::write(&path, initial)?;
+        // Created with an unpredictable name, O_EXCL and mode 0600, and removed when dropped.
+        let mut file = tempfile::Builder::new().prefix("rs-tickets-editor-").suffix(".md").tempfile()?;
+        file.write_all(initial.as_bytes())?;
+        file.flush()?;
+        let path = file.into_temp_path();
         let result = with_normal_terminal(&mut self.terminal, || run_command(&self.command, &path));
         result?;
         let changed = fs::read_to_string(&path)?;
-        drop(temporary);
+        path.close()?;
         Ok((changed != initial).then_some(changed))
     }
 }
@@ -110,18 +109,5 @@ fn run_command(command: &str, path: &Path) -> AppResult<()> {
         Ok(())
     } else {
         Err(AppError::Internal(format!("editor exited with {status}")))
-    }
-}
-
-fn temporary_path() -> PathBuf {
-    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("rs-tickets-editor-{}-{sequence}.md", std::process::id()))
-}
-
-struct TemporaryFile(PathBuf);
-
-impl Drop for TemporaryFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
     }
 }
