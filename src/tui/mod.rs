@@ -1,0 +1,57 @@
+//! Interactive terminal UI and its event loop.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use term_graphics::graphics::GraphicsPreference;
+use term_graphics::terminal;
+
+use crate::error::{AppError, AppResult};
+use crate::i18n::Lang;
+
+use self::app::{App, Key};
+
+pub mod app;
+pub mod editor;
+pub mod ui;
+
+const EVENT_POLL: Duration = Duration::from_millis(100);
+
+pub fn run(database: &Path, jql: Option<String>, graphics: GraphicsPreference, lang: Lang) -> AppResult<()> {
+    let app = App::open(database, jql, graphics, lang)?;
+    terminal::run(graphics, None, |terminal, _detected| run_loop(terminal, app)).map_err(AppError::from)
+}
+
+fn run_loop(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> std::io::Result<()> {
+    while !app.should_quit() {
+        terminal.draw(|frame| ui::draw(frame, &app))?;
+        if event::poll(EVENT_POLL)? {
+            match event::read()? {
+                Event::Key(event) if event.kind == KeyEventKind::Press => {
+                    if let Some(key) = map_key(event.code) {
+                        app.handle_key(key).map_err(std::io::Error::other)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        app.refresh_if_due(Instant::now()).map_err(std::io::Error::other)?;
+    }
+    Ok(())
+}
+
+fn map_key(code: KeyCode) -> Option<Key> {
+    match code {
+        KeyCode::Up => Some(Key::Up),
+        KeyCode::Down => Some(Key::Down),
+        KeyCode::Left => Some(Key::Left),
+        KeyCode::Right => Some(Key::Right),
+        KeyCode::Enter => Some(Key::Enter),
+        KeyCode::Esc => Some(Key::Esc),
+        KeyCode::Tab | KeyCode::BackTab => Some(Key::Tab),
+        KeyCode::Backspace | KeyCode::Delete => Some(Key::Backspace),
+        KeyCode::Char(character) => Some(Key::Char(character)),
+        _ => None,
+    }
+}

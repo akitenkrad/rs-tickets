@@ -361,7 +361,7 @@ fn display_due(issue: &ListIssue, lang: Lang) -> String {
     }
 }
 
-fn local_time(value: &str) -> AppResult<String> {
+pub(crate) fn local_time(value: &str) -> AppResult<String> {
     DateTime::parse_from_rfc3339(value)
         .map(|time| time.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
         .map_err(|error| AppError::Internal(format!("invalid stored timestamp {value}: {error}")))

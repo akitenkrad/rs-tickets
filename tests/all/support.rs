@@ -1,11 +1,18 @@
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use rs_tickets::error::{AppError, AppResult};
 use rs_tickets::jira::JiraClient;
 
 pub const NOW: &str = "2026-12-02T03:04:05.678Z";
+
+static ENVIRONMENT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+pub fn environment_lock() -> MutexGuard<'static, ()> {
+    ENVIRONMENT_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
+}
 
 pub fn run(db: &Path, args: &[&str]) -> Output {
     command(db, args).output().unwrap()

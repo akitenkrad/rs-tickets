@@ -57,4 +57,11 @@ impl Store {
     pub(crate) fn connection_mut(&mut self) -> &mut Connection {
         &mut self.connection
     }
+
+    /// Returns the last event id used to detect changes from another process.
+    pub fn revision(&self) -> AppResult<i64> {
+        Ok(self
+            .connection
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |row| row.get(0))?)
+    }
 }

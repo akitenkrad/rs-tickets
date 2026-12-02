@@ -10,6 +10,7 @@ use crate::error::{AppError, AppResult};
 pub struct Config {
     pub backup: BackupConfig,
     pub snapshot: SnapshotConfig,
+    pub tui: TuiConfig,
 }
 
 #[derive(Debug, Default)]
@@ -20,6 +21,11 @@ pub struct BackupConfig {
 #[derive(Debug, Default)]
 pub struct SnapshotConfig {
     pub path: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct TuiConfig {
+    pub default_jql: Option<String>,
 }
 
 pub fn load(database: &Path) -> AppResult<Config> {
@@ -57,9 +63,20 @@ pub fn load(database: &Path) -> AppResult<Config> {
                 .ok_or_else(|| AppError::Invalid(format!("invalid {}: snapshot.path must be a string", path.display())))?,
         ),
     };
+    let tui = table(&document, "tui", &path)?;
+    let default_jql = match tui.and_then(|table| table.get("default_jql")) {
+        None => None,
+        Some(item) => Some(
+            item.as_value()
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| AppError::Invalid(format!("invalid {}: tui.default_jql must be a string", path.display())))?,
+        ),
+    };
     Ok(Config {
         backup: BackupConfig { mirrors },
         snapshot: SnapshotConfig { path: snapshot_path },
+        tui: TuiConfig { default_jql },
     })
 }
 
@@ -82,6 +99,14 @@ pub fn save(database: &Path, config: &Config) -> AppResult<()> {
         None => {
             if let Some(table) = document.get_mut("snapshot").and_then(Item::as_table_mut) {
                 table.remove("path");
+            }
+        }
+    }
+    match &config.tui.default_jql {
+        Some(default_jql) => replace_preserving_decor(&mut document["tui"]["default_jql"], value(default_jql)),
+        None => {
+            if let Some(table) = document.get_mut("tui").and_then(Item::as_table_mut) {
+                table.remove("default_jql");
             }
         }
     }

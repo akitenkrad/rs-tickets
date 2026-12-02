@@ -23,6 +23,8 @@ base64 = { version = "0.22", optional = true }
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "1.0"
 term-graphics = { git = "https://github.com/akitenkrad/rs-term-graphics", rev = "61d188ba90fb36a28193edf37d6080c07de8e526", features = ["clap"] }
+ratatui = "0.30"
+unicode-width = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

@@ -41,7 +41,7 @@ pub struct ListIssue {
     pub version: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct ListView {
     pub schema: &'static str,
     pub query: String,
@@ -49,14 +49,14 @@ pub struct ListView {
     pub issues: Vec<ListIssue>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct TreeView {
     pub schema: &'static str,
     pub query: String,
     pub groups: Vec<TreeGroup>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct TreeGroup {
     pub epic: Option<ListIssue>,
     pub extra: bool,
@@ -64,7 +64,7 @@ pub struct TreeGroup {
     pub stats: GroupStats,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct TreeTask {
     pub issue: ListIssue,
     pub extra: bool,
@@ -72,14 +72,14 @@ pub struct TreeTask {
     pub subtask_progress: SubtaskProgress,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct SubtaskProgress {
     pub done: usize,
     pub total: usize,
     pub pct: usize,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct GroupStats {
     pub total: usize,
     pub done: usize,

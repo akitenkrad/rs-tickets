@@ -35,6 +35,7 @@ cargo test --locked --offline
 | `src/output.rs` | 安定した JSON コマンド結果の直列化 |
 | `src/doctor.rs` | DB の整合性検査と結果の整形 |
 | `src/store/` | DB パスの解決，SQLite の設定，スキーマ移行，トランザクション内の永続化操作 |
+| `src/tui/` | TUI の状態・キー処理を，ratatui 描画・エディタ用の端末切り替え・イベントループから分離 |
 | `tests/all/` | 1 つの結合テスト実行ファイルから CLI と store を検査 |
 | `tests/perf/` | 4,000 件で release ビルドの一覧検索時間を計測 |
 
@@ -121,3 +122,14 @@ P4 の結合テストはすべて，一時 DB と固定したローカル日付�
 | `json_contract.rs` | P5 の16スキーマと，既存コマンドが出力する追加3スキーマについて，文書から読み取ったキー一覧との一致 | `documented_json_schema_key_lists_match_every_p5_contract` |
 
 自動スナップショットの対象は，成功した `project create/require/unrequire`，`create`，`edit`（ラベル変更を含む），`transition`，`comment`，`link`，`unlink`，status 変更，workflow 変更，`restore`，DB を変更する Jira import phase，sprint create/edit/start/complete/add/remove です．`import jira --phase convert --dry-run` は読み取りとして扱います．
+
+## P6 のテスト対応
+
+TUI の結合テストは，一時 DB 上で `App` を作り，端末に依存しない `Key` を送り，`ratatui::backend::TestBackend` へ描画します．実端末は開きません．エディタのテストでは `HOME` を一時ディレクトリへ差し替え，`EDITOR` から一時スクリプトを取り込み，端末切り替えを何もしない実装へ差し替えます．
+
+| 計画書 §8.4 のファイル | 観点 | 結合テスト |
+|---|---|---|
+| `tui_list.rs` | 木の字下げと印，期限・固定表示の印，表示幅による切り詰め，既定・設定・明示 JQL，完了切り替え，全て畳む・開く，JQL・文字列検索，エラー，移動，ヘルプ，空一覧，終了 | `list_draws_tree_markers_due_markers_pinned_marker_and_width_safe_summary`，`navigation_open_close_detail_parent_and_all_fold_keys_work`，`default_query_done_toggle_search_jql_text_and_error_are_visible`，`empty_list_and_movement_boundaries_do_not_panic_and_help_closes_with_escape`，`configured_default_query_is_used_and_explicit_query_wins` |
+| `tui_detail.rs` | 項目，Markdown の最低限の装飾，コメント，履歴，スクロール，日本語ラベル，一覧への復帰 | `detail_draws_fields_markdown_comments_and_history_in_english`，`detail_uses_japanese_labels_scrolls_and_q_returns_to_list` |
+| `tui_actions.rs` | 遷移，日付の検査・編集，作成，説明・コメントのエディタ，`tui` actor，設定済みスナップショット，無変更，一時ファイル除去，楽観ロック競合，再読込 | `status_dates_and_creation_write_as_tui_and_update_snapshot`，`date_dialog_rejects_start_after_due_without_writing`，`description_and_comment_use_editor_arguments_remove_temp_files_and_record_tui_actor`，`unchanged_editor_content_does_not_write`，`optimistic_conflict_reports_reload_message_and_refreshes_issue` |
+| `tui_refresh.rs` | 2 秒ごとの最大 event id 検査，強制再読込，外部遷移，選択・開閉の保持 | `periodic_revision_check_reloads_only_after_change_and_preserves_selection_and_expansion`，`r_forces_refresh_and_all_documented_non_modal_keys_are_accepted` |

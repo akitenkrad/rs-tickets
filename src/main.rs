@@ -3,7 +3,7 @@ use std::process::ExitCode;
 
 use clap::Parser as _;
 use clap::error::ErrorKind;
-use rs_tickets::cli::Cli;
+use rs_tickets::cli::{Cli, Command};
 use rs_tickets::commands;
 use rs_tickets::error::{AppError, AppResult};
 use rs_tickets::i18n::Lang;
@@ -60,6 +60,9 @@ fn requested_output() -> (bool, Lang) {
 
 fn execute(cli: Cli) -> AppResult<()> {
     let path = paths::database_path(cli.db.as_deref())?;
+    if let Command::Tui(arguments) = &cli.command {
+        return rs_tickets::tui::run(&path, arguments.jql.clone(), arguments.graphics, cli.lang);
+    }
     let mut store = Store::open(&path)?;
     let writes_database = commands::writes_database(&cli.command);
     let output = commands::execute(&mut store, cli.command, &cli.actor, cli.json, cli.lang)?;

@@ -6,6 +6,7 @@ use clap::{ArgGroup, Args, Parser, Subcommand};
 
 use crate::build_info;
 use crate::i18n::Lang;
+use term_graphics::graphics::GraphicsPreference;
 
 #[derive(Debug, Parser)]
 #[command(name = "rs-tickets", version = build_info::short_version())]
@@ -85,6 +86,16 @@ pub enum Command {
     Sprint(SprintArgs),
     /// Write a deterministic dashboard snapshot.
     Snapshot(SnapshotArgs),
+    /// Open the interactive issue browser.
+    Tui(TuiArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct TuiArgs {
+    #[arg(long)]
+    pub jql: Option<String>,
+    #[arg(long, default_value = "auto")]
+    pub graphics: GraphicsPreference,
 }
 
 #[derive(Debug, Args)]

@@ -472,6 +472,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 Ok(i18n::snapshot_written(lang, &path.display().to_string()))
             }
         }
+        Command::Tui(_) => Err(AppError::Internal("the TUI must be run by the terminal entry point".to_owned())),
     }
 }
 
@@ -504,7 +505,8 @@ pub fn writes_database(command: &Command) -> bool {
         | Command::Pick(_)
         | Command::Export(_)
         | Command::Backup(_)
-        | Command::Snapshot(_) => false,
+        | Command::Snapshot(_)
+        | Command::Tui(_) => false,
     }
 }
 

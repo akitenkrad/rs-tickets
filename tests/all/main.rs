@@ -38,4 +38,8 @@ mod stats;
 mod support;
 mod transition;
 mod tree;
+mod tui_actions;
+mod tui_detail;
+mod tui_list;
+mod tui_refresh;
 mod version;

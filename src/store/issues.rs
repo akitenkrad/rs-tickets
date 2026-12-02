@@ -462,9 +462,14 @@ impl Store {
     }
 
     pub fn add_comment(&mut self, key: &str, body: &str, actor: &str) -> AppResult<IssueView> {
+        self.add_comment_if_version(key, body, None, actor)
+    }
+
+    pub fn add_comment_if_version(&mut self, key: &str, body: &str, if_version: Option<i64>, actor: &str) -> AppResult<IssueView> {
         let now = clock::format_timestamp(clock::now()?);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        raw_issue(&transaction, key)?;
+        let issue = raw_issue(&transaction, key)?;
+        check_version(&issue, if_version)?;
         transaction.execute(
             "INSERT INTO comments(issue_key, body_md, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
             params![key, body, now],

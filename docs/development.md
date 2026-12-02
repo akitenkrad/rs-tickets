@@ -35,6 +35,7 @@ Integration tests always point the application at a temporary database. They nev
 | `src/output.rs` | Serialize stable JSON command results |
 | `src/doctor.rs` | Run database integrity checks and format their results |
 | `src/store/` | Resolve the database path, configure SQLite, migrate schemas, and run transactional persistence operations |
+| `src/tui/` | Keep TUI state and key handling separate from ratatui drawing, editor suspension, and the terminal event loop |
 | `tests/all/` | Exercise the CLI and store through one integration-test executable |
 | `tests/perf/` | Measure the release-build list query with 4,000 issues |
 
@@ -121,3 +122,14 @@ The automatic snapshot hook is selected once by `commands::writes_database`; suc
 | `json_contract.rs` | Machine-read key tables for all 16 P5 schemas and the three additional schemas emitted by existing commands | `documented_json_schema_key_lists_match_every_p5_contract` |
 
 Automatic snapshots follow successful `project create/require/unrequire`, `create`, `edit` (including label changes), `transition`, `comment`, `link`, `unlink`, status changes, workflow changes, `restore`, mutating Jira import phases, and sprint create/edit/start/complete/add/remove commands. `import jira --phase convert --dry-run` is read-only.
+
+## P6 test coverage
+
+TUI integration tests construct `App` over temporary databases, send its terminal-independent `Key` values, and render through `ratatui::backend::TestBackend`. They do not open a real terminal. Editor tests replace `HOME`, capture `EDITOR` from a temporary script, and inject a no-op terminal-mode switch.
+
+| Plan §8.4 file | Covered behavior | Integration tests |
+|---|---|---|
+| `tui_list.rs` | Tree indentation and markers, due and pinned marks, display-width truncation, default/configured/explicit queries, completed toggle, fold/open all, JQL and text search, errors, navigation, help, empty lists, and quit | `list_draws_tree_markers_due_markers_pinned_marker_and_width_safe_summary`, `navigation_open_close_detail_parent_and_all_fold_keys_work`, `default_query_done_toggle_search_jql_text_and_error_are_visible`, `empty_list_and_movement_boundaries_do_not_panic_and_help_closes_with_escape`, `configured_default_query_is_used_and_explicit_query_wins` |
+| `tui_detail.rs` | Fields, minimally styled Markdown, comments, history, scrolling, Japanese labels, and return-to-list behavior | `detail_draws_fields_markdown_comments_and_history_in_english`, `detail_uses_japanese_labels_scrolls_and_q_returns_to_list` |
+| `tui_actions.rs` | Transition, date validation/editing, creation, description/comment editors, `tui` actor, configured snapshots, unchanged content, temporary-file cleanup, optimistic conflict, and reload | `status_dates_and_creation_write_as_tui_and_update_snapshot`, `date_dialog_rejects_start_after_due_without_writing`, `description_and_comment_use_editor_arguments_remove_temp_files_and_record_tui_actor`, `unchanged_editor_content_does_not_write`, `optimistic_conflict_reports_reload_message_and_refreshes_issue` |
+| `tui_refresh.rs` | Two-second max-event-id polling, forced refresh, external transition, and preservation of selection and expansion | `periodic_revision_check_reloads_only_after_change_and_preserves_selection_and_expansion`, `r_forces_refresh_and_all_documented_non_modal_keys_are_accepted` |
