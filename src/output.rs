@@ -8,6 +8,7 @@ use crate::i18n::{self, Lang};
 use crate::store::issues::{IssueView, TransitionsView};
 use crate::store::projects::{ProjectList, ProjectView};
 use crate::store::query::{ListIssue, ListView, PickView, StatsView, TreeView};
+use crate::store::sprints::{BurndownView, SprintList, SprintView};
 
 pub fn json_line<T: Serialize>(value: &T) -> AppResult<String> {
     Ok(serde_json::to_string(value)?)
@@ -242,6 +243,97 @@ pub fn pick(pick: &PickView, lang: Lang) -> String {
         }));
     }
     lines.join("\n")
+}
+
+pub fn sprint(sprint: &SprintView, lang: Lang) -> String {
+    let value = &sprint.sprint;
+    let (project, state, start, end, goal, created, completed, days_left, issues) = match lang {
+        Lang::En => ("Project", "State", "Start", "End", "Goal", "Created", "Completed", "Days left", "Issues"),
+        Lang::Ja => ("プロジェクト", "状態", "開始日", "終了日", "ゴール", "作成", "完了", "残り日数", "課題"),
+    };
+    let mut lines = vec![format!("{}  {}", value.id, value.name)];
+    lines.push(format!(
+        "{project} | {state} | {start} | {end} | {goal} | {created} | {completed} | {days_left}"
+    ));
+    lines.push(format!(
+        "{} | {} | {} | {} | {} | {} | {} | {}",
+        value.project,
+        localized_sprint_state(lang, &value.state),
+        optional(value.start.as_deref()),
+        optional(value.end.as_deref()),
+        if value.goal.is_empty() { "-" } else { &value.goal },
+        value.created,
+        optional(value.completed.as_deref()),
+        value.days_left.map_or_else(|| "-".to_owned(), |days| days.to_string())
+    ));
+    if let Some(values) = &sprint.issues {
+        lines.push(format!("{issues}:"));
+        lines.push(match lang {
+            Lang::En => "Key | Type | Status | Summary".to_owned(),
+            Lang::Ja => "キー | 種別 | ステータス | 件名".to_owned(),
+        });
+        if values.is_empty() {
+            lines.push("- | - | - | -".to_owned());
+        } else {
+            lines.extend(
+                values
+                    .iter()
+                    .map(|issue| format!("{} | {} | {} | {}", issue.key, issue.issue_type, issue.status, issue.summary)),
+            );
+        }
+    }
+    lines.join("\n")
+}
+
+pub fn sprints(sprints: &SprintList, lang: Lang) -> String {
+    let mut lines = vec![match lang {
+        Lang::En => "ID | Name | State | Start | End | Goal".to_owned(),
+        Lang::Ja => "ID | 名前 | 状態 | 開始日 | 終了日 | ゴール".to_owned(),
+    }];
+    if sprints.sprints.is_empty() {
+        lines.push("- | - | - | - | - | -".to_owned());
+    } else {
+        lines.extend(sprints.sprints.iter().map(|sprint| {
+            format!(
+                "{} | {} | {} | {} | {} | {}",
+                sprint.id,
+                sprint.name,
+                localized_sprint_state(lang, &sprint.state),
+                optional(sprint.start.as_deref()),
+                optional(sprint.end.as_deref()),
+                if sprint.goal.is_empty() { "-" } else { &sprint.goal }
+            )
+        }));
+    }
+    lines.join("\n")
+}
+
+pub fn burndown(burndown: &BurndownView, lang: Lang) -> String {
+    let mut lines = vec![format!("{}  {}", burndown.sprint.id, burndown.sprint.name)];
+    lines.push(match lang {
+        Lang::En => "Date | Total | Done | Remaining | Added | Removed".to_owned(),
+        Lang::Ja => "日付 | 全体 | 完了 | 残り | 追加 | 削除".to_owned(),
+    });
+    if burndown.days.is_empty() {
+        lines.push("- | - | - | - | - | -".to_owned());
+    } else {
+        lines.extend(burndown.days.iter().map(|day| {
+            format!(
+                "{} | {} | {} | {} | {} | {}",
+                day.date, day.total, day.done, day.remaining, day.added, day.removed
+            )
+        }));
+    }
+    lines.join("\n")
+}
+
+fn localized_sprint_state(lang: Lang, state: &str) -> &str {
+    match (lang, state) {
+        (Lang::Ja, "future") => "開始前",
+        (Lang::Ja, "active") => "進行中",
+        (Lang::Ja, "closed") => "完了",
+        _ => state,
+    }
 }
 
 fn issue_row(issue: &ListIssue, lang: Lang) -> String {

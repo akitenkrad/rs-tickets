@@ -1,5 +1,6 @@
 mod adf;
 mod backup;
+mod burndown;
 mod comments;
 mod create;
 mod dates;
@@ -25,6 +26,11 @@ mod query_eval;
 mod query_order;
 mod query_parse;
 mod required;
+mod sprint_complete;
+mod sprint_create;
+mod sprint_lifecycle;
+mod sprint_membership;
+mod sprint_query;
 mod stats;
 mod support;
 mod transition;

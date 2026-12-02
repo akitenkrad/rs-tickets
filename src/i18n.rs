@@ -328,6 +328,48 @@ pub fn jira_verified(lang: Lang, project: &str) -> String {
     }
 }
 
+pub fn sprint_created(lang: Lang, id: i64, name: &str) -> String {
+    match lang {
+        Lang::En => format!("Created sprint {id}: {name}"),
+        Lang::Ja => format!("スプリント {id} を作成しました: {name}"),
+    }
+}
+
+pub fn sprint_updated(lang: Lang, id: i64, name: &str) -> String {
+    match lang {
+        Lang::En => format!("Updated sprint {id}: {name}"),
+        Lang::Ja => format!("スプリント {id} を更新しました: {name}"),
+    }
+}
+
+pub fn sprint_started(lang: Lang, id: i64, name: &str) -> String {
+    match lang {
+        Lang::En => format!("Started sprint {id}: {name}"),
+        Lang::Ja => format!("スプリント {id} を開始しました: {name}"),
+    }
+}
+
+pub fn sprint_completed(lang: Lang, id: i64, name: &str) -> String {
+    match lang {
+        Lang::En => format!("Completed sprint {id}: {name}"),
+        Lang::Ja => format!("スプリント {id} を完了しました: {name}"),
+    }
+}
+
+pub fn sprint_added(lang: Lang, count: usize, id: i64, name: &str) -> String {
+    match lang {
+        Lang::En => format!("Added {count} issues to sprint {id}: {name}"),
+        Lang::Ja => format!("スプリント {id}（{name}）に課題を {count} 件追加しました"),
+    }
+}
+
+pub fn sprint_removed(lang: Lang, count: usize) -> String {
+    match lang {
+        Lang::En => format!("Moved {count} issues to the backlog"),
+        Lang::Ja => format!("課題を {count} 件バックログへ移しました"),
+    }
+}
+
 pub fn invalid(lang: Lang, detail: &str) -> String {
     match lang {
         Lang::En => format!("invalid input: {detail}"),

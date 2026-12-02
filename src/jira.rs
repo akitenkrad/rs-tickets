@@ -875,6 +875,14 @@ fn import_sprints(transaction: &rusqlite::Transaction<'_>, options: &ConvertOpti
     }
     for issue in issues {
         let key = required_str(issue, "key")?;
+        let hierarchy: i64 = transaction.query_row(
+            "SELECT it.hierarchy FROM issues i JOIN issue_types it ON it.project_key=i.project_key AND it.name=i.issue_type WHERE i.key=?1",
+            [key],
+            |row| row.get(0),
+        )?;
+        if hierarchy != 0 {
+            continue;
+        }
         let created = timestamp(issue.pointer("/fields/created").and_then(Value::as_str))?;
         let changelog: Option<String> = transaction
             .query_row(

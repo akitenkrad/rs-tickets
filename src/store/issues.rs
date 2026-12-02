@@ -12,6 +12,7 @@ use crate::model::{self, LinkType, REQUIRED_FIELD_ORDER};
 
 use super::Store;
 use super::projects::{ensure_project, resolve_issue_type, status};
+use super::sprints::{SprintReference, issue_sprints};
 
 #[derive(Debug)]
 pub struct CreateIssueInput {
@@ -64,6 +65,8 @@ pub struct IssueView {
     pub story_points: Option<f64>,
     pub labels: Vec<String>,
     pub links: Vec<LinkView>,
+    pub sprint: Option<SprintReference>,
+    pub closed_sprints: Vec<i64>,
     pub created: String,
     pub updated: String,
     pub resolved: Option<String>,
@@ -232,6 +235,7 @@ impl Store {
         links.sort_by(|left, right| (&left.link_type, &left.key).cmp(&(&right.link_type, &right.key)));
         let comments = include_comments.then(|| comments(&self.connection, key)).transpose()?;
         let history = include_history.then(|| history(&self.connection, key)).transpose()?;
+        let (sprint, closed_sprints) = issue_sprints(&self.connection, key, raw.parent.as_deref(), raw.hierarchy)?;
         Ok(IssueView {
             schema: "rs-tickets.issue/v1",
             key: raw.key,
@@ -252,6 +256,8 @@ impl Store {
             story_points: raw.points,
             labels,
             links,
+            sprint,
+            closed_sprints,
             created: raw.created,
             updated: raw.updated,
             resolved: raw.resolved,

@@ -1,0 +1,692 @@
+//! Sprint lifecycle, membership, and burndown persistence.
+
+use chrono::{DateTime, Datelike as _, Duration, Local, NaiveDate};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
+use serde::Serialize;
+
+use crate::clock;
+use crate::error::{AppError, AppResult};
+
+use super::Store;
+use super::issues::IssueView;
+use super::projects::ensure_project;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SprintReference {
+    pub id: i64,
+    pub name: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SprintData {
+    pub id: i64,
+    pub project: String,
+    pub name: String,
+    pub state: String,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub goal: String,
+    pub created: String,
+    pub completed: Option<String>,
+    pub days_left: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SprintView {
+    pub schema: &'static str,
+    #[serde(flatten)]
+    pub sprint: SprintData,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issues: Option<Vec<IssueView>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SprintList {
+    pub schema: &'static str,
+    pub sprints: Vec<SprintData>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BurndownView {
+    pub schema: &'static str,
+    pub sprint: SprintData,
+    pub days: Vec<BurndownDay>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BurndownDay {
+    pub date: String,
+    pub total: usize,
+    pub done: usize,
+    pub remaining: usize,
+    pub added: usize,
+    pub removed: usize,
+}
+
+#[derive(Debug)]
+pub struct CreateSprintInput {
+    pub project: String,
+    pub name: Option<String>,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub goal: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct EditSprintInput {
+    pub name: Option<String>,
+    pub start: Option<Option<String>>,
+    pub end: Option<Option<String>>,
+    pub goal: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct RawSprint {
+    id: i64,
+    project: String,
+    name: String,
+    state: String,
+    start: Option<String>,
+    end: Option<String>,
+    goal: String,
+    created: String,
+    completed: Option<String>,
+}
+
+#[derive(Debug)]
+struct Membership {
+    issue_key: String,
+    added_at: String,
+    removed_at: Option<String>,
+}
+
+impl Store {
+    pub fn create_sprint(&mut self, input: CreateSprintInput, actor: &str) -> AppResult<SprintView> {
+        let now_value = clock::now()?;
+        let today = now_value.with_timezone(&Local).date_naive();
+        let now = clock::format_timestamp(now_value);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_project(&transaction, &input.project)?;
+
+        let latest_end = transaction
+            .query_row(
+                "SELECT MAX(end_date) FROM sprints WHERE project_key = ?1 AND state IN ('future', 'active')",
+                [&input.project],
+                |row| row.get::<_, Option<String>>(0),
+            )?
+            .map(|value| parse_date(&value))
+            .transpose()?;
+        let default_start = latest_end.map_or(today, |end| std::cmp::max(today, end + Duration::days(1)));
+        let start = input.start.as_deref().map(parse_date).transpose()?.unwrap_or(default_start);
+        let end = input.end.as_deref().map(parse_date).transpose()?.unwrap_or(start + Duration::days(6));
+        validate_date_order(Some(start), Some(end))?;
+        let name = input.name.unwrap_or_else(|| format!("Week-{}", start.iso_week().week()));
+        if name.trim().is_empty() {
+            return Err(AppError::Invalid("sprint name must not be empty".to_owned()));
+        }
+        let goal = input.goal.unwrap_or_default();
+        transaction.execute(
+            "INSERT INTO sprints(project_key, name, state, start_date, end_date, goal, created_at) VALUES (?1, ?2, 'future', ?3, ?4, ?5, ?6)",
+            params![input.project, name, start.to_string(), end.to_string(), goal, now],
+        )?;
+        let id = transaction.last_insert_rowid();
+        insert_sprint_event(&transaction, &now, actor, None, id, "sprint_created", None, None, Some(&id.to_string()))?;
+        transaction.commit()?;
+        self.sprint(id, false)
+    }
+
+    pub fn edit_sprint(&mut self, id: i64, input: EditSprintInput, actor: &str) -> AppResult<SprintView> {
+        let now = clock::format_timestamp(clock::now()?);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let old = raw_sprint(&transaction, id)?;
+        if old.state == "closed" {
+            return Err(AppError::Workflow("closed sprints cannot be edited".to_owned()));
+        }
+        let name = input.name.unwrap_or_else(|| old.name.clone());
+        if name.trim().is_empty() {
+            return Err(AppError::Invalid("sprint name must not be empty".to_owned()));
+        }
+        let start = input.start.unwrap_or_else(|| old.start.clone());
+        let end = input.end.unwrap_or_else(|| old.end.clone());
+        let parsed_start = start.as_deref().map(parse_date).transpose()?;
+        let parsed_end = end.as_deref().map(parse_date).transpose()?;
+        validate_date_order(parsed_start, parsed_end)?;
+        let goal = input.goal.unwrap_or_else(|| old.goal.clone());
+        let changes = [
+            ("name", Some(old.name.as_str()), Some(name.as_str())),
+            ("start", old.start.as_deref(), start.as_deref()),
+            ("end", old.end.as_deref(), end.as_deref()),
+            ("goal", Some(old.goal.as_str()), Some(goal.as_str())),
+        ];
+        transaction.execute(
+            "UPDATE sprints SET name = ?2, start_date = ?3, end_date = ?4, goal = ?5 WHERE id = ?1",
+            params![id, name, start, end, goal],
+        )?;
+        for (field, before, after) in changes.into_iter().filter(|(_, before, after)| before != after) {
+            insert_sprint_event(&transaction, &now, actor, None, id, "sprint_changed", Some(field), before, after)?;
+        }
+        transaction.commit()?;
+        self.sprint(id, false)
+    }
+
+    pub fn start_sprint(&mut self, id: i64, actor: &str) -> AppResult<SprintView> {
+        let now_value = clock::now()?;
+        let today_date = now_value.with_timezone(&Local).date_naive();
+        let today = today_date.to_string();
+        let now = clock::format_timestamp(now_value);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sprint = raw_sprint(&transaction, id)?;
+        if sprint.state != "future" {
+            return Err(AppError::Workflow("only future sprints can be started".to_owned()));
+        }
+        let active = transaction
+            .query_row(
+                "SELECT id FROM sprints WHERE project_key = ?1 AND state = 'active' LIMIT 1",
+                [&sprint.project],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        if let Some(active) = active {
+            return Err(AppError::Workflow(format!(
+                "project {} already has active sprint {active}",
+                sprint.project
+            )));
+        }
+        let effective_start = sprint.start.as_deref().map(parse_date).transpose()?.unwrap_or(today_date);
+        let end = sprint.end.as_deref().map(parse_date).transpose()?;
+        validate_date_order(Some(effective_start), end)?;
+        transaction.execute(
+            "UPDATE sprints SET state = 'active', start_date = COALESCE(start_date, ?2) WHERE id = ?1",
+            params![id, today],
+        )?;
+        insert_sprint_event(
+            &transaction,
+            &now,
+            actor,
+            None,
+            id,
+            "sprint_started",
+            None,
+            Some("future"),
+            Some("active"),
+        )?;
+        transaction.commit()?;
+        self.sprint(id, false)
+    }
+
+    pub fn complete_sprint(&mut self, id: i64, carry_over: &str, actor: &str) -> AppResult<SprintView> {
+        let now = clock::format_timestamp(clock::now()?);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sprint = raw_sprint(&transaction, id)?;
+        if sprint.state != "active" {
+            return Err(AppError::Workflow("only active sprints can be completed".to_owned()));
+        }
+        let target = if carry_over == "backlog" {
+            None
+        } else {
+            let target_id = carry_over
+                .parse::<i64>()
+                .map_err(|_| AppError::Invalid("carry-over must be a sprint id or backlog".to_owned()))?;
+            let target = raw_sprint(&transaction, target_id)?;
+            if target.id == sprint.id {
+                return Err(AppError::Workflow("a sprint cannot carry over to itself".to_owned()));
+            }
+            if target.project != sprint.project {
+                return Err(AppError::Workflow("carry-over sprint must belong to the same project".to_owned()));
+            }
+            if target.state != "future" {
+                return Err(AppError::Workflow("carry-over sprint must be future".to_owned()));
+            }
+            Some(target)
+        };
+
+        let mut statement = transaction.prepare(
+            "SELECT si.issue_key
+             FROM sprint_issues si
+             JOIN issues i ON i.key = si.issue_key
+             JOIN statuses st ON st.project_key = i.project_key AND st.name = i.status
+             WHERE si.sprint_id = ?1 AND si.removed_at IS NULL AND st.category <> 'done'
+             ORDER BY i.seq",
+        )?;
+        let incomplete = statement.query_map([id], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        for issue_key in incomplete {
+            transaction.execute(
+                "UPDATE sprint_issues SET removed_at = ?3 WHERE sprint_id = ?1 AND issue_key = ?2 AND removed_at IS NULL",
+                params![id, issue_key, now],
+            )?;
+            let new_value = if let Some(target) = &target {
+                transaction.execute(
+                    "INSERT INTO sprint_issues(sprint_id, issue_key, added_at) VALUES (?1, ?2, ?3)",
+                    params![target.id, issue_key, now],
+                )?;
+                target.id.to_string()
+            } else {
+                "backlog".to_owned()
+            };
+            insert_sprint_event(
+                &transaction,
+                &now,
+                actor,
+                Some(&issue_key),
+                id,
+                "sprint_moved",
+                None,
+                Some(&id.to_string()),
+                Some(&new_value),
+            )?;
+        }
+        transaction.execute("UPDATE sprints SET state = 'closed', completed_at = ?2 WHERE id = ?1", params![id, now])?;
+        insert_sprint_event(
+            &transaction,
+            &now,
+            actor,
+            None,
+            id,
+            "sprint_completed",
+            None,
+            Some("active"),
+            Some("closed"),
+        )?;
+        transaction.commit()?;
+        self.sprint(id, false)
+    }
+
+    pub fn add_to_sprint(&mut self, id: i64, issue_keys: &[String], actor: &str) -> AppResult<SprintView> {
+        let now = clock::format_timestamp(clock::now()?);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sprint = raw_sprint(&transaction, id)?;
+        if !matches!(sprint.state.as_str(), "future" | "active") {
+            return Err(AppError::Workflow("issues can only be added to future or active sprints".to_owned()));
+        }
+        for issue_key in issue_keys {
+            validate_movable_issue(&transaction, issue_key, &sprint.project)?;
+        }
+        for issue_key in issue_keys {
+            let current = open_sprint_for_issue(&transaction, issue_key)?;
+            if current == Some(id) {
+                continue;
+            }
+            if let Some(old_id) = current {
+                transaction.execute(
+                    "UPDATE sprint_issues SET removed_at = ?3 WHERE sprint_id = ?1 AND issue_key = ?2 AND removed_at IS NULL",
+                    params![old_id, issue_key, now],
+                )?;
+            }
+            transaction.execute(
+                "INSERT INTO sprint_issues(sprint_id, issue_key, added_at) VALUES (?1, ?2, ?3)",
+                params![id, issue_key, now],
+            )?;
+            let old_value = current.map_or_else(|| "backlog".to_owned(), |old| old.to_string());
+            insert_sprint_event(
+                &transaction,
+                &now,
+                actor,
+                Some(issue_key),
+                id,
+                "sprint_moved",
+                None,
+                Some(&old_value),
+                Some(&id.to_string()),
+            )?;
+        }
+        transaction.commit()?;
+        self.sprint(id, true)
+    }
+
+    pub fn remove_from_sprints(&mut self, issue_keys: &[String], actor: &str) -> AppResult<Vec<String>> {
+        let now = clock::format_timestamp(clock::now()?);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for issue_key in issue_keys {
+            validate_level_zero(&transaction, issue_key)?;
+        }
+        let mut removed = Vec::new();
+        for issue_key in issue_keys {
+            let Some(old_id) = open_sprint_for_issue(&transaction, issue_key)? else {
+                continue;
+            };
+            transaction.execute(
+                "UPDATE sprint_issues SET removed_at = ?3 WHERE sprint_id = ?1 AND issue_key = ?2 AND removed_at IS NULL",
+                params![old_id, issue_key, now],
+            )?;
+            insert_sprint_event(
+                &transaction,
+                &now,
+                actor,
+                Some(issue_key),
+                old_id,
+                "sprint_moved",
+                None,
+                Some(&old_id.to_string()),
+                Some("backlog"),
+            )?;
+            removed.push(issue_key.clone());
+        }
+        transaction.commit()?;
+        Ok(removed)
+    }
+
+    pub fn sprint(&self, id: i64, include_issues: bool) -> AppResult<SprintView> {
+        let sprint = sprint_data(&self.connection, id, clock::today()?)?;
+        let issues = if include_issues {
+            let mut statement = self.connection.prepare(
+                "SELECT si.issue_key FROM sprint_issues si JOIN issues i ON i.key = si.issue_key
+                 WHERE si.sprint_id = ?1 AND si.removed_at IS NULL ORDER BY i.seq",
+            )?;
+            let keys = statement.query_map([id], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+            Some(
+                keys.into_iter()
+                    .map(|key| self.issue(&key, false, false))
+                    .collect::<AppResult<Vec<_>>>()?,
+            )
+        } else {
+            None
+        };
+        Ok(SprintView {
+            schema: "rs-tickets.sprint/v1",
+            sprint,
+            issues,
+        })
+    }
+
+    pub fn sprints(&self, project: &str, states: &[String]) -> AppResult<SprintList> {
+        ensure_project(&self.connection, project)?;
+        for state in states {
+            if !matches!(state.as_str(), "future" | "active" | "closed") {
+                return Err(AppError::Invalid(format!("invalid sprint state {state}")));
+            }
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT id FROM sprints WHERE project_key = ?1
+             ORDER BY CASE state WHEN 'active' THEN 0 WHEN 'future' THEN 1 ELSE 2 END,
+                      CASE WHEN state = 'future' THEN start_date END IS NULL,
+                      CASE WHEN state = 'future' THEN start_date END,
+                      CASE WHEN state = 'closed' THEN end_date END DESC,
+                      id",
+        )?;
+        let ids = statement
+            .query_map([project], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let today = clock::today()?;
+        let sprints = ids
+            .into_iter()
+            .map(|id| sprint_data(&self.connection, id, today))
+            .collect::<AppResult<Vec<_>>>()?
+            .into_iter()
+            .filter(|sprint| states.is_empty() || states.contains(&sprint.state))
+            .collect();
+        Ok(SprintList {
+            schema: "rs-tickets.sprints/v1",
+            sprints,
+        })
+    }
+
+    pub fn burndown(&self, id: i64) -> AppResult<BurndownView> {
+        let today = clock::today()?;
+        let sprint = sprint_data(&self.connection, id, today)?;
+        let start = sprint
+            .start
+            .as_deref()
+            .map(parse_date)
+            .transpose()?
+            .ok_or_else(|| AppError::Invalid("sprint has no start date".to_owned()))?;
+        let end = sprint.end.as_deref().map(parse_date).transpose()?.unwrap_or(today).min(today);
+        let memberships = sprint_memberships(&self.connection, id)?;
+        let mut days = Vec::new();
+        let mut day = start;
+        while day <= end {
+            let active = memberships
+                .iter()
+                .filter(|membership| membership_is_active(membership, day))
+                .collect::<Vec<_>>();
+            let mut done = 0;
+            for membership in &active {
+                if issue_category_at(&self.connection, &membership.issue_key, day)? == "done" {
+                    done += 1;
+                }
+            }
+            let total = active.len();
+            days.push(BurndownDay {
+                date: day.to_string(),
+                total,
+                done,
+                remaining: total - done,
+                added: memberships
+                    .iter()
+                    .filter(|membership| timestamp_date(&membership.added_at).is_ok_and(|date| date == day))
+                    .count(),
+                removed: memberships
+                    .iter()
+                    .filter(|membership| {
+                        membership
+                            .removed_at
+                            .as_deref()
+                            .is_some_and(|at| timestamp_date(at).is_ok_and(|date| date == day))
+                    })
+                    .count(),
+            });
+            day += Duration::days(1);
+        }
+        Ok(BurndownView {
+            schema: "rs-tickets.burndown/v1",
+            sprint,
+            days,
+        })
+    }
+}
+
+pub(crate) fn issue_sprints(
+    connection: &Connection,
+    key: &str,
+    parent: Option<&str>,
+    hierarchy: i64,
+) -> AppResult<(Option<SprintReference>, Vec<i64>)> {
+    let membership_key = if hierarchy == -1 { parent.unwrap_or(key) } else { key };
+    let open = connection
+        .query_row(
+            "SELECT sp.id, sp.name, sp.state
+             FROM sprint_issues si JOIN sprints sp ON sp.id = si.sprint_id
+             WHERE si.issue_key = ?1 AND si.removed_at IS NULL AND sp.state IN ('future', 'active')
+             ORDER BY CASE sp.state WHEN 'active' THEN 0 ELSE 1 END, sp.id LIMIT 1",
+            [membership_key],
+            |row| {
+                Ok(SprintReference {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    state: row.get(2)?,
+                })
+            },
+        )
+        .optional()?;
+    let mut statement = connection.prepare(
+        "SELECT sp.id FROM sprint_issues si JOIN sprints sp ON sp.id = si.sprint_id
+         WHERE si.issue_key = ?1 AND si.removed_at IS NULL AND sp.state = 'closed' ORDER BY sp.id",
+    )?;
+    let closed = statement.query_map([membership_key], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok((open, closed))
+}
+
+fn raw_sprint(connection: &Connection, id: i64) -> AppResult<RawSprint> {
+    connection
+        .query_row(
+            "SELECT id, project_key, name, state, start_date, end_date, goal, created_at, completed_at FROM sprints WHERE id = ?1",
+            [id],
+            |row| {
+                Ok(RawSprint {
+                    id: row.get(0)?,
+                    project: row.get(1)?,
+                    name: row.get(2)?,
+                    state: row.get(3)?,
+                    start: row.get(4)?,
+                    end: row.get(5)?,
+                    goal: row.get(6)?,
+                    created: row.get(7)?,
+                    completed: row.get(8)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("sprint {id}")))
+}
+
+fn sprint_data(connection: &Connection, id: i64, today: NaiveDate) -> AppResult<SprintData> {
+    let raw = raw_sprint(connection, id)?;
+    let days_left = if raw.state == "active" {
+        raw.end.as_deref().map(parse_date).transpose()?.map(|end| (end - today).num_days().max(0))
+    } else {
+        None
+    };
+    Ok(SprintData {
+        id: raw.id,
+        project: raw.project,
+        name: raw.name,
+        state: raw.state,
+        start: raw.start,
+        end: raw.end,
+        goal: raw.goal,
+        created: raw.created,
+        completed: raw.completed,
+        days_left,
+    })
+}
+
+fn validate_movable_issue(connection: &Connection, key: &str, project: &str) -> AppResult<()> {
+    let issue_project = validate_level_zero(connection, key)?;
+    if issue_project == project {
+        Ok(())
+    } else {
+        Err(AppError::Workflow(format!(
+            "issue {key} belongs to project {issue_project}, not {project}"
+        )))
+    }
+}
+
+fn validate_level_zero(connection: &Connection, key: &str) -> AppResult<String> {
+    let issue = connection
+        .query_row(
+            "SELECT i.project_key, it.hierarchy FROM issues i
+             JOIN issue_types it ON it.project_key = i.project_key AND it.name = i.issue_type WHERE i.key = ?1",
+            [key],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("issue {key}")))?;
+    if issue.1 == 0 {
+        Ok(issue.0)
+    } else {
+        Err(AppError::Hierarchy(format!("issue {key} must have hierarchy 0")))
+    }
+}
+
+fn open_sprint_for_issue(connection: &Connection, key: &str) -> AppResult<Option<i64>> {
+    connection
+        .query_row(
+            "SELECT sp.id FROM sprint_issues si JOIN sprints sp ON sp.id = si.sprint_id
+             WHERE si.issue_key = ?1 AND si.removed_at IS NULL AND sp.state IN ('future', 'active')
+             ORDER BY CASE sp.state WHEN 'active' THEN 0 ELSE 1 END, sp.id LIMIT 1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(AppError::from)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_sprint_event(
+    transaction: &Transaction<'_>,
+    at: &str,
+    actor: &str,
+    issue_key: Option<&str>,
+    sprint_id: i64,
+    kind: &str,
+    field: Option<&str>,
+    old: Option<&str>,
+    new: Option<&str>,
+) -> AppResult<()> {
+    transaction.execute(
+        "INSERT INTO events(at, actor, issue_key, sprint_id, kind, field, old_value, new_value) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![at, actor, issue_key, sprint_id, kind, field, old, new],
+    )?;
+    Ok(())
+}
+
+fn parse_date(value: &str) -> AppResult<NaiveDate> {
+    if value.len() != 10 || value.as_bytes().get(4) != Some(&b'-') || value.as_bytes().get(7) != Some(&b'-') {
+        return Err(AppError::Invalid(format!("invalid date {value}")));
+    }
+    NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| AppError::Invalid(format!("invalid date {value}")))
+}
+
+fn validate_date_order(start: Option<NaiveDate>, end: Option<NaiveDate>) -> AppResult<()> {
+    if start.zip(end).is_some_and(|(start, end)| start > end) {
+        Err(AppError::Invalid("sprint start date must not be after end date".to_owned()))
+    } else {
+        Ok(())
+    }
+}
+
+fn sprint_memberships(connection: &Connection, id: i64) -> AppResult<Vec<Membership>> {
+    let mut statement = connection.prepare("SELECT issue_key, added_at, removed_at FROM sprint_issues WHERE sprint_id = ?1 ORDER BY id")?;
+    Ok(statement
+        .query_map([id], |row| {
+            Ok(Membership {
+                issue_key: row.get(0)?,
+                added_at: row.get(1)?,
+                removed_at: row.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+fn membership_is_active(membership: &Membership, day: NaiveDate) -> bool {
+    timestamp_date(&membership.added_at).is_ok_and(|added| added <= day)
+        && membership
+            .removed_at
+            .as_deref()
+            .is_none_or(|removed| timestamp_date(removed).is_ok_and(|removed| removed > day))
+}
+
+fn timestamp_date(value: &str) -> AppResult<NaiveDate> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|time| time.with_timezone(&Local).date_naive())
+        .map_err(|error| AppError::Internal(format!("invalid stored timestamp {value}: {error}")))
+}
+
+fn issue_category_at(connection: &Connection, key: &str, day: NaiveDate) -> AppResult<String> {
+    let (project, current_status) = connection
+        .query_row("SELECT project_key, status FROM issues WHERE key = ?1", [key], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("issue {key}")))?;
+    let mut statement =
+        connection.prepare("SELECT at, old_value, new_value FROM events WHERE issue_key = ?1 AND kind = 'transitioned' ORDER BY id")?;
+    let transitions = statement
+        .query_map([key], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut status_at_end = None;
+    let mut first_after = None;
+    for (at, old, new) in transitions {
+        if timestamp_date(&at)? <= day {
+            status_at_end = new;
+        } else if first_after.is_none() {
+            first_after = old;
+        }
+    }
+    let status = status_at_end.or(first_after).unwrap_or(current_status);
+    connection
+        .query_row(
+            "SELECT category FROM statuses WHERE project_key = ?1 AND name = ?2",
+            params![project, status],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::Internal(format!("missing status {status} in project {project}")))
+}

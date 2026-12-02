@@ -3,7 +3,7 @@
 use std::io::{self, Read as _};
 use std::path::Path;
 
-use crate::cli::{Command, ImportCommand, LinkArgs, ProjectCommand, StatusCommand, WorkflowCommand};
+use crate::cli::{Command, ImportCommand, LinkArgs, ProjectCommand, SprintCommand, StatusCommand, WorkflowCommand};
 use crate::doctor;
 use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
@@ -11,6 +11,7 @@ use crate::model::LinkType;
 use crate::output;
 use crate::store::Store;
 use crate::store::issues::{CreateIssueInput, EditIssueInput};
+use crate::store::sprints::{CreateSprintInput, EditSprintInput};
 
 pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lang: Lang) -> AppResult<String> {
     match command {
@@ -358,6 +359,109 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 return Err(AppError::Invalid(
                     "Jira verification is disabled; rebuild with the jira-import feature".to_owned(),
                 ));
+            }
+        },
+        Command::Sprint(arguments) => match arguments.command {
+            SprintCommand::List { project, state } => {
+                let sprints = store.sprints(&project, &state)?;
+                if json {
+                    output::json_line(&sprints)
+                } else {
+                    Ok(output::sprints(&sprints, lang))
+                }
+            }
+            SprintCommand::Show { id, issues } => {
+                let sprint = store.sprint(id, issues)?;
+                if json {
+                    output::json_line(&sprint)
+                } else {
+                    Ok(output::sprint(&sprint, lang))
+                }
+            }
+            SprintCommand::Create {
+                project,
+                name,
+                start,
+                end,
+                goal,
+            } => {
+                let sprint = store.create_sprint(
+                    CreateSprintInput {
+                        project,
+                        name,
+                        start,
+                        end,
+                        goal,
+                    },
+                    actor,
+                )?;
+                if json {
+                    output::json_line(&sprint)
+                } else {
+                    Ok(i18n::sprint_created(lang, sprint.sprint.id, &sprint.sprint.name))
+                }
+            }
+            SprintCommand::Edit(arguments) => {
+                let start = if arguments.clear_start { Some(None) } else { arguments.start.map(Some) };
+                let end = if arguments.clear_end { Some(None) } else { arguments.end.map(Some) };
+                let sprint = store.edit_sprint(
+                    arguments.id,
+                    EditSprintInput {
+                        name: arguments.name,
+                        start,
+                        end,
+                        goal: arguments.goal,
+                    },
+                    actor,
+                )?;
+                if json {
+                    output::json_line(&sprint)
+                } else {
+                    Ok(i18n::sprint_updated(lang, sprint.sprint.id, &sprint.sprint.name))
+                }
+            }
+            SprintCommand::Start { id } => {
+                let sprint = store.start_sprint(id, actor)?;
+                if json {
+                    output::json_line(&sprint)
+                } else {
+                    Ok(i18n::sprint_started(lang, sprint.sprint.id, &sprint.sprint.name))
+                }
+            }
+            SprintCommand::Complete { id, carry_over } => {
+                let sprint = store.complete_sprint(id, &carry_over, actor)?;
+                if json {
+                    output::json_line(&sprint)
+                } else {
+                    Ok(i18n::sprint_completed(lang, sprint.sprint.id, &sprint.sprint.name))
+                }
+            }
+            SprintCommand::Add { id, keys } => {
+                let sprint = store.add_to_sprint(id, &keys, actor)?;
+                if json {
+                    output::json_line(&sprint)
+                } else {
+                    Ok(i18n::sprint_added(lang, keys.len(), sprint.sprint.id, &sprint.sprint.name))
+                }
+            }
+            SprintCommand::Remove { keys } => {
+                let removed = store.remove_from_sprints(&keys, actor)?;
+                if json {
+                    output::json_line(&serde_json::json!({
+                        "schema": "rs-tickets.sprint-membership/v1",
+                        "removed": removed,
+                    }))
+                } else {
+                    Ok(i18n::sprint_removed(lang, removed.len()))
+                }
+            }
+            SprintCommand::Burndown { id } => {
+                let burndown = store.burndown(id)?;
+                if json {
+                    output::json_line(&burndown)
+                } else {
+                    Ok(output::burndown(&burndown, lang))
+                }
             }
         },
     }

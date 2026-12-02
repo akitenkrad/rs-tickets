@@ -85,3 +85,25 @@ P2 の結合テストは，ローカライズした人向け出力のテスト�
 | `import_fields.rs` | カスタムフィールドの自動決定と上書き，曖昧さのエラー，環境変数の認証，`Debug` の伏せ字 | `custom_fields_are_detected_from_real_v3_field_shapes_and_can_be_overridden`，`ambiguous_or_missing_custom_fields_are_invalid_and_list_candidates`，`environment_credentials_take_precedence_and_debug_always_redacts_secrets` |
 | `export_restore.rs` | 決定的なバイト列，列・キー順，REAL 値，空でない DB への復元拒否 | `export_restore_export_is_byte_identical_and_preserves_real_values`，`restore_rejects_a_database_with_user_data_without_mutating_it` |
 | `backup.rs` | 40 日分の世代管理，所有する名前だけの削除，写し先のスキップ，同日上書き，移行前バックアップ | `backup_writes_database_jsonl_prunes_only_owned_names_and_skips_missing_mirror_parent`，`opening_an_existing_older_database_writes_a_pre_migration_online_backup` |
+
+## P4 のテスト対応
+
+P4 の結合テストはすべて，一時 DB と固定したローカル日付を使い，CLI の JSON 出力を検査します．
+
+| 計画書 §6.4 のファイル | 観点 | 結合テスト |
+|---|---|---|
+| `sprint_create.rs` | ISO 週の年またぎと既存の開いたスプリント終了日に基づく既定値，不正日付と逆転日付 | `sprint_create_defaults_follow_local_iso_weeks_and_existing_open_end_dates`，`sprint_create_rejects_invalid_or_reversed_dates_without_writing` |
+| `sprint_lifecycle.rs` | 開始条件，active の事前検査，開始日の補完，closed の編集拒否，0 未満にならない `days_left`，一覧順，状態の絞り込み | `sprint_start_prechecks_active_conflicts_and_fills_a_missing_start`，`sprint_days_left_is_clamped_and_closed_sprints_cannot_be_edited`，`sprint_list_orders_states_and_dates_and_filters_repeated_state_options` |
+| `sprint_membership.rs` | 階層制約，付け替え，再投入の冪等性，サブタスクによる親の継承，バックログへの移動 | `sprint_membership_reassigns_only_level_zero_and_subtasks_follow_the_parent` |
+| `sprint_complete.rs` | future と backlog への持ち越し，完了課題の保持，履歴，closed・自分自身・別プロジェクト・不存在の持ち越し先に対する終了全体の取り消し | `sprint_complete_carries_incomplete_issues_and_keeps_done_issues_in_the_closed_sprint`，`sprint_complete_rolls_back_everything_for_each_invalid_carry_over_target` |
+| `sprint_query.rs` | スプリント ID・名前，`openSprints()`，`futureSprints()`，`closedSprints()`，開いたスプリントに基づく `IS EMPTY` | `sprint_queries_use_real_open_future_closed_and_empty_memberships` |
+| `burndown.rs` | 所属と遷移イベントから復元するローカル日末5日分 | `burndown_reconstructs_five_local_end_of_day_snapshots_from_membership_and_transitions` |
+
+| 要件 | 結合テスト |
+|---|---|
+| F-SP-01 | `sprint_create::sprint_create_defaults_follow_local_iso_weeks_and_existing_open_end_dates` |
+| F-SP-02 | `sprint_lifecycle::sprint_start_prechecks_active_conflicts_and_fills_a_missing_start` |
+| F-SP-03 | `sprint_membership::sprint_membership_reassigns_only_level_zero_and_subtasks_follow_the_parent` |
+| F-SP-04 | `sprint_complete::sprint_complete_carries_incomplete_issues_and_keeps_done_issues_in_the_closed_sprint`，`sprint_complete::sprint_complete_rolls_back_everything_for_each_invalid_carry_over_target` |
+| F-SP-05 | `sprint_create::sprint_create_rejects_invalid_or_reversed_dates_without_writing`，`sprint_lifecycle::sprint_days_left_is_clamped_and_closed_sprints_cannot_be_edited` |
+| F-SP-06 | `burndown::burndown_reconstructs_five_local_end_of_day_snapshots_from_membership_and_transitions` |

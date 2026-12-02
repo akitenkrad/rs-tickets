@@ -81,6 +81,88 @@ pub enum Command {
     Backup(BackupArgs),
     /// Import and verify Jira Cloud data.
     Import(ImportArgs),
+    /// Manage project sprints.
+    Sprint(SprintArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SprintArgs {
+    #[command(subcommand)]
+    pub command: SprintCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SprintCommand {
+    /// List project sprints.
+    List {
+        #[arg(long)]
+        project: String,
+        #[arg(long, value_parser = ["future", "active", "closed"])]
+        state: Vec<String>,
+    },
+    /// Show one sprint.
+    Show {
+        id: i64,
+        #[arg(long)]
+        issues: bool,
+    },
+    /// Create a future sprint.
+    Create {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        start: Option<String>,
+        #[arg(long)]
+        end: Option<String>,
+        #[arg(long)]
+        goal: Option<String>,
+    },
+    /// Edit a future or active sprint.
+    Edit(SprintEditArgs),
+    /// Start a future sprint.
+    Start { id: i64 },
+    /// Complete an active sprint.
+    Complete {
+        id: i64,
+        #[arg(long)]
+        carry_over: String,
+    },
+    /// Add level-zero issues to a sprint.
+    Add {
+        id: i64,
+        #[arg(required = true, num_args = 1..)]
+        keys: Vec<String>,
+    },
+    /// Remove level-zero issues from their open sprint.
+    Remove {
+        #[arg(required = true, num_args = 1..)]
+        keys: Vec<String>,
+    },
+    /// Reconstruct daily sprint progress.
+    Burndown { id: i64 },
+}
+
+#[derive(Debug, Args)]
+#[command(
+    group(ArgGroup::new("sprint_start").args(["start", "clear_start"]).multiple(false)),
+    group(ArgGroup::new("sprint_end").args(["end", "clear_end"]).multiple(false))
+)]
+pub struct SprintEditArgs {
+    pub id: i64,
+    #[arg(long)]
+    pub name: Option<String>,
+    #[arg(long)]
+    pub start: Option<String>,
+    #[arg(long)]
+    pub clear_start: bool,
+    #[arg(long)]
+    pub end: Option<String>,
+    #[arg(long)]
+    pub clear_end: bool,
+    #[arg(long)]
+    pub goal: Option<String>,
 }
 
 #[derive(Debug, Args)]

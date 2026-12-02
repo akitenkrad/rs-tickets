@@ -85,3 +85,25 @@ All P2 integration tests inspect JSON CLI output except the localized human-outp
 | `import_fields.rs` | Automatic and explicit custom fields, ambiguity errors, environment credentials, and redacted Debug output | `custom_fields_are_detected_from_real_v3_field_shapes_and_can_be_overridden`, `ambiguous_or_missing_custom_fields_are_invalid_and_list_candidates`, `environment_credentials_take_precedence_and_debug_always_redacts_secrets` |
 | `export_restore.rs` | Deterministic bytes, column/key order, REAL values, and nonempty restore rejection | `export_restore_export_is_byte_identical_and_preserves_real_values`, `restore_rejects_a_database_with_user_data_without_mutating_it` |
 | `backup.rs` | Forty-day retention, owned-name-only deletion, skipped mirrors, same-day replacement, and pre-migration backup | `backup_writes_database_jsonl_prunes_only_owned_names_and_skips_missing_mirror_parent`, `opening_an_existing_older_database_writes_a_pre_migration_online_backup` |
+
+## P4 test coverage
+
+All P4 integration tests inspect JSON CLI output from a temporary database with a fixed local date.
+
+| Plan §6.4 file | Covered behavior | Integration tests |
+|---|---|---|
+| `sprint_create.rs` | Defaults across ISO week years and existing open sprint end dates; malformed and reversed dates | `sprint_create_defaults_follow_local_iso_weeks_and_existing_open_end_dates`, `sprint_create_rejects_invalid_or_reversed_dates_without_writing` |
+| `sprint_lifecycle.rs` | Start conditions, active-sprint precheck, missing start date, closed edit rejection, clamped `days_left`, list ordering, and state filters | `sprint_start_prechecks_active_conflicts_and_fills_a_missing_start`, `sprint_days_left_is_clamped_and_closed_sprints_cannot_be_edited`, `sprint_list_orders_states_and_dates_and_filters_repeated_state_options` |
+| `sprint_membership.rs` | Hierarchy constraints, reassignment, idempotent re-add, inherited subtask sprint, and backlog removal | `sprint_membership_reassigns_only_level_zero_and_subtasks_follow_the_parent` |
+| `sprint_complete.rs` | Carry-over to a future sprint and backlog, completed issue retention, history, and complete rollback for closed, self, cross-project, and missing targets | `sprint_complete_carries_incomplete_issues_and_keeps_done_issues_in_the_closed_sprint`, `sprint_complete_rolls_back_everything_for_each_invalid_carry_over_target` |
+| `sprint_query.rs` | Sprint ID/name, `openSprints()`, `futureSprints()`, `closedSprints()`, and open-sprint `IS EMPTY` semantics | `sprint_queries_use_real_open_future_closed_and_empty_memberships` |
+| `burndown.rs` | Five local end-of-day snapshots reconstructed from membership and transition events | `burndown_reconstructs_five_local_end_of_day_snapshots_from_membership_and_transitions` |
+
+| Requirement | Integration tests |
+|---|---|
+| F-SP-01 | `sprint_create::sprint_create_defaults_follow_local_iso_weeks_and_existing_open_end_dates` |
+| F-SP-02 | `sprint_lifecycle::sprint_start_prechecks_active_conflicts_and_fills_a_missing_start` |
+| F-SP-03 | `sprint_membership::sprint_membership_reassigns_only_level_zero_and_subtasks_follow_the_parent` |
+| F-SP-04 | `sprint_complete::sprint_complete_carries_incomplete_issues_and_keeps_done_issues_in_the_closed_sprint`, `sprint_complete::sprint_complete_rolls_back_everything_for_each_invalid_carry_over_target` |
+| F-SP-05 | `sprint_create::sprint_create_rejects_invalid_or_reversed_dates_without_writing`, `sprint_lifecycle::sprint_days_left_is_clamped_and_closed_sprints_cannot_be_edited` |
+| F-SP-06 | `burndown::burndown_reconstructs_five_local_end_of_day_snapshots_from_membership_and_transitions` |

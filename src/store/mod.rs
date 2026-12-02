@@ -12,6 +12,7 @@ pub mod migrate;
 pub mod paths;
 pub mod projects;
 pub mod query;
+pub mod sprints;
 
 pub struct Store {
     path: PathBuf,
