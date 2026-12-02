@@ -1,4 +1,17 @@
+mod comments;
+mod create;
+mod dates;
 mod doctor;
+mod edit;
+mod errors;
+mod hierarchy;
+mod human_output;
+mod labels;
+mod links;
 mod migrate;
 mod paths;
+mod project;
+mod required;
+mod support;
+mod transition;
 mod version;

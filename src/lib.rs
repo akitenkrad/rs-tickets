@@ -3,7 +3,10 @@
 pub mod build_info;
 pub mod cli;
 pub mod clock;
+pub mod commands;
 pub mod doctor;
 pub mod error;
 pub mod i18n;
+pub mod model;
+pub mod output;
 pub mod store;

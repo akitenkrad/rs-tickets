@@ -7,8 +7,10 @@ use rusqlite::Connection;
 
 use crate::error::AppResult;
 
+pub mod issues;
 pub mod migrate;
 pub mod paths;
+pub mod projects;
 
 pub struct Store {
     path: PathBuf,

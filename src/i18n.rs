@@ -9,6 +9,228 @@ pub enum Lang {
     Ja,
 }
 
+pub struct IssueLabels {
+    pub issue_type: &'static str,
+    pub status: &'static str,
+    pub priority: &'static str,
+    pub start: &'static str,
+    pub due: &'static str,
+    pub points: &'static str,
+    pub labels: &'static str,
+    pub parent: &'static str,
+    pub created: &'static str,
+    pub updated: &'static str,
+    pub resolved: &'static str,
+    pub version: &'static str,
+    pub links: &'static str,
+    pub description: &'static str,
+    pub comments: &'static str,
+    pub history: &'static str,
+}
+
+pub struct ProjectLabels {
+    pub issue_types: &'static str,
+    pub statuses: &'static str,
+    pub transitions: &'static str,
+    pub required_fields: &'static str,
+    pub name: &'static str,
+    pub hierarchy: &'static str,
+    pub aliases: &'static str,
+    pub category: &'static str,
+    pub position: &'static str,
+    pub pinned: &'static str,
+    pub from: &'static str,
+    pub to: &'static str,
+    pub transition_name: &'static str,
+    pub issue_type: &'static str,
+    pub field: &'static str,
+    pub projects: &'static str,
+    pub key: &'static str,
+    pub next_sequence: &'static str,
+}
+
+pub fn issue_labels(lang: Lang) -> IssueLabels {
+    match lang {
+        Lang::En => IssueLabels {
+            issue_type: "Type",
+            status: "Status",
+            priority: "Priority",
+            start: "Start",
+            due: "Due",
+            points: "Points",
+            labels: "Labels",
+            parent: "Parent",
+            created: "Created",
+            updated: "Updated",
+            resolved: "Resolved",
+            version: "Version",
+            links: "Links",
+            description: "Description",
+            comments: "Comments",
+            history: "History",
+        },
+        Lang::Ja => IssueLabels {
+            issue_type: "種別",
+            status: "ステータス",
+            priority: "優先度",
+            start: "開始日",
+            due: "期限",
+            points: "ポイント",
+            labels: "ラベル",
+            parent: "親",
+            created: "作成",
+            updated: "更新",
+            resolved: "解決",
+            version: "版",
+            links: "リンク",
+            description: "説明",
+            comments: "コメント",
+            history: "履歴",
+        },
+    }
+}
+
+pub fn project_labels(lang: Lang) -> ProjectLabels {
+    match lang {
+        Lang::En => ProjectLabels {
+            issue_types: "Issue types",
+            statuses: "Statuses",
+            transitions: "Transitions",
+            required_fields: "Required fields",
+            name: "Name",
+            hierarchy: "Hierarchy",
+            aliases: "Aliases",
+            category: "Category",
+            position: "Position",
+            pinned: "Pinned",
+            from: "From",
+            to: "To",
+            transition_name: "Name",
+            issue_type: "Type",
+            field: "Field",
+            projects: "Projects",
+            key: "Key",
+            next_sequence: "Next sequence",
+        },
+        Lang::Ja => ProjectLabels {
+            issue_types: "種別",
+            statuses: "ステータス",
+            transitions: "遷移",
+            required_fields: "必須項目",
+            name: "名前",
+            hierarchy: "階層",
+            aliases: "別名",
+            category: "カテゴリ",
+            position: "位置",
+            pinned: "固定表示",
+            from: "遷移元",
+            to: "遷移先",
+            transition_name: "名前",
+            issue_type: "種別",
+            field: "項目",
+            projects: "プロジェクト",
+            key: "キー",
+            next_sequence: "次の連番",
+        },
+    }
+}
+
+pub fn issue_created(lang: Lang, key: &str, summary: &str) -> String {
+    match lang {
+        Lang::En => format!("Created {key}: {summary}"),
+        Lang::Ja => format!("{key} を作成しました: {summary}"),
+    }
+}
+
+pub fn issue_updated(lang: Lang, key: &str, summary: &str) -> String {
+    match lang {
+        Lang::En => format!("Updated {key}: {summary}"),
+        Lang::Ja => format!("{key} を更新しました: {summary}"),
+    }
+}
+
+pub fn no_changes(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "No changes",
+        Lang::Ja => "変更はありません",
+    }
+}
+
+pub fn issue_transitioned(key: &str, old: &str, new: &str) -> String {
+    format!("{key}: {old} → {new}")
+}
+
+pub fn issue_commented(lang: Lang, key: &str) -> String {
+    match lang {
+        Lang::En => format!("Commented on {key}"),
+        Lang::Ja => format!("{key} にコメントしました"),
+    }
+}
+
+pub fn issue_linked(lang: Lang, key: &str, other: &str, link_type: &str, outward_verb: &str, add: bool) -> String {
+    match (lang, link_type, add) {
+        (Lang::En, _, true) => format!("{key} {outward_verb} {other}"),
+        (Lang::En, _, false) => format!("Removed link: {key} {outward_verb} {other}"),
+        (Lang::Ja, "Relates", true) => format!("{key} を {other} に関連付けました"),
+        (Lang::Ja, "Blocks", true) => format!("{key} が {other} をブロックしました"),
+        (Lang::Ja, "Duplicate", true) => format!("{key} を {other} の重複としてリンクしました"),
+        (Lang::Ja, "Cloners", true) => format!("{key} が {other} を複製しました"),
+        (Lang::Ja, "Relates", false) => format!("リンクを解除しました: {key} と {other} の関連"),
+        (Lang::Ja, "Blocks", false) => format!("リンクを解除しました: {key} が {other} をブロック"),
+        (Lang::Ja, "Duplicate", false) => format!("リンクを解除しました: {key} は {other} の重複"),
+        (Lang::Ja, "Cloners", false) => format!("リンクを解除しました: {key} が {other} を複製"),
+        (Lang::Ja, _, _) => format!("リンクを変更しました: {key} {outward_verb} {other}"),
+    }
+}
+
+pub fn project_created(lang: Lang, key: &str, name: &str) -> String {
+    match lang {
+        Lang::En => format!("Created project {key}: {name}"),
+        Lang::Ja => format!("プロジェクト {key} を作成しました: {name}"),
+    }
+}
+
+pub fn required_fields_changed(lang: Lang, key: &str, issue_type: &str, fields: &[String], required: bool) -> String {
+    let fields = fields.join(", ");
+    match (lang, required) {
+        (Lang::En, true) => format!("Required fields for {issue_type} in {key}: {fields}"),
+        (Lang::En, false) => format!("No longer required for {issue_type} in {key}: {fields}"),
+        (Lang::Ja, true) => format!("{key} の {issue_type} の必須項目を設定しました: {fields}"),
+        (Lang::Ja, false) => format!("{key} の {issue_type} の必須項目を解除しました: {fields}"),
+    }
+}
+
+pub fn status_added(lang: Lang, key: &str, name: &str) -> String {
+    match lang {
+        Lang::En => format!("Added status {name} to {key}"),
+        Lang::Ja => format!("{key} にステータスを追加しました: {name}"),
+    }
+}
+
+pub fn status_pinned(lang: Lang, key: &str, name: &str, pinned: bool) -> String {
+    match (lang, pinned) {
+        (Lang::En, true) => format!("Pinned status {name} in {key}"),
+        (Lang::En, false) => format!("Unpinned status {name} in {key}"),
+        (Lang::Ja, true) => format!("{key} の {name} を固定表示にしました"),
+        (Lang::Ja, false) => format!("{key} の {name} の固定表示を解除しました"),
+    }
+}
+
+pub fn workflow_allowed(lang: Lang, key: &str, from: Option<&str>, to: &str) -> String {
+    let from = from.unwrap_or("*");
+    match lang {
+        Lang::En => format!("Allowed transition {from} → {to} in {key}"),
+        Lang::Ja => format!("{key} で遷移を許可しました: {from} → {to}"),
+    }
+}
+
+pub fn workflow_cleared(lang: Lang, key: &str) -> String {
+    match lang {
+        Lang::En => format!("Cleared workflow for {key}"),
+        Lang::Ja => format!("{key} のワークフローを消去しました"),
+    }
+}
+
 pub fn invalid(lang: Lang, detail: &str) -> String {
     match lang {
         Lang::En => format!("invalid input: {detail}"),

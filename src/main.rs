@@ -3,8 +3,8 @@ use std::process::ExitCode;
 
 use clap::Parser as _;
 use clap::error::ErrorKind;
-use rs_tickets::cli::{Cli, Command};
-use rs_tickets::doctor;
+use rs_tickets::cli::Cli;
+use rs_tickets::commands;
 use rs_tickets::error::{AppError, AppResult};
 use rs_tickets::i18n::Lang;
 use rs_tickets::store::{Store, paths};
@@ -60,16 +60,7 @@ fn requested_output() -> (bool, Lang) {
 
 fn execute(cli: Cli) -> AppResult<()> {
     let path = paths::database_path(cli.db.as_deref())?;
-    let store = Store::open(&path)?;
-    match cli.command {
-        Command::Doctor => {
-            let report = doctor::inspect(&store)?;
-            let output = if cli.json {
-                serde_json::to_string(&report)?
-            } else {
-                doctor::format_text(&report, cli.lang)
-            };
-            writeln!(io::stdout().lock(), "{output}").map_err(AppError::from)
-        }
-    }
+    let mut store = Store::open(&path)?;
+    let output = commands::execute(&mut store, cli.command, &cli.actor, cli.json, cli.lang)?;
+    writeln!(io::stdout().lock(), "{output}").map_err(AppError::from)
 }

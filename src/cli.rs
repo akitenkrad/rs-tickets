@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 
 use crate::build_info;
 use crate::i18n::Lang;
@@ -34,4 +34,217 @@ pub struct Cli {
 pub enum Command {
     /// Check the database schema and integrity.
     Doctor,
+    /// Manage projects and their issue configuration.
+    Project(ProjectArgs),
+    /// Add a new issue.
+    Create(CreateArgs),
+    /// Show one issue.
+    Show {
+        key: String,
+        #[arg(long)]
+        comments: bool,
+        #[arg(long)]
+        history: bool,
+    },
+    /// Edit an issue.
+    Edit(EditArgs),
+    /// List transitions available for an issue.
+    Transitions { key: String },
+    /// Move an issue to another status.
+    Transition {
+        key: String,
+        status: String,
+        #[arg(long)]
+        if_version: Option<i64>,
+    },
+    /// Add a comment to an issue.
+    Comment(CommentArgs),
+    /// Add an issue link.
+    Link(LinkArgs),
+    /// Remove an issue link.
+    Unlink(LinkArgs),
+    /// Manage project statuses.
+    Status(StatusArgs),
+    /// Manage allowed workflow transitions.
+    Workflow(WorkflowArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ProjectArgs {
+    #[command(subcommand)]
+    pub command: ProjectCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProjectCommand {
+    /// Create a project with the default issue types and statuses.
+    Create {
+        key: String,
+        #[arg(long)]
+        name: String,
+    },
+    /// Show a project's complete configuration.
+    Show { key: String },
+    /// List projects.
+    List,
+    /// Mark fields as required for an issue type.
+    Require(RequiredFieldsArgs),
+    /// Stop requiring fields for an issue type.
+    Unrequire(RequiredFieldsArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RequiredFieldsArgs {
+    pub key: String,
+    #[arg(long = "type")]
+    pub issue_type: String,
+    #[arg(long, required = true, num_args = 1.., action = clap::ArgAction::Append)]
+    pub field: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("description_source").args(["description", "description_file"]).multiple(false)))]
+pub struct CreateArgs {
+    #[arg(long)]
+    pub project: String,
+    #[arg(long = "type")]
+    pub issue_type: String,
+    #[arg(long)]
+    pub summary: String,
+    #[arg(long)]
+    pub parent: Option<String>,
+    #[arg(long)]
+    pub priority: Option<String>,
+    #[arg(long)]
+    pub start: Option<String>,
+    #[arg(long)]
+    pub due: Option<String>,
+    #[arg(long)]
+    pub points: Option<f64>,
+    #[arg(long)]
+    pub label: Vec<String>,
+    #[arg(long)]
+    pub description: Option<String>,
+    #[arg(long)]
+    pub description_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("parent_change").args(["parent", "no_parent"]).multiple(false)))]
+#[command(group(ArgGroup::new("priority_change").args(["priority", "clear_priority"]).multiple(false)))]
+#[command(group(ArgGroup::new("start_change").args(["start", "clear_start"]).multiple(false)))]
+#[command(group(ArgGroup::new("due_change").args(["due", "clear_due"]).multiple(false)))]
+#[command(group(ArgGroup::new("points_change").args(["points", "clear_points"]).multiple(false)))]
+#[command(group(ArgGroup::new("description_source").args(["description", "description_file"]).multiple(false)))]
+pub struct EditArgs {
+    pub key: String,
+    #[arg(long)]
+    pub summary: Option<String>,
+    #[arg(long = "type")]
+    pub issue_type: Option<String>,
+    #[arg(long)]
+    pub parent: Option<String>,
+    #[arg(long)]
+    pub no_parent: bool,
+    #[arg(long)]
+    pub priority: Option<String>,
+    #[arg(long)]
+    pub clear_priority: bool,
+    #[arg(long)]
+    pub start: Option<String>,
+    #[arg(long)]
+    pub clear_start: bool,
+    #[arg(long)]
+    pub due: Option<String>,
+    #[arg(long)]
+    pub clear_due: bool,
+    #[arg(long)]
+    pub points: Option<f64>,
+    #[arg(long)]
+    pub clear_points: bool,
+    #[arg(long)]
+    pub add_label: Vec<String>,
+    #[arg(long)]
+    pub remove_label: Vec<String>,
+    #[arg(long)]
+    pub description: Option<String>,
+    #[arg(long)]
+    pub description_file: Option<PathBuf>,
+    #[arg(long)]
+    pub if_version: Option<i64>,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("body_source").args(["body", "body_file"]).required(true).multiple(false)))]
+pub struct CommentArgs {
+    pub key: String,
+    #[arg(long)]
+    pub body: Option<String>,
+    #[arg(long)]
+    pub body_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("link_type").args(["relates", "blocks", "duplicates", "clones"]).required(true).multiple(false)))]
+pub struct LinkArgs {
+    pub key: String,
+    #[arg(long)]
+    pub relates: bool,
+    #[arg(long)]
+    pub blocks: bool,
+    #[arg(long)]
+    pub duplicates: bool,
+    #[arg(long)]
+    pub clones: bool,
+    pub other: String,
+}
+
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    #[command(subcommand)]
+    pub command: StatusCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StatusCommand {
+    Add {
+        key: String,
+        name: String,
+        #[arg(long)]
+        category: String,
+        #[arg(long)]
+        pinned: bool,
+        #[arg(long)]
+        position: Option<i64>,
+    },
+    Pin {
+        key: String,
+        name: String,
+    },
+    Unpin {
+        key: String,
+        name: String,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct WorkflowArgs {
+    #[command(subcommand)]
+    pub command: WorkflowCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WorkflowCommand {
+    Allow {
+        key: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    Clear {
+        key: String,
+    },
 }
