@@ -1,0 +1,102 @@
+//! Application errors, stable error codes, and process exit statuses.
+
+use serde_json::json;
+use thiserror::Error;
+
+use crate::i18n::{self, Lang};
+
+pub type AppResult<T> = Result<T, AppError>;
+
+#[derive(Debug, Error)]
+pub enum AppError {
+    #[error("invalid input: {0}")]
+    Invalid(String),
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("missing required fields: {0:?}")]
+    MissingFields(Vec<String>),
+    #[error("invalid hierarchy: {0}")]
+    Hierarchy(String),
+    #[error("workflow rejected the operation: {0}")]
+    Workflow(String),
+    #[error("version conflict for {key}: expected {expected}, found {actual}")]
+    Conflict { key: String, expected: i64, actual: i64 },
+    #[error("internal error: {0}")]
+    Internal(String),
+    #[error("HOME is not set")]
+    HomeMissing,
+    #[error("invalid RS_TICKETS_NOW: {0}")]
+    InvalidNow(String),
+    #[error("database schema version {found} is newer than supported version {supported}")]
+    NewerSchema { found: i64, supported: i64 },
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("database error: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+impl AppError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Invalid(_) | Self::InvalidNow(_) => "invalid",
+            Self::NotFound(_) => "not_found",
+            Self::MissingFields(_) => "missing_fields",
+            Self::Hierarchy(_) => "hierarchy",
+            Self::Workflow(_) => "workflow",
+            Self::Conflict { .. } => "conflict",
+            Self::Internal(_) | Self::HomeMissing | Self::NewerSchema { .. } | Self::Io(_) | Self::Database(_) | Self::Json(_) => "internal",
+        }
+    }
+
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Conflict { .. } => 2,
+            Self::Internal(_) | Self::HomeMissing | Self::NewerSchema { .. } | Self::Io(_) | Self::Database(_) | Self::Json(_) => 3,
+            Self::Invalid(_) | Self::InvalidNow(_) | Self::NotFound(_) | Self::MissingFields(_) | Self::Hierarchy(_) | Self::Workflow(_) => 1,
+        }
+    }
+
+    pub fn render(&self, json_output: bool, lang: Lang) -> String {
+        let message = self.localized_message(lang);
+        if !json_output {
+            return message;
+        }
+        json!({
+            "schema": "rs-tickets.error/v1",
+            "code": self.code(),
+            "message": message,
+            "details": self.details(),
+        })
+        .to_string()
+    }
+
+    fn localized_message(&self, lang: Lang) -> String {
+        match self {
+            Self::Invalid(detail) => i18n::invalid(lang, detail),
+            Self::NotFound(detail) => i18n::not_found(lang, detail),
+            Self::MissingFields(fields) => i18n::missing_fields(lang, fields),
+            Self::Hierarchy(detail) => i18n::hierarchy(lang, detail),
+            Self::Workflow(detail) => i18n::workflow(lang, detail),
+            Self::Conflict { key, expected, actual } => i18n::conflict(lang, key, *expected, *actual),
+            Self::Internal(detail) => i18n::internal(lang, detail),
+            Self::HomeMissing => i18n::home_missing(lang),
+            Self::InvalidNow(detail) => i18n::invalid_now(lang, detail),
+            Self::NewerSchema { found, supported } => i18n::newer_schema(lang, *found, *supported),
+            Self::Io(error) => i18n::internal(lang, &format!("I/O: {error}")),
+            Self::Database(error) => i18n::internal(lang, &format!("database: {error}")),
+            Self::Json(error) => i18n::internal(lang, &format!("JSON: {error}")),
+        }
+    }
+
+    fn details(&self) -> serde_json::Value {
+        match self {
+            Self::MissingFields(fields) => json!({ "fields": fields }),
+            Self::Conflict { key, expected, actual } => {
+                json!({ "key": key, "expected": expected, "actual": actual })
+            }
+            _ => json!({}),
+        }
+    }
+}
