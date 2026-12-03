@@ -69,7 +69,7 @@ fn write_one(store: &Store, directory: &Path, database_name: &str, export_name: 
 /// so an interrupted copy never leaves a file that `prune` or a restore would take for a backup.
 fn copy_one(source: &Path, mirror: &Path, database_name: &str, export_name: &str) -> AppResult<()> {
     let partial = mirror.join(format!(".{database_name}.partial"));
-    fs::copy(source.join(database_name), &partial)?;
+    copy_file(&source.join(database_name), &partial)?;
     fs::rename(&partial, mirror.join(database_name))?;
 
     let partial = mirror.join(format!(".{export_name}.partial"));
@@ -85,6 +85,16 @@ fn copy_one(source: &Path, mirror: &Path, database_name: &str, export_name: &str
     Ok(())
 }
 
+/// Copies the bytes only. `fs::copy` on macOS also copies permissions and extended attributes
+/// (fcopyfile), which SMB shares refuse with EACCES.
+fn copy_file(source: &Path, target: &Path) -> AppResult<()> {
+    let mut reader = fs::File::open(source)?;
+    let mut writer = fs::File::create(target)?;
+    std::io::copy(&mut reader, &mut writer)?;
+    writer.sync_all()?;
+    Ok(())
+}
+
 fn copy_dir(source: &Path, target: &Path) -> AppResult<()> {
     fs::create_dir_all(target)?;
     for entry in fs::read_dir(source)? {
@@ -93,7 +103,7 @@ fn copy_dir(source: &Path, target: &Path) -> AppResult<()> {
         if entry.file_type()?.is_dir() {
             copy_dir(&entry.path(), &destination)?;
         } else {
-            fs::copy(entry.path(), destination)?;
+            copy_file(&entry.path(), &destination)?;
         }
     }
     Ok(())
