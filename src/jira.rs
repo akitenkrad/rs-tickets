@@ -93,7 +93,12 @@ fn keychain_credentials() -> AppResult<(String, String)> {
             "Jira credentials were not found in the environment or macOS Keychain".to_owned(),
         ));
     }
-    let diagnostic = String::from_utf8_lossy(&account.stderr);
+    // `security` prints the item's attributes (including "acct") on stdout; older releases used stderr.
+    let diagnostic = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&account.stdout),
+        String::from_utf8_lossy(&account.stderr)
+    );
     let email = diagnostic
         .lines()
         .find_map(|line| {
