@@ -35,6 +35,7 @@ pub fn render_burndown(points: &[BurndownPoint], width: u32, height: u32) -> Pix
         horizontal(&mut pixmap, y(tick as f64), right, palette::GRID, 1.0);
     }
     dashed_line(&mut pixmap, 0.0, 0.0, right, bottom, palette::IDEAL, 2.0);
+    draw_axes(&mut pixmap, right, bottom);
 
     let mut actual = PathBuilder::new();
     actual.move_to(x(0), y(points[0].remaining));
@@ -54,7 +55,6 @@ pub fn render_burndown(points: &[BurndownPoint], width: u32, height: u32) -> Pix
             pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
         }
     }
-    draw_axes(&mut pixmap, right, bottom);
     pixmap
 }
 

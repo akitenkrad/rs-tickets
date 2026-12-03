@@ -104,7 +104,7 @@ fn burndown_pixels_include_ideal_endpoints_and_actual_points() {
         BurndownPoint::new(day("2026-08-03"), 4.0),
     ];
     let pixmap = render_burndown(&points, 101, 101);
-    assert_eq!(rgba(&pixmap, 0, 0), palette::AXIS);
+    assert_eq!(rgba(&pixmap, 0, 0), palette::ACTUAL);
     assert_eq!(rgba(&pixmap, 100, 100), palette::AXIS);
     assert_eq!(rgba(&pixmap, 50, 30), palette::ACTUAL);
     assert_eq!(
@@ -115,6 +115,18 @@ fn burndown_pixels_include_ideal_endpoints_and_actual_points() {
     assert_eq!(rgba(&pixmap, 25, 14), palette::ACTUAL, "actual line must be at least two pixels wide");
     assert_eq!(rgba(&pixmap, 10, 10), palette::IDEAL);
     assert_ne!(rgba(&pixmap, 12, 12), palette::IDEAL, "ideal line must have visible gaps");
+}
+
+#[test]
+fn burndown_pixels_draw_single_actual_point_over_ideal_and_axes() {
+    let pixmap = render_burndown(&[BurndownPoint::new(day("2026-12-03"), 1.0)], 101, 101);
+
+    assert_eq!(rgba(&pixmap, 0, 0), palette::ACTUAL);
+    assert_eq!(
+        rgba(&pixmap, 2, 0),
+        palette::ACTUAL,
+        "single actual marker radius must be at least three pixels"
+    );
 }
 
 #[test]

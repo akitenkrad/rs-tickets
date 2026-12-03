@@ -35,7 +35,7 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
     };
     let title = format!(" rs-tickets · {screen_title} ");
     let query = truncate_to_width(&format!("{}: {}", labels.query, app.query()), usize::from(area.width));
-    let count = format!("{} {}", app.rows().len(), labels.issues);
+    let count = format!("{} {}", app.issue_count(), labels.issues);
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(vec![
@@ -199,20 +199,38 @@ fn draw_burndown_terminal_axes(frame: &mut Frame<'_>, points: &[crate::viz::burn
             Rect::new(inner.x, y, plot.x.saturating_sub(inner.x), 1),
         );
     }
-    let mut dates = vec![' '; usize::from(inner.width)];
+    let dates = burndown_date_axis(
+        points,
+        usize::from(inner.width),
+        usize::from(plot.x.saturating_sub(inner.x)),
+        usize::from(plot.width),
+    );
+    frame.render_widget(
+        Paragraph::new(dates),
+        Rect::new(inner.x, inner.y + inner.height.saturating_sub(1), inner.width, 1),
+    );
+}
+
+fn burndown_date_axis(points: &[crate::viz::burndown::BurndownPoint], width: usize, plot_offset: usize, plot_width: usize) -> String {
+    let mut dates = vec![' '; width];
+    let mut previous_end = None;
     for (index, point) in points.iter().enumerate() {
-        let offset = crate::viz::burndown::point_x(index, points.len(), f32::from(plot.width.saturating_sub(1))).round() as usize;
-        let column = usize::from(plot.x.saturating_sub(inner.x)) + offset;
-        let label = format!("{:02}", chrono::Datelike::day(&point.date));
-        let start = column.saturating_sub(1).min(dates.len().saturating_sub(label.len()));
+        let label = point.date.format("%m/%d").to_string();
+        if label.len() > dates.len() {
+            continue;
+        }
+        let offset = crate::viz::burndown::point_x(index, points.len(), plot_width.saturating_sub(1) as f32).round() as usize;
+        let column = plot_offset + offset;
+        let start = column.saturating_sub(label.len() / 2).min(dates.len().saturating_sub(label.len()));
+        if previous_end.is_some_and(|end| start <= end) {
+            continue;
+        }
         for (position, character) in label.chars().enumerate() {
             dates[start + position] = character;
         }
+        previous_end = Some(start + label.len() - 1);
     }
-    frame.render_widget(
-        Paragraph::new(dates.into_iter().collect::<String>()),
-        Rect::new(inner.x, inner.y + inner.height.saturating_sub(1), inner.width, 1),
-    );
+    dates.into_iter().collect()
 }
 
 fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {

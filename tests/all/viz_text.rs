@@ -91,6 +91,17 @@ fn text_burndown_uses_actual_points_and_an_ideal_line() {
 }
 
 #[test]
+fn text_burndown_draws_single_actual_point() {
+    let text = render_burndown_text(&[BurndownPoint::new(day("2026-12-03"), 1.0)], 20, 6);
+
+    assert_eq!(
+        text.chars().filter(|character| *character == '•').count(),
+        2,
+        "one legend bullet and one plotted actual point: {text}"
+    );
+}
+
+#[test]
 fn text_progress_uses_three_segments_and_exact_display_width() {
     let text = render_progress_text(
         ProgressCounts {

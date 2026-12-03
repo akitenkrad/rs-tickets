@@ -3,7 +3,7 @@ use std::fs;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tempfile::TempDir;
-use term_graphics::graphics::GraphicsPreference;
+use term_graphics::graphics::{CellPixels, GraphicsDetection, GraphicsMode, GraphicsPreference, GraphicsReason};
 
 use rs_tickets::i18n::Lang;
 use rs_tickets::store::Store;
@@ -99,6 +99,74 @@ fn sprint_screen_draws_card_issue_table_and_text_burndown_in_both_languages() {
             }
         }
     }
+}
+
+#[test]
+fn sprint_header_count_matches_issue_rows_not_list_groups() {
+    let (_temp, db, mut app, sprint_id) = fixture(Lang::Ja);
+    let mut store = Store::open(&db).unwrap();
+    let epic = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Epic".into(),
+                summary: "追加エピック".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let mut keys = Vec::new();
+    for summary in ["追加課題 A", "追加課題 B"] {
+        keys.push(
+            store
+                .create_issue(
+                    CreateIssueInput {
+                        project: "MYTASK".into(),
+                        issue_type: "Task".into(),
+                        summary: summary.into(),
+                        parent: Some(epic.key.clone()),
+                        priority: None,
+                        start: None,
+                        due: None,
+                        points: None,
+                        labels: vec![],
+                        description: String::new(),
+                    },
+                    "test",
+                )
+                .unwrap()
+                .key,
+        );
+    }
+    store.add_to_sprint(sprint_id, &keys, "test").unwrap();
+    drop(store);
+
+    app.handle_key(Key::Char('r')).unwrap();
+    app.handle_key(Key::Char('2')).unwrap();
+    let screen = render(&app, 110, 36);
+    assert!(screen.contains("rs-tickets · スプリント 3 件"), "{screen}");
+    assert!(screen.contains("追加課題 A") && screen.contains("追加課題 B"), "{screen}");
+}
+
+#[test]
+fn sprint_image_axis_keeps_narrow_date_labels_whole() {
+    let (_temp, _db, mut app, _id) = fixture(Lang::Ja);
+    app.set_graphics_detection(GraphicsDetection {
+        mode: GraphicsMode::Kitty,
+        cell_pixels: Some(CellPixels::new(10, 20)),
+        reason: GraphicsReason::Explicit(GraphicsMode::Kitty),
+    });
+    app.handle_key(Key::Char('2')).unwrap();
+
+    let screen = render(&app, 40, 24);
+    assert!(screen.contains("12/03"), "narrow date label was clipped:\n{screen}");
 }
 
 #[test]

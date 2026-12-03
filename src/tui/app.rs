@@ -400,6 +400,19 @@ impl App {
         &self.rows
     }
 
+    pub(crate) fn issue_count(&self) -> usize {
+        match self.screen {
+            Screen::List | Screen::Detail => self
+                .tree
+                .groups
+                .iter()
+                .map(|group| usize::from(group.epic.is_some()) + group.tasks.iter().map(|task| 1 + task.subtasks.len()).sum::<usize>())
+                .sum(),
+            Screen::Sprint => self.sprint_rows.len(),
+            Screen::Wbs => self.wbs_rows.len(),
+        }
+    }
+
     pub(crate) fn detail(&self) -> Option<&IssueView> {
         self.detail.as_ref()
     }

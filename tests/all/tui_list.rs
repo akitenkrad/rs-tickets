@@ -339,6 +339,16 @@ fn navigation_open_close_detail_parent_and_all_fold_keys_work() {
 }
 
 #[test]
+fn list_header_count_includes_collapsed_issues() {
+    let (_temp, mut app) = fixture();
+    app.handle_key(Key::Char('z')).unwrap();
+
+    let screen = render(&app, 110, 28);
+    assert!(screen.contains("rs-tickets · Issues 3 issues"), "{screen}");
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1"]);
+}
+
+#[test]
 fn default_query_done_toggle_search_jql_text_and_error_are_visible() {
     let (_temp, mut app) = fixture();
     assert_eq!(

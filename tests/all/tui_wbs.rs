@@ -99,6 +99,16 @@ fn wbs_screen_draws_terminal_headings_numbers_and_text_gantt() {
 }
 
 #[test]
+fn wbs_header_count_matches_all_issue_rows() {
+    let (_temp, _db, mut app) = fixture();
+    app.handle_key(Key::Char('3')).unwrap();
+
+    let screen = render(&app);
+    assert!(screen.contains("rs-tickets · WBS 2 件"), "{screen}");
+    assert!(screen.contains("MYTASK-1") && screen.contains("MYTASK-2"), "{screen}");
+}
+
+#[test]
 fn wbs_moves_zooms_shows_all_and_returns_to_today() {
     let (_temp, _db, mut app) = fixture();
     app.handle_key(Key::Char('3')).unwrap();
