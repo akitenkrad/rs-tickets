@@ -246,10 +246,24 @@ fn choose_field(list: &[Value], override_id: Option<&str>, predicate: impl Fn(&V
 
 /// Fetches Jira JSON into `import_raw` only. Conversion is deliberately separate.
 pub fn fetch(store: &mut Store, client: &impl JiraClient, options: &FetchOptions) -> AppResult<SelectedFields> {
-    if let Some(since) = &options.since {
-        DateTime::parse_from_rfc3339(since).map_err(|error| AppError::Invalid(format!("--since must be RFC 3339: {error}")))?;
-    }
-    let fetched_at = clock::format_timestamp(clock::now()?);
+    let now = clock::now()?;
+    let since_minutes = options
+        .since
+        .as_deref()
+        .map(|since| {
+            let since = DateTime::parse_from_rfc3339(since)
+                .map_err(|error| AppError::Invalid(format!("--since must be RFC 3339: {error}")))?
+                .with_timezone(&Utc);
+            if since > now {
+                return Err(AppError::Invalid("--since must not be in the future".to_owned()));
+            }
+            let elapsed = now.signed_duration_since(since);
+            let whole_minutes = elapsed.num_minutes();
+            let rounded_up = whole_minutes + i64::from(elapsed > Duration::minutes(whole_minutes));
+            Ok(rounded_up + 1)
+        })
+        .transpose()?;
+    let fetched_at = clock::format_timestamp(now);
     let project = client.get_json(&format!("/rest/api/3/project/{}", options.project))?;
     put_raw(store, "project", &options.project, &fetched_at, &project)?;
     let statuses = client.get_json(&format!("/rest/api/3/project/{}/statuses", options.project))?;
@@ -260,10 +274,8 @@ pub fn fetch(store: &mut Store, client: &impl JiraClient, options: &FetchOptions
 
     let mut token = None::<String>;
     loop {
-        let since = options
-            .since
-            .as_ref()
-            .map(|value| format!("%20AND%20updated%20%3E%3D%20%22{}%22", encode(value)))
+        let since = since_minutes
+            .map(|minutes| format!("%20AND%20updated%20%3E%3D%20-{minutes}m"))
             .unwrap_or_default();
         let next = token
             .as_ref()
@@ -277,16 +289,16 @@ pub fn fetch(store: &mut Store, client: &impl JiraClient, options: &FetchOptions
         let page = client.get_json(&path)?;
         for issue in page.get("issues").and_then(Value::as_array).into_iter().flatten() {
             let key = required_str(issue, "key")?;
-            if let Some(since) = &options.since
-                && raw_fetched_at_or_after(store, "issue", key, since)?
-            {
+            if raw_issue_has_same_updated(store, key, issue)? {
                 continue;
             }
-            put_raw(store, "issue", key, &fetched_at, issue)?;
             let changelog = fetch_pages(client, &format!("/rest/api/3/issue/{key}/changelog"), "values")?;
             put_raw(store, "changelog", key, &fetched_at, &changelog)?;
             let comments = fetch_pages(client, &format!("/rest/api/3/issue/{key}/comment"), "comments")?;
             put_raw(store, "comments", key, &fetched_at, &comments)?;
+            // Save the issue last: the skip check above trusts a stored issue only when its changelog and
+            // comments were saved before it, so an interrupted run re-fetches the issue next time.
+            put_raw(store, "issue", key, &fetched_at, issue)?;
         }
         if page.get("isLast").and_then(Value::as_bool).unwrap_or(true) {
             break;
@@ -321,21 +333,25 @@ pub fn fetch(store: &mut Store, client: &impl JiraClient, options: &FetchOptions
     Ok(selected)
 }
 
-fn raw_fetched_at_or_after(store: &Store, entity: &str, id: &str, since: &str) -> AppResult<bool> {
-    let fetched: Option<String> = store
+fn raw_issue_has_same_updated(store: &Store, id: &str, issue: &Value) -> AppResult<bool> {
+    let Some(updated) = issue.pointer("/fields/updated").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    let stored: Option<String> = store
         .connection()
         .query_row(
-            "SELECT fetched_at FROM import_raw WHERE source='jira' AND entity=?1 AND entity_id=?2",
-            params![entity, id],
+            "SELECT json FROM import_raw WHERE source='jira' AND entity='issue' AND entity_id=?1",
+            params![id],
             |row| row.get(0),
         )
         .optional()?;
-    let Some(fetched) = fetched else {
+    let Some(stored) = stored else {
         return Ok(false);
     };
-    let fetched = DateTime::parse_from_rfc3339(&fetched).map_err(|error| AppError::Internal(format!("invalid import_raw fetched_at: {error}")))?;
-    let since = DateTime::parse_from_rfc3339(since).map_err(|error| AppError::Invalid(format!("--since must be RFC 3339: {error}")))?;
-    Ok(fetched >= since)
+    let Ok(stored) = serde_json::from_str::<Value>(&stored) else {
+        return Ok(false);
+    };
+    Ok(stored.pointer("/fields/updated").and_then(Value::as_str) == Some(updated))
 }
 
 fn fetch_pages(client: &impl JiraClient, base: &str, array_key: &str) -> AppResult<Value> {
