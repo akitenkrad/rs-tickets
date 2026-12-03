@@ -81,3 +81,38 @@ fn list_four_thousand_issues_with_dashboard_query() {
         assert!(elapsed.as_millis() < 100, "release list took {elapsed:?}");
     }
 }
+
+#[test]
+fn render_wbs_gantt_image_for_a_full_screen() {
+    use chrono::NaiveDate;
+    use rs_tickets::viz::gantt::{GanttItem, render_gantt};
+    use rs_tickets::viz::geometry::Window;
+    use term_graphics::graphics::CellPixels;
+
+    // A tall terminal (120 rows of 20 px) and a wide Gantt area (2,400 px) over the default 181-day window.
+    let cell = CellPixels { width: 10, height: 20 };
+    let from = NaiveDate::from_ymd_opt(2026, 9, 3).unwrap();
+    let to = NaiveDate::from_ymd_opt(2027, 3, 2).unwrap();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+    let items: Vec<GanttItem> = (0..120)
+        .map(|index| {
+            let start = from + chrono::Days::new((index * 7 % 170) as u64);
+            GanttItem {
+                key: format!("MYTASK-{index}"),
+                version: 1,
+                start: (index % 4 != 0).then_some(start),
+                due: Some(start + chrono::Days::new((index % 21) as u64)),
+                category: ["new", "indeterminate", "done"][index % 3].to_owned(),
+                is_epic: index % 10 == 0,
+            }
+        })
+        .collect();
+    let started = Instant::now();
+    let pixmap = render_gantt(&items, Window { from, to }, today, 2_400, cell);
+    let elapsed = started.elapsed();
+    assert_eq!(pixmap.height(), 120 * 20);
+    eprintln!("render WBS Gantt 120 rows x 2,400 px: {:.3} ms", elapsed.as_secs_f64() * 1_000.0);
+    if !cfg!(debug_assertions) {
+        assert!(elapsed.as_millis() < 200, "WBS Gantt image took {elapsed:?}");
+    }
+}
