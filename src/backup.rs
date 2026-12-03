@@ -44,7 +44,7 @@ pub fn run(store: &Store, requested: Option<&Path>) -> AppResult<BackupReport> {
             continue;
         }
         fs::create_dir_all(&path).map_err(|error| AppError::Internal(format!("backup mirror {}: {error}", path.display())))?;
-        write_one(store, &path, &database_name, &export_name)
+        copy_one(&directory, &path, &database_name, &export_name)
             .map_err(|error| AppError::Internal(format!("backup mirror {}: {error}", path.display())))?;
         prune(&path).map_err(|error| AppError::Internal(format!("backup mirror {}: {error}", path.display())))?;
     }
@@ -60,6 +60,42 @@ pub fn run(store: &Store, requested: Option<&Path>) -> AppResult<BackupReport> {
 fn write_one(store: &Store, directory: &Path, database_name: &str, export_name: &str) -> AppResult<()> {
     store.connection().backup(DatabaseName::Main, directory.join(database_name), None)?;
     archive::export(store, &directory.join(export_name))?;
+    Ok(())
+}
+
+/// Copies the finished local backup to a mirror as plain files. Mirrors are often network shares (SMB),
+/// where SQLite's page-by-page online backup is impractically slow and its locking is unreliable, so the
+/// database is never opened there. Each item is written under a dot-prefixed temporary name and renamed,
+/// so an interrupted copy never leaves a file that `prune` or a restore would take for a backup.
+fn copy_one(source: &Path, mirror: &Path, database_name: &str, export_name: &str) -> AppResult<()> {
+    let partial = mirror.join(format!(".{database_name}.partial"));
+    fs::copy(source.join(database_name), &partial)?;
+    fs::rename(&partial, mirror.join(database_name))?;
+
+    let partial = mirror.join(format!(".{export_name}.partial"));
+    if partial.exists() {
+        fs::remove_dir_all(&partial)?;
+    }
+    copy_dir(&source.join(export_name), &partial)?;
+    let target = mirror.join(export_name);
+    if target.exists() {
+        fs::remove_dir_all(&target)?;
+    }
+    fs::rename(&partial, target)?;
+    Ok(())
+}
+
+fn copy_dir(source: &Path, target: &Path) -> AppResult<()> {
+    fs::create_dir_all(target)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let destination = target.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &destination)?;
+        } else {
+            fs::copy(entry.path(), destination)?;
+        }
+    }
     Ok(())
 }
 

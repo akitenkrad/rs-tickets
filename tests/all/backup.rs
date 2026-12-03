@@ -77,3 +77,49 @@ fn opening_an_existing_older_database_writes_a_pre_migration_online_backup() {
         .collect::<Vec<_>>();
     assert!(names.iter().any(|name| name.starts_with("pre-migrate-v1-") && name.ends_with(".db")));
 }
+
+#[test]
+fn backup_copies_the_local_files_to_a_mounted_mirror_without_leaving_partials() {
+    let temp = tempdir().unwrap();
+    let db = temp.path().join("data/tickets.db");
+    let backups = temp.path().join("backups");
+    let mirror = temp.path().join("share/rs-tickets-backups");
+    fs::create_dir_all(mirror.parent().unwrap()).unwrap();
+    create_project(&db, "DEMO");
+    fs::write(
+        db.parent().unwrap().join("config.toml"),
+        format!("[backup]\nmirrors = [\"{}\"]\n", mirror.display()),
+    )
+    .unwrap();
+
+    // Run twice on the same day: the second run replaces the mirror's copies in place.
+    for _ in 0..2 {
+        let output = backup(&db, &backups, NOW);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(report["skipped_mirrors"].as_array().unwrap().is_empty());
+    }
+
+    assert_eq!(
+        fs::read(mirror.join("tickets-20261202.db")).unwrap(),
+        fs::read(backups.join("tickets-20261202.db")).unwrap(),
+        "the mirror holds a byte copy of the local backup"
+    );
+    let mut local = fs::read_dir(backups.join("jsonl-20261202"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    local.sort();
+    for name in &local {
+        assert_eq!(
+            fs::read(mirror.join("jsonl-20261202").join(name)).unwrap(),
+            fs::read(backups.join("jsonl-20261202").join(name)).unwrap()
+        );
+    }
+    let leftovers = fs::read_dir(&mirror)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with('.') || name.ends_with("-journal"))
+        .collect::<Vec<_>>();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
