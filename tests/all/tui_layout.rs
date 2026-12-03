@@ -2,6 +2,7 @@ use chrono::Days;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
+use ratatui::style::{Color, Modifier};
 use tempfile::TempDir;
 use term_graphics::graphics::GraphicsPreference;
 
@@ -13,6 +14,10 @@ use rs_tickets::tui::app::{App, Key};
 use rs_tickets::tui::{editor::NoopEditor, ui};
 
 fn fixture() -> (TempDir, App) {
+    fixture_with_lang(Lang::Ja)
+}
+
+fn fixture_with_lang(lang: Lang) -> (TempDir, App) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
@@ -118,7 +123,7 @@ fn fixture() -> (TempDir, App) {
         &db,
         Some("project = MYTASK ORDER BY key ASC".into()),
         GraphicsPreference::Off,
-        Lang::Ja,
+        lang,
         Box::new(NoopEditor),
     )
     .unwrap();
@@ -143,6 +148,56 @@ fn find_ascii(buffer: &Buffer, width: u16, y: u16, needle: &str) -> Option<u16> 
 
 fn find_symbol(buffer: &Buffer, width: u16, y: u16, symbol: &str) -> Option<u16> {
     (0..width).find(|&x| buffer[(x, y)].symbol() == symbol)
+}
+
+fn find_text(buffer: &Buffer, width: u16, y: u16, needle: &str) -> Option<u16> {
+    (0..width).find(|&x| {
+        let mut column = x;
+        for character in needle.chars() {
+            if column >= width || buffer[(column, y)].symbol() != character.to_string() {
+                return false;
+            }
+            column += u16::try_from(unicode_width::UnicodeWidthChar::width(character).unwrap_or(0)).unwrap();
+        }
+        true
+    })
+}
+
+fn line_text(buffer: &Buffer, width: u16, y: u16) -> String {
+    let mut line = String::new();
+    let mut skip = 0;
+    for x in 0..width {
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
+        let symbol = buffer[(x, y)].symbol();
+        line.push_str(symbol);
+        skip = unicode_width::UnicodeWidthStr::width(symbol).saturating_sub(1);
+    }
+    line
+}
+
+fn screen_text(buffer: &Buffer, width: u16, height: u16) -> String {
+    (0..height).map(|y| line_text(buffer, width, y)).collect::<Vec<_>>().join("\n")
+}
+
+fn assert_header_tabs(buffer: &Buffer, width: u16, lang: Lang, active: usize) {
+    let tabs = match lang {
+        Lang::En => ["1 Issues", "2 Sprint", "3 WBS"],
+        Lang::Ja => ["1 課題", "2 スプリント", "3 WBS"],
+    };
+    for (index, tab) in tabs.into_iter().enumerate() {
+        let column = find_text(buffer, width, 0, tab).unwrap_or_else(|| panic!("missing tab {tab:?}: {}", line_text(buffer, width, 0)));
+        if index == active {
+            assert_eq!(buffer[(column, 0)].bg, Color::Cyan, "active tab {tab:?}");
+            assert_eq!(buffer[(column, 0)].fg, Color::Black, "active tab {tab:?}");
+            assert!(buffer[(column, 0)].modifier.contains(Modifier::BOLD), "active tab {tab:?}");
+        } else {
+            assert_ne!(buffer[(column, 0)].bg, Color::Cyan, "inactive tab {tab:?}");
+            assert_eq!(buffer[(column, 0)].fg, Color::Cyan, "inactive tab number {tab:?}");
+        }
+    }
 }
 
 fn row_with(buffer: &Buffer, width: u16, height: u16, needle: &str) -> u16 {
@@ -204,6 +259,75 @@ fn display_table_aligns_columns_with_japanese_and_english_cells() {
         })
         .collect::<Vec<_>>();
     assert!(separators.windows(2).all(|pair| pair[0] == pair[1]), "{lines:#?}");
+}
+
+#[test]
+fn header_tabs_mark_current_screen_and_detail_origin_in_both_languages() {
+    for lang in [Lang::En, Lang::Ja] {
+        for (keys, active) in [
+            (vec![], 0),
+            (vec![Key::Char('2')], 1),
+            (vec![Key::Char('3')], 2),
+            (vec![Key::Enter], 0),
+            (vec![Key::Char('2'), Key::Enter], 1),
+            (vec![Key::Char('3'), Key::Enter], 2),
+        ] {
+            let (_temp, mut app) = fixture_with_lang(lang);
+            for key in keys {
+                app.handle_key(key).unwrap();
+            }
+            assert_header_tabs(&draw(&app, 110, 28), 110, lang, active);
+        }
+    }
+}
+
+#[test]
+fn header_keeps_all_tabs_at_eighty_columns() {
+    for lang in [Lang::En, Lang::Ja] {
+        let (_temp, app) = fixture_with_lang(lang);
+        assert_header_tabs(&draw(&app, 80, 24), 80, lang, 0);
+    }
+}
+
+#[test]
+fn footer_styles_keys_and_descriptions_separately() {
+    let (_temp, app) = fixture_with_lang(Lang::En);
+    let width = 110;
+    let height = 28;
+    let buffer = draw(&app, width, height);
+    let footer = height - 1;
+    let key = find_text(&buffer, width, footer, "↑↓/jk").expect("movement key");
+    assert_eq!(buffer[(key, footer)].fg, Color::Black);
+    assert_eq!(buffer[(key, footer)].bg, Color::DarkGray);
+    assert!(buffer[(key, footer)].modifier.contains(Modifier::BOLD));
+    let description = find_text(&buffer, width, footer, "move").expect("movement description");
+    assert_eq!(buffer[(description, footer)].fg, Color::Gray);
+    assert_ne!(buffer[(description, footer)].bg, Color::DarkGray);
+}
+
+#[test]
+fn narrow_footer_omits_whole_pairs_and_keeps_help() {
+    let (_temp, app) = fixture_with_lang(Lang::En);
+    let width = 24;
+    let height = 14;
+    let buffer = draw(&app, width, height);
+    assert_eq!(line_text(&buffer, width, height - 1).trim_end(), " ↑↓/jk  move   ?  help");
+}
+
+#[test]
+fn help_modal_mentions_screen_switching_in_both_languages() {
+    for (lang, expected) in [
+        (Lang::En, "1/2/3 switch screen (Issues, Sprint, WBS)  Tab next screen"),
+        (Lang::Ja, "1/2/3 画面切替（課題・スプリント・WBS）  Tab 次の画面"),
+    ] {
+        let (_temp, mut app) = fixture_with_lang(lang);
+        app.handle_key(Key::Char('?')).unwrap();
+        let width = 110;
+        let height = 28;
+        let buffer = draw(&app, width, height);
+        let screen = screen_text(&buffer, width, height);
+        assert!(screen.contains(expected), "missing {expected:?}:\n{screen}");
+    }
 }
 
 #[test]

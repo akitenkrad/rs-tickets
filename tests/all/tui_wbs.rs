@@ -104,7 +104,7 @@ fn wbs_header_count_matches_all_issue_rows() {
     app.handle_key(Key::Char('3')).unwrap();
 
     let screen = render(&app);
-    assert!(screen.contains("rs-tickets · WBS 2 件"), "{screen}");
+    assert!(screen.lines().next().unwrap().contains("2 件"), "{screen}");
     assert!(screen.contains("MYTASK-1") && screen.contains("MYTASK-2"), "{screen}");
 }
 

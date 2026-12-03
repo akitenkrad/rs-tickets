@@ -575,7 +575,7 @@ fn list_header_count_includes_collapsed_issues() {
     app.handle_key(Key::Char('z')).unwrap();
 
     let screen = render(&app, 110, 28);
-    assert!(screen.contains("rs-tickets · Issues 3 issues"), "{screen}");
+    assert!(screen.lines().next().unwrap().contains("3 issues"), "{screen}");
     assert_eq!(app.visible_keys(), vec!["MYTASK-1"]);
 }
 

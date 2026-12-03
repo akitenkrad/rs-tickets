@@ -151,7 +151,7 @@ fn sprint_header_count_matches_issue_rows_not_list_groups() {
     app.handle_key(Key::Char('r')).unwrap();
     app.handle_key(Key::Char('2')).unwrap();
     let screen = render(&app, 110, 36);
-    assert!(screen.contains("rs-tickets · スプリント 3 件"), "{screen}");
+    assert!(screen.lines().next().unwrap().contains("3 件"), "{screen}");
     assert!(screen.contains("追加課題 A") && screen.contains("追加課題 B"), "{screen}");
 }
 

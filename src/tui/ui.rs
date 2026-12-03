@@ -35,22 +35,46 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
 
 fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let labels = i18n::tui_labels(app.lang);
-    let screen_title = match app.screen() {
-        Screen::List | Screen::Detail => labels.title,
-        Screen::Sprint => labels.sprint,
-        Screen::Wbs => labels.wbs,
-    };
-    let title = format!(" rs-tickets · {screen_title} ");
     let query = truncate_to_width(&format!("{}: {}", labels.query, app.query()), usize::from(area.width));
     let count = format!("{} {}", app.issue_count(), labels.issues);
+    let mut header = vec![Span::styled(" rs-tickets ", Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD))];
+    let tabs = [
+        (Screen::List, "1", labels.tab_issues),
+        (Screen::Sprint, "2", labels.tab_sprint),
+        (Screen::Wbs, "3", labels.tab_wbs),
+    ];
+    for (index, (screen, number, label)) in tabs.into_iter().enumerate() {
+        if index > 0 {
+            header.push(Span::raw("  "));
+        }
+        if app.tab_screen() == screen {
+            header.push(Span::styled(
+                format!(" {number} {label} "),
+                Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            header.push(Span::styled(number, Style::new().fg(Color::Cyan)));
+            header.push(Span::raw(format!(" {label}")));
+        }
+    }
+    let header_width = header
+        .iter()
+        .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()))
+        .sum::<usize>();
+    let switch = format!("  {}", labels.tab_switch);
+    let switch_width = unicode_width::UnicodeWidthStr::width(switch.as_str());
+    let count_width = unicode_width::UnicodeWidthStr::width(count.as_str());
+    let available = usize::from(area.width);
+    if header_width + switch_width + 1 + count_width <= available {
+        header.push(Span::styled(switch, Style::new().fg(Color::DarkGray)));
+        header.push(Span::raw(" ".repeat(available - header_width - switch_width - count_width)));
+        header.push(Span::raw(count));
+    } else if header_width + 1 + count_width <= available {
+        header.push(Span::raw(" ".repeat(available - header_width - count_width)));
+        header.push(Span::raw(count));
+    }
     frame.render_widget(
-        Paragraph::new(vec![
-            Line::from(vec![
-                Span::styled(title, Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-                Span::raw(count),
-            ]),
-            Line::styled(query, Style::new().fg(Color::DarkGray)),
-        ]),
+        Paragraph::new(vec![Line::from(header), Line::styled(query, Style::new().fg(Color::DarkGray))]),
         area,
     );
 }
@@ -245,7 +269,7 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let left_width = area.width.min(48).min(area.width.saturating_sub(20));
     let [left, right] = Layout::horizontal([Constraint::Length(left_width), Constraint::Fill(1)]).areas(area);
     let [right_header, right_rows, right_footer] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(right);
-    let [left_header, left_rows, left_footer] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(left);
+    let [left_header, left_rows, _left_footer] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(left);
     frame.render_widget(
         Paragraph::new(vec![
             Line::styled(labels.wbs, Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
@@ -355,7 +379,6 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Paragraph::new(format!("{}: {} — {}", labels.period, window.from, window.to)),
         right_footer,
     );
-    frame.render_widget(Paragraph::new(labels.tabs), left_footer);
 }
 
 fn draw_list(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -608,10 +631,46 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     frame.render_widget(
         Paragraph::new(vec![
             Line::styled(truncate_to_width(status, usize::from(area.width)), Style::new().fg(Color::Yellow)),
-            Line::styled(truncate_to_width(help, usize::from(area.width)), Style::new().fg(Color::DarkGray)),
+            key_help_line(help, usize::from(area.width)),
         ]),
         area,
     );
+}
+
+fn key_help_line(help: &'static [(&'static str, &'static str)], width: usize) -> Line<'static> {
+    let Some((last, optional)) = help.split_last() else {
+        return Line::default();
+    };
+    let last_width = key_help_pair_width(*last);
+    let mut prefix_width = 0;
+    let mut visible = Vec::new();
+    for pair in optional {
+        let pair_width = key_help_pair_width(*pair);
+        let candidate = prefix_width + usize::from(!visible.is_empty()) * 2 + pair_width + 2 + last_width;
+        if candidate > width {
+            break;
+        }
+        prefix_width += usize::from(!visible.is_empty()) * 2 + pair_width;
+        visible.push(*pair);
+    }
+    visible.push(*last);
+
+    let mut spans = Vec::new();
+    for (index, (key, description)) in visible.into_iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(Span::styled(
+            format!(" {key} "),
+            Style::new().fg(Color::Black).bg(Color::DarkGray).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(format!(" {description}"), Style::new().fg(Color::Gray)));
+    }
+    Line::from(spans)
+}
+
+fn key_help_pair_width((key, description): (&str, &str)) -> usize {
+    unicode_width::UnicodeWidthStr::width(key) + unicode_width::UnicodeWidthStr::width(description) + 3
 }
 
 fn draw_modal(frame: &mut Frame<'_>, lang: Lang, modal: &Modal) {

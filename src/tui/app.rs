@@ -400,6 +400,14 @@ impl App {
         self.screen
     }
 
+    pub(crate) fn tab_screen(&self) -> Screen {
+        if self.screen == Screen::Detail {
+            self.detail_return
+        } else {
+            self.screen
+        }
+    }
+
     pub(crate) fn rows(&self) -> &[Row] {
         &self.rows
     }
