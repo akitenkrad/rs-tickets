@@ -1,7 +1,9 @@
 //! Sprint lifecycle, membership, and burndown persistence.
 
+use std::collections::{BTreeSet, HashMap};
+
 use chrono::{DateTime, Datelike as _, Duration, Local, NaiveDate};
-use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params, params_from_iter};
 use serde::Serialize;
 
 use crate::clock;
@@ -16,6 +18,12 @@ pub struct SprintReference {
     pub id: i64,
     pub name: String,
     pub state: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct IssueSprintValues {
+    pub sprint: Option<SprintReference>,
+    pub closed_sprints: Vec<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -476,35 +484,60 @@ impl Store {
     }
 }
 
-pub(crate) fn issue_sprints(
+pub(crate) fn issue_sprints<'a>(
     connection: &Connection,
-    key: &str,
-    parent: Option<&str>,
-    hierarchy: i64,
-) -> AppResult<(Option<SprintReference>, Vec<i64>)> {
-    let membership_key = if hierarchy == -1 { parent.unwrap_or(key) } else { key };
-    let open = connection
-        .query_row(
-            "SELECT sp.id, sp.name, sp.state
+    issues: impl IntoIterator<Item = (&'a str, Option<&'a str>, i64)>,
+) -> AppResult<HashMap<String, IssueSprintValues>> {
+    let issue_memberships = issues
+        .into_iter()
+        .map(|(key, parent, hierarchy)| {
+            let membership_key = if hierarchy == -1 { parent.unwrap_or(key) } else { key };
+            (key.to_owned(), membership_key.to_owned())
+        })
+        .collect::<Vec<_>>();
+    let membership_keys = issue_memberships
+        .iter()
+        .map(|(_, membership_key)| membership_key.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let mut memberships = HashMap::<String, IssueSprintValues>::new();
+    for keys in membership_keys.chunks(900) {
+        let placeholders = std::iter::repeat_n("?", keys.len()).collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT si.issue_key, sp.id, sp.name, sp.state
              FROM sprint_issues si JOIN sprints sp ON sp.id = si.sprint_id
-             WHERE si.issue_key = ?1 AND si.removed_at IS NULL AND sp.state IN ('future', 'active')
-             ORDER BY CASE sp.state WHEN 'active' THEN 0 ELSE 1 END, sp.id LIMIT 1",
-            [membership_key],
-            |row| {
-                Ok(SprintReference {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    state: row.get(2)?,
-                })
-            },
-        )
-        .optional()?;
-    let mut statement = connection.prepare(
-        "SELECT sp.id FROM sprint_issues si JOIN sprints sp ON sp.id = si.sprint_id
-         WHERE si.issue_key = ?1 AND si.removed_at IS NULL AND sp.state = 'closed' ORDER BY sp.id",
-    )?;
-    let closed = statement.query_map([membership_key], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?;
-    Ok((open, closed))
+             WHERE si.removed_at IS NULL AND si.issue_key IN ({placeholders})
+             ORDER BY si.issue_key, CASE sp.state WHEN 'active' THEN 0 WHEN 'future' THEN 1 ELSE 2 END, sp.id"
+        );
+        let mut statement = connection.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(keys), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                SprintReference {
+                    id: row.get(1)?,
+                    name: row.get(2)?,
+                    state: row.get(3)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (membership_key, sprint) = row?;
+            let values = memberships.entry(membership_key).or_default();
+            match sprint.state.as_str() {
+                "active" | "future" if values.sprint.is_none() => values.sprint = Some(sprint),
+                "closed" => values.closed_sprints.push(sprint.id),
+                _ => {}
+            }
+        }
+    }
+    Ok(issue_memberships
+        .into_iter()
+        .map(|(issue_key, membership_key)| {
+            let values = memberships.get(&membership_key).cloned().unwrap_or_default();
+            (issue_key, values)
+        })
+        .collect())
 }
 
 fn raw_sprint(connection: &Connection, id: i64) -> AppResult<RawSprint> {

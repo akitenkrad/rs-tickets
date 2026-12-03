@@ -12,6 +12,7 @@ use crate::query;
 
 use super::Store;
 use super::issues::LinkView;
+use super::sprints::{SprintReference, issue_sprints};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ListIssue {
@@ -34,6 +35,8 @@ pub struct ListIssue {
     pub story_points: Option<f64>,
     pub labels: Vec<String>,
     pub links: Vec<LinkView>,
+    pub sprint: Option<SprintReference>,
+    pub closed_sprints: Vec<i64>,
     pub created: String,
     pub updated: String,
     pub resolved: Option<String>,
@@ -122,6 +125,8 @@ pub struct PickIssue {
     pub issue_type: String,
     pub status: String,
     pub category: String,
+    pub sprint: Option<SprintReference>,
+    pub closed_sprints: Vec<i64>,
 }
 
 #[derive(Clone)]
@@ -279,28 +284,46 @@ impl Store {
     }
 
     pub fn pick_issues(&self, text: &str, limit: usize) -> AppResult<PickView> {
-        let sql = "SELECT i.key, i.summary, i.issue_type, i.status, s.category
+        let sql = "SELECT i.key, i.summary, i.issue_type, i.status, s.category, i.parent_key, it.hierarchy
                    FROM issues i
+                   JOIN issue_types it ON it.project_key = i.project_key AND it.name = i.issue_type
                    JOIN statuses s ON s.project_key = i.project_key AND s.name = i.status
                    WHERE i.archived_at IS NULL
                      AND (SUBSTR(LOWER(i.key), 1, LENGTH(?1)) = LOWER(?1) OR INSTR(LOWER(i.summary), LOWER(?1)) > 0)
                    ORDER BY (s.category = 'done') ASC, i.updated_at DESC, i.project_key ASC, i.seq ASC
                    LIMIT ?2";
         let mut statement = self.connection().prepare(sql)?;
-        let issues = statement
+        let mut issues = statement
             .query_map(params![text, limit as i64], |row| {
-                Ok(PickIssue {
-                    key: row.get(0)?,
-                    summary: row.get(1)?,
-                    issue_type: row.get(2)?,
-                    status: row.get(3)?,
-                    category: row.get(4)?,
-                })
+                Ok((
+                    PickIssue {
+                        key: row.get(0)?,
+                        summary: row.get(1)?,
+                        issue_type: row.get(2)?,
+                        status: row.get(3)?,
+                        category: row.get(4)?,
+                        sprint: None,
+                        closed_sprints: Vec::new(),
+                    },
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, i64>(6)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        let mut sprint_values = issue_sprints(
+            self.connection(),
+            issues
+                .iter()
+                .map(|(issue, parent, hierarchy)| (issue.key.as_str(), parent.as_deref(), *hierarchy)),
+        )?;
+        for (issue, _, _) in &mut issues {
+            let values = sprint_values.remove(&issue.key).unwrap_or_default();
+            issue.sprint = values.sprint;
+            issue.closed_sprints = values.closed_sprints;
+        }
         Ok(PickView {
             schema: "rs-tickets.pick/v1",
-            issues,
+            issues: issues.into_iter().map(|(issue, _, _)| issue).collect(),
         })
     }
 
@@ -351,6 +374,8 @@ fn query_issue_rows(connection: &Connection, sql: &str, values: &[rusqlite::type
                 story_points: row.get(13)?,
                 labels: Vec::new(),
                 links: Vec::new(),
+                sprint: None,
+                closed_sprints: Vec::new(),
                 created: row.get(14)?,
                 updated: row.get(15)?,
                 resolved: row.get(16)?,
@@ -409,7 +434,14 @@ fn enrich_issues(connection: &Connection, issues: &mut [ListIssue]) -> AppResult
             });
         }
     }
+    let mut sprint_values = issue_sprints(
+        connection,
+        issues.iter().map(|issue| (issue.key.as_str(), issue.parent.as_deref(), issue.hierarchy)),
+    )?;
     for issue in issues {
+        let values = sprint_values.remove(&issue.key).unwrap_or_default();
+        issue.sprint = values.sprint;
+        issue.closed_sprints = values.closed_sprints;
         issue
             .links
             .sort_by(|left, right| (&left.link_type, &left.key).cmp(&(&right.link_type, &right.key)));

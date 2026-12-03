@@ -235,7 +235,8 @@ impl Store {
         links.sort_by(|left, right| (&left.link_type, &left.key).cmp(&(&right.link_type, &right.key)));
         let comments = include_comments.then(|| comments(&self.connection, key)).transpose()?;
         let history = include_history.then(|| history(&self.connection, key)).transpose()?;
-        let (sprint, closed_sprints) = issue_sprints(&self.connection, key, raw.parent.as_deref(), raw.hierarchy)?;
+        let mut sprint_values = issue_sprints(&self.connection, std::iter::once((key, raw.parent.as_deref(), raw.hierarchy)))?;
+        let sprint_values = sprint_values.remove(key).unwrap_or_default();
         Ok(IssueView {
             schema: "rs-tickets.issue/v1",
             key: raw.key,
@@ -256,8 +257,8 @@ impl Store {
             story_points: raw.points,
             labels,
             links,
-            sprint,
-            closed_sprints,
+            sprint: sprint_values.sprint,
+            closed_sprints: sprint_values.closed_sprints,
             created: raw.created,
             updated: raw.updated,
             resolved: raw.resolved,

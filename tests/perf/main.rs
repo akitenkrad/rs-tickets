@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use rs_tickets::store::Store;
 use rs_tickets::store::issues::CreateIssueInput;
+use rs_tickets::store::sprints::CreateSprintInput;
 use tempfile::TempDir;
 
 #[test]
@@ -15,8 +16,9 @@ fn list_four_thousand_issues_with_dashboard_query() {
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
     store.create_project("MYTASK", "MYTASK", "perf").unwrap();
+    let mut sprint_issue_keys = Vec::new();
     for index in 0..4_000 {
-        store
+        let issue = store
             .create_issue(
                 CreateIssueInput {
                     project: "MYTASK".to_owned(),
@@ -33,7 +35,23 @@ fn list_four_thousand_issues_with_dashboard_query() {
                 "perf",
             )
             .unwrap();
+        if index % 10 == 0 {
+            sprint_issue_keys.push(issue.key);
+        }
     }
+    let sprint = store
+        .create_sprint(
+            CreateSprintInput {
+                project: "MYTASK".to_owned(),
+                name: Some("Performance sprint".to_owned()),
+                start: None,
+                end: None,
+                goal: None,
+            },
+            "perf",
+        )
+        .unwrap();
+    store.add_to_sprint(sprint.sprint.id, &sprint_issue_keys, "perf").unwrap();
     drop(store);
 
     // macOS のテストプロセスからの初回 spawn にだけ掛かる準備時間を測定対象から外す．

@@ -32,7 +32,7 @@
 
 | オブジェクト | キーと型 | NULL を許す項目 |
 |---|---|---|
-| 一覧の課題 | 課題から `description` と条件つき展開を除き，`due_state: string` を追加 | `parent`，`priority`，`start`，`due`，`story_points`，`sprint`，`resolved`，`archived` |
+| 一覧の課題 | 課題から `description` と条件つき展開を除き，`due_state: string` を追加．サブタスクの `sprint` は親に従い，現在の future または active スプリントがない場合だけ NULL．`closed_sprints` は常に整数配列 | `parent`，`priority`，`start`，`due`，`story_points`，`sprint`，`resolved`，`archived` |
 | リンク | `type: string`，`direction: string`，`verb: string`，`key: string` | 無し |
 | スプリント参照 | `id: integer`，`name: string`，`state: string` | 無し |
 | スプリント | `schema: string`，`id: integer`，`project: string`，`name: string`，`state: string`，`start: string`，`end: string`，`goal: string`，`created: string`，`completed: string`，`days_left: integer` | `start`，`end`，`completed`，`days_left` |
@@ -74,7 +74,7 @@
 | `tree/v1` | `groups` | object[] | 不可 | `{epic,extra,tasks,stats}`．`epic` は NULL 可 |
 | `stats/v1` | `by_category` | object | 不可 | `{new,indeterminate,done}` の整数件数 |
 | `stats/v1` | `pinned_open`，`due_open` | integer | 不可 | 独立した件数 |
-| `pick/v1` | `issues` | object[] | 不可 | `{key,summary,type,status,category}` |
+| `pick/v1` | `issues` | object[] | 不可 | `{key,summary,type,status,category,sprint,closed_sprints}`．スプリント値は一覧の課題と同じ規則 |
 | `transitions/v1` | `key`，`current` | string | 不可 | 課題キーと現在のステータス |
 | `transitions/v1` | `available` | object[] | 不可 | `{status,category,name}`．`name` は NULL 可 |
 

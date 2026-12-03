@@ -32,7 +32,7 @@ The first 16 rows are the P5 schemas. The final three rows document additional s
 
 | Object | Keys and types | Nullable fields |
 |---|---|---|
-| List issue | issue keys except `description` and optional expansions, plus `due_state: string` | `parent`, `priority`, `start`, `due`, `story_points`, `sprint`, `resolved`, `archived` |
+| List issue | issue keys except `description` and optional expansions, plus `due_state: string`; `sprint` follows the parent for subtasks and is null only when there is no current future or active sprint; `closed_sprints` is always an integer array | `parent`, `priority`, `start`, `due`, `story_points`, `sprint`, `resolved`, `archived` |
 | Link | `type: string`, `direction: string`, `verb: string`, `key: string` | none |
 | Sprint reference | `id: integer`, `name: string`, `state: string` | none |
 | Sprint | `schema: string`, `id: integer`, `project: string`, `name: string`, `state: string`, `start: string`, `end: string`, `goal: string`, `created: string`, `completed: string`, `days_left: integer` | `start`, `end`, `completed`, `days_left` |
@@ -74,7 +74,7 @@ Example: `{"schema":"rs-tickets.issue/v1","key":"MYTASK-1","project":"MYTASK","s
 | `tree/v1` | `groups` | object[] | no | `{epic,extra,tasks,stats}`; `epic` may be null |
 | `stats/v1` | `by_category` | object | no | `{new,indeterminate,done}` integer counts |
 | `stats/v1` | `pinned_open`, `due_open` | integer | no | independent counts |
-| `pick/v1` | `issues` | object[] | no | `{key,summary,type,status,category}` |
+| `pick/v1` | `issues` | object[] | no | `{key,summary,type,status,category,sprint,closed_sprints}`; sprint values follow the same rules as list issues |
 | `transitions/v1` | `key`, `current` | string | no | issue key and current status |
 | `transitions/v1` | `available` | object[] | no | `{status,category,name}`; `name` may be null |
 
