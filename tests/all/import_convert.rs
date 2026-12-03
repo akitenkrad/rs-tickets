@@ -90,3 +90,32 @@ fn fixture_conversion_imports_project_issues_comments_links_sprints_dates_and_hi
     assert_eq!(links.lines().count(), 1);
     assert!(links.contains(r#""source_key":"DEMO-3","target_key":"DEMO-4""#));
 }
+
+#[test]
+fn verify_counts_jira_issues_with_post_and_matches_the_converted_database() {
+    let temp = tempdir().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    fetch_demo(&mut store);
+    drop(store);
+    run(
+        &db,
+        &[
+            "import",
+            "jira",
+            "--site",
+            "example.atlassian.net",
+            "--project",
+            "DEMO",
+            "--phase",
+            "convert",
+        ],
+    );
+    let store = Store::open(&db).unwrap();
+    let report = rs_tickets::jira::verify(&store, &super::support::FixtureJiraClient, "DEMO").unwrap();
+    assert_eq!(report.jira_total, 12);
+    assert_eq!(report.database_total, 12);
+    assert_eq!(report.jira_done, 3);
+    assert_eq!(report.database_done, 3);
+    assert!(report.matches);
+}

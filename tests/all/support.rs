@@ -121,6 +121,25 @@ impl JiraClient for FixtureJiraClient {
         };
         Ok(serde_json::from_str(text).unwrap())
     }
+
+    fn post_json(&self, path: &str, body: &serde_json::Value) -> AppResult<serde_json::Value> {
+        // Jira answers GET on approximate-count with 405, so only POST with {"jql": ...} is served here.
+        if path != "/rest/api/3/search/approximate-count" {
+            return Err(AppError::Invalid(format!("unexpected fixture POST: {path}")));
+        }
+        let jql = body["jql"].as_str().unwrap_or_default();
+        let search: serde_json::Value = serde_json::from_str(include_str!("../fixtures/jira/search.json")).unwrap();
+        let issues = search["issues"].as_array().unwrap();
+        let count = match jql {
+            "project = DEMO" => issues.len(),
+            "project = DEMO AND statusCategory = Done" => issues
+                .iter()
+                .filter(|issue| issue["fields"]["status"]["statusCategory"]["key"] == "done")
+                .count(),
+            other => return Err(AppError::Invalid(format!("unexpected fixture JQL: {other}"))),
+        };
+        Ok(serde_json::json!({ "count": count }))
+    }
 }
 
 pub fn fetch_demo(store: &mut rs_tickets::store::Store) -> rs_tickets::jira::SelectedFields {

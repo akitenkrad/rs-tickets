@@ -17,6 +17,8 @@ use crate::store::Store;
 /// A replaceable Jira transport. It returns parsed JSON and never exposes credentials.
 pub trait JiraClient {
     fn get_json(&self, path: &str) -> AppResult<Value>;
+    /// POST with a JSON body. Jira's `search/approximate-count` accepts only POST (GET answers 405).
+    fn post_json(&self, path: &str, body: &Value) -> AppResult<Value>;
 }
 
 #[derive(Clone, Debug, Default)]
@@ -140,16 +142,31 @@ impl HttpJiraClient {
 #[cfg(feature = "jira-import")]
 impl JiraClient for HttpJiraClient {
     fn get_json(&self, path: &str) -> AppResult<Value> {
+        self.request(path, None)
+    }
+
+    fn post_json(&self, path: &str, body: &Value) -> AppResult<Value> {
+        self.request(path, Some(body))
+    }
+}
+
+#[cfg(feature = "jira-import")]
+impl HttpJiraClient {
+    fn request(&self, path: &str, body: Option<&Value>) -> AppResult<Value> {
         let url = format!("https://{}{}", self.site, path);
         let mut delay = 2_u64;
         for attempt in 0..=5 {
-            let result = self
-                .agent
-                .get(&url)
-                .set("Accept", "application/json")
-                .set("User-Agent", concat!("rs-tickets/", env!("CARGO_PKG_VERSION")))
-                .set("Authorization", &self.authorization)
-                .call();
+            let request = match body {
+                Some(_) => self.agent.post(&url),
+                None => self.agent.get(&url),
+            }
+            .set("Accept", "application/json")
+            .set("User-Agent", concat!("rs-tickets/", env!("CARGO_PKG_VERSION")))
+            .set("Authorization", &self.authorization);
+            let result = match body {
+                Some(body) => request.send_json(body.clone()),
+                None => request.call(),
+            };
             match result {
                 Ok(response) => {
                     return response
@@ -520,7 +537,7 @@ pub struct VerifyReport {
 
 pub fn verify(store: &Store, client: &impl JiraClient, project: &str) -> AppResult<VerifyReport> {
     let count = |jql: &str| -> AppResult<i64> {
-        let response = client.get_json(&format!("/rest/api/3/search/approximate-count?jql={}", encode(jql)))?;
+        let response = client.post_json("/rest/api/3/search/approximate-count", &serde_json::json!({ "jql": jql }))?;
         response
             .get("count")
             .and_then(Value::as_i64)
