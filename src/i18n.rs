@@ -103,6 +103,13 @@ pub struct TuiLabels {
     pub sprint_name: &'static str,
     pub burndown: &'static str,
     pub operation_failed: &'static str,
+    pub col_key: &'static str,
+    pub col_type: &'static str,
+    pub col_status: &'static str,
+    pub col_priority: &'static str,
+    pub col_due: &'static str,
+    pub col_summary: &'static str,
+    pub col_progress: &'static str,
 }
 
 pub fn tui_labels(lang: Lang) -> TuiLabels {
@@ -146,6 +153,13 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             sprint_name: "Name",
             burndown: "Burndown",
             operation_failed: "Operation failed",
+            col_key: "Key",
+            col_type: "Type",
+            col_status: "Status",
+            col_priority: "Priority",
+            col_due: "Due",
+            col_summary: "Summary",
+            col_progress: "Progress",
         },
         Lang::Ja => TuiLabels {
             title: "課題",
@@ -186,6 +200,13 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             sprint_name: "名前",
             burndown: "バーンダウン",
             operation_failed: "操作できませんでした",
+            col_key: "キー",
+            col_type: "種別",
+            col_status: "ステータス",
+            col_priority: "優先度",
+            col_due: "期限",
+            col_summary: "件名",
+            col_progress: "進捗",
         },
     }
 }

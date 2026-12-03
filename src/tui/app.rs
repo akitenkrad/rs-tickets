@@ -14,7 +14,7 @@ use crate::i18n::{self, Lang};
 use crate::snapshot;
 use crate::store::Store;
 use crate::store::issues::{CreateIssueInput, EditIssueInput, IssueView};
-use crate::store::query::{ListIssue, TreeView};
+use crate::store::query::{DescendantCategoryCounts, ListIssue, TreeView};
 use crate::store::sprints::{CreateSprintInput, SprintData};
 use crate::viz::cache::ChartImageCache;
 use crate::viz::geometry::{DateSpan, Window, gantt_window, shift_window};
@@ -277,8 +277,8 @@ impl App {
             },
             chart_images: RefCell::new(ChartImageCache::new()),
         };
-        app.rebuild_rows();
-        app.rebuild_wbs_rows();
+        app.rebuild_rows()?;
+        app.rebuild_wbs_rows()?;
         app.reload_sprints()?;
         Ok(app)
     }
@@ -362,6 +362,10 @@ impl App {
 
     pub fn wbs_window(&self) -> Window {
         self.wbs_window
+    }
+
+    pub fn wbs_progress(&self, key: &str) -> Option<ProgressCounts> {
+        self.wbs_rows.iter().find(|row| row.key == key).and_then(|row| row.progress)
     }
 
     pub fn set_graphics_detection(&mut self, detection: GraphicsDetection) {
@@ -475,9 +479,9 @@ impl App {
         match key {
             Key::Up | Key::Char('k') => self.move_selection(-1),
             Key::Down | Key::Char('j') => self.move_selection(1),
-            Key::Right | Key::Char('l') => self.expand_selected(),
+            Key::Right | Key::Char('l') => self.expand_selected()?,
             Key::Enter => self.enter_selected()?,
-            Key::Left | Key::Char('h') => self.collapse_or_parent(),
+            Key::Left | Key::Char('h') => self.collapse_or_parent()?,
             Key::Esc => {}
             Key::Char('s') => self.open_status()?,
             Key::Char('d') => self.open_dates()?,
@@ -486,11 +490,11 @@ impl App {
             Key::Char('x') => self.toggle_done()?,
             Key::Char('z') => {
                 self.expanded.clear();
-                self.rebuild_rows();
+                self.rebuild_rows()?;
             }
             Key::Char('Z') => {
                 self.expand_all();
-                self.rebuild_rows();
+                self.rebuild_rows()?;
             }
             Key::Char('r') => {
                 self.reload()?;
@@ -822,19 +826,20 @@ impl App {
         self.selected = Some(self.rows[next].key.clone());
     }
 
-    fn expand_selected(&mut self) {
-        let Some(row) = self.selected_row() else { return };
+    fn expand_selected(&mut self) -> AppResult<()> {
+        let Some(row) = self.selected_row() else { return Ok(()) };
         if row.expandable {
             self.expanded.insert(row.key.clone());
-            self.rebuild_rows();
+            self.rebuild_rows()?;
         }
+        Ok(())
     }
 
     fn enter_selected(&mut self) -> AppResult<()> {
         let Some(row) = self.selected_row().cloned() else { return Ok(()) };
         if row.expandable && !self.expanded.contains(&row.key) {
             self.expanded.insert(row.key);
-            self.rebuild_rows();
+            self.rebuild_rows()?;
             return Ok(());
         }
         self.detail = Some(self.store.issue(&row.key, true, true)?);
@@ -844,13 +849,14 @@ impl App {
         Ok(())
     }
 
-    fn collapse_or_parent(&mut self) {
-        let Some(row) = self.selected_row().cloned() else { return };
+    fn collapse_or_parent(&mut self) -> AppResult<()> {
+        let Some(row) = self.selected_row().cloned() else { return Ok(()) };
         if self.expanded.remove(&row.key) {
-            self.rebuild_rows();
+            self.rebuild_rows()?;
         } else if let Some(parent) = row.parent {
             self.selected = Some(parent);
         }
+        Ok(())
     }
 
     fn close_detail(&mut self) {
@@ -1154,7 +1160,7 @@ impl App {
                 self.query = query;
                 self.show_done = !has_done_filter(&self.query);
                 self.tree = tree;
-                self.rebuild_rows();
+                self.rebuild_rows()?;
             }
             Err(error) => self.status = Some(error.render(false, self.lang)),
         }
@@ -1164,8 +1170,8 @@ impl App {
     fn reload(&mut self) -> AppResult<()> {
         let selected = self.selected.clone();
         self.tree = self.store.issue_tree(&self.query, None, false)?;
-        self.rebuild_rows();
-        self.rebuild_wbs_rows();
+        self.rebuild_rows()?;
+        self.rebuild_wbs_rows()?;
         self.reload_sprints()?;
         if selected.as_ref().is_some_and(|key| self.rows.iter().any(|row| &row.key == key)) {
             self.selected = selected;
@@ -1180,7 +1186,8 @@ impl App {
         Ok(())
     }
 
-    fn rebuild_rows(&mut self) {
+    fn rebuild_rows(&mut self) -> AppResult<()> {
+        let progress = self.store.descendant_category_counts(&self.progress_parent_keys())?;
         let mut rows = Vec::new();
         for group in &self.tree.groups {
             if let Some(epic) = &group.epic {
@@ -1188,12 +1195,7 @@ impl App {
                     epic,
                     0,
                     !group.tasks.is_empty(),
-                    Some(progress_counts(
-                        group
-                            .tasks
-                            .iter()
-                            .flat_map(|task| std::iter::once(&task.issue).chain(task.subtasks.iter())),
-                    )),
+                    progress.get(&epic.key).copied().map(progress_counts),
                 ));
                 if !self.expanded.contains(&epic.key) {
                     continue;
@@ -1205,7 +1207,7 @@ impl App {
                     &task.issue,
                     task_depth,
                     !task.subtasks.is_empty(),
-                    Some(progress_counts(task.subtasks.iter())),
+                    progress.get(&task.issue.key).copied().map(progress_counts),
                 ));
                 if self.expanded.contains(&task.issue.key) {
                     rows.extend(task.subtasks.iter().map(|subtask| row_from_issue(subtask, task_depth + 1, false, None)));
@@ -1216,25 +1218,17 @@ impl App {
         if self.selected.as_ref().is_none_or(|key| !self.rows.iter().any(|row| &row.key == key)) {
             self.selected = self.rows.first().map(|row| row.key.clone());
         }
+        Ok(())
     }
 
-    fn rebuild_wbs_rows(&mut self) {
+    fn rebuild_wbs_rows(&mut self) -> AppResult<()> {
+        let progress = self.store.descendant_category_counts(&self.progress_parent_keys())?;
         let mut rows = Vec::new();
         let mut numbers = Vec::new();
         for (group_index, group) in self.tree.groups.iter().enumerate() {
             let top = (group_index + 1).to_string();
             if let Some(epic) = &group.epic {
-                let mut row = row_from_issue(
-                    epic,
-                    0,
-                    false,
-                    Some(progress_counts(
-                        group
-                            .tasks
-                            .iter()
-                            .flat_map(|task| std::iter::once(&task.issue).chain(task.subtasks.iter())),
-                    )),
-                );
+                let mut row = row_from_issue(epic, 0, false, progress.get(&epic.key).copied().map(progress_counts));
                 if row.start.is_none() || row.due.is_none() {
                     let dates = group
                         .tasks
@@ -1260,7 +1254,7 @@ impl App {
                     &task.issue,
                     usize::from(group.epic.is_some()),
                     false,
-                    Some(progress_counts(task.subtasks.iter())),
+                    progress.get(&task.issue.key).copied().map(progress_counts),
                 ));
                 numbers.push(middle.clone());
                 for (subtask_index, subtask) in task.subtasks.iter().enumerate() {
@@ -1272,6 +1266,21 @@ impl App {
         self.wbs_rows = rows;
         self.wbs_numbers = numbers;
         self.wbs_selected = self.wbs_selected.min(self.wbs_rows.len().saturating_sub(1));
+        Ok(())
+    }
+
+    fn progress_parent_keys(&self) -> Vec<String> {
+        self.tree
+            .groups
+            .iter()
+            .flat_map(|group| {
+                group
+                    .epic
+                    .iter()
+                    .map(|epic| epic.key.clone())
+                    .chain(group.tasks.iter().map(|task| task.issue.key.clone()))
+            })
+            .collect()
     }
 
     fn expand_all(&mut self) {
@@ -1334,16 +1343,12 @@ fn row_from_issue(issue: &ListIssue, depth: usize, expandable: bool, progress: O
     }
 }
 
-fn progress_counts<'a>(issues: impl Iterator<Item = &'a ListIssue>) -> ProgressCounts {
-    let mut counts = ProgressCounts::default();
-    for issue in issues {
-        match issue.category.as_str() {
-            "done" => counts.done += 1,
-            "indeterminate" => counts.in_progress += 1,
-            _ => counts.not_started += 1,
-        }
+fn progress_counts(counts: DescendantCategoryCounts) -> ProgressCounts {
+    ProgressCounts {
+        done: counts.done,
+        in_progress: counts.indeterminate,
+        not_started: counts.new,
     }
-    counts
 }
 
 fn active_date<'a>(start: &'a mut String, due: &'a mut String, field: DateField) -> &'a mut String {

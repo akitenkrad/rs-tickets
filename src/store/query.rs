@@ -111,6 +111,13 @@ pub struct CategoryCounts {
     pub done: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct DescendantCategoryCounts {
+    pub new: usize,
+    pub indeterminate: usize,
+    pub done: usize,
+}
+
 #[derive(Debug, Serialize)]
 pub struct PickView {
     pub schema: &'static str,
@@ -137,6 +144,52 @@ struct TreeItem {
 }
 
 impl Store {
+    pub(crate) fn descendant_category_counts(&self, parent_keys: &[String]) -> AppResult<HashMap<String, DescendantCategoryCounts>> {
+        if parent_keys.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let placeholders = (1..=parent_keys.len()).map(|index| format!("?{index}")).collect::<Vec<_>>().join(", ");
+        let sql = format!(
+            "WITH RECURSIVE requested(root_key, root_hierarchy) AS (
+                 SELECT i.key, it.hierarchy
+                 FROM issues i
+                 JOIN issue_types it ON it.project_key = i.project_key AND it.name = i.issue_type
+                 WHERE i.key IN ({placeholders})
+             ), descendants(root_key, root_hierarchy, issue_key, depth) AS (
+                 SELECT requested.root_key, requested.root_hierarchy, child.key, 1
+                 FROM requested
+                 JOIN issues child ON child.parent_key = requested.root_key
+                 UNION ALL
+                 SELECT descendants.root_key, descendants.root_hierarchy, child.key, descendants.depth + 1
+                 FROM descendants
+                 JOIN issues child ON child.parent_key = descendants.issue_key
+                 WHERE descendants.root_hierarchy = 1 AND descendants.depth < 2
+             )
+             SELECT descendants.root_key, statuses.category, COUNT(*)
+             FROM descendants
+             JOIN issues ON issues.key = descendants.issue_key
+             JOIN statuses ON statuses.project_key = issues.project_key AND statuses.name = issues.status
+             GROUP BY descendants.root_key, statuses.category"
+        );
+        let mut statement = self.connection().prepare(&sql)?;
+        let rows = statement
+            .query_map(params_from_iter(parent_keys.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut counts = HashMap::<String, DescendantCategoryCounts>::new();
+        for (key, category, count) in rows {
+            let count = usize::try_from(count).map_err(|_| AppError::Internal(format!("negative descendant count for {key}")))?;
+            let entry = counts.entry(key).or_default();
+            match category.as_str() {
+                "done" => entry.done += count,
+                "indeterminate" => entry.indeterminate += count,
+                _ => entry.new += count,
+            }
+        }
+        Ok(counts)
+    }
+
     pub fn list_issues(&self, jql: &str, limit: Option<usize>, include_archived: bool) -> AppResult<ListView> {
         let parsed = query::parse(jql)?;
         let compiled = query::compile(&parsed, clock::now()?)?;

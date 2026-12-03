@@ -11,6 +11,13 @@ use term_graphics::image_cache::{ImageRegions, place_image};
 
 use super::app::{App, CreateField, DateField, Modal, Row, Screen, SprintChoiceKind, SprintCreateField};
 
+const TREE_WIDTH: usize = 20;
+const TYPE_WIDTH: usize = 9;
+const STATUS_WIDTH: usize = 13;
+const PRIORITY_WIDTH: usize = 7;
+const DUE_WIDTH: usize = 11;
+const PROGRESS_IMAGE_COLUMNS: u16 = 10;
+
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
     let [header, content, footer] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(2)]).areas(frame.area());
     draw_header(frame, app, header);
@@ -352,23 +359,45 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn draw_list(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let width = usize::from(area.width);
+    let header_height = area.height.min(1);
+    let header_area = Rect::new(area.x, area.y, area.width, header_height);
+    let rows_area = Rect::new(
+        area.x,
+        area.y.saturating_add(header_height),
+        area.width,
+        area.height.saturating_sub(header_height),
+    );
+    frame.render_widget(
+        Paragraph::new(Line::styled(
+            format_list_header(app, usize::from(header_area.width)),
+            Style::new().fg(Color::DarkGray).add_modifier(Modifier::BOLD),
+        )),
+        header_area,
+    );
+
+    let width = usize::from(rows_area.width);
+    let selected = app
+        .selected_key()
+        .and_then(|key| app.rows().iter().position(|row| row.key == key))
+        .unwrap_or(0);
+    let height = usize::from(rows_area.height);
+    let offset = selected.saturating_sub(height.saturating_sub(1));
     let lines = if app.rows().is_empty() {
         vec![Line::styled(i18n::tui_labels(app.lang).no_items, Style::new().fg(Color::DarkGray))]
     } else {
-        let selected = app
-            .selected_key()
-            .and_then(|key| app.rows().iter().position(|row| row.key == key))
-            .unwrap_or(0);
-        let height = usize::from(area.height);
-        let offset = selected.saturating_sub(height.saturating_sub(1));
         app.rows()
             .iter()
             .skip(offset)
             .take(height)
             .map(|row| {
                 let selected = app.selected_key() == Some(row.key.as_str());
-                let text = truncate_to_width(&format_row(app, row, selected), width);
+                let image_columns = PROGRESS_IMAGE_COLUMNS.min(rows_area.width);
+                let text_width = if images_enabled(app) && row_progress(row).is_some() {
+                    width.saturating_sub(usize::from(image_columns).saturating_add(1))
+                } else {
+                    width
+                };
+                let text = truncate_to_width(&format_row(app, row, selected), text_width);
                 let mut style = match row.due_state {
                     "overdue" => Style::new().fg(Color::Red),
                     "today" => Style::new().fg(Color::Yellow),
@@ -381,24 +410,19 @@ fn draw_list(frame: &mut Frame<'_>, app: &App, area: Rect) {
             })
             .collect()
     };
-    frame.render_widget(Paragraph::new(lines), area);
-    let selected = app
-        .selected_key()
-        .and_then(|key| app.rows().iter().position(|row| row.key == key))
-        .unwrap_or(0);
-    let offset = selected.saturating_sub(usize::from(area.height).saturating_sub(1));
+    frame.render_widget(Paragraph::new(lines), rows_area);
     let today = crate::clock::today().unwrap_or(chrono::NaiveDate::MIN);
     let mut cache = app.chart_images.borrow_mut();
     let mut regions = ImageRegions::new();
-    for (line, row) in app.rows().iter().skip(offset).take(usize::from(area.height)).enumerate() {
-        let Some(counts) = row.progress.filter(|counts| counts.done + counts.in_progress + counts.not_started > 0) else {
+    for (line, row) in app.rows().iter().skip(offset).take(height).enumerate() {
+        let Some(counts) = row_progress(row) else {
             continue;
         };
-        let columns = 10_u16.min(area.width);
+        let columns = PROGRESS_IMAGE_COLUMNS.min(rows_area.width);
         if let Some(protocol) = cache.progress_protocol(&app.graphics_detection, (row.key.clone(), row.version), counts, today, columns) {
             let image_area = Rect::new(
-                area.x + area.width.saturating_sub(columns),
-                area.y + u16::try_from(line).unwrap_or(u16::MAX),
+                rows_area.x + rows_area.width.saturating_sub(columns),
+                rows_area.y.saturating_add(u16::try_from(line).unwrap_or(u16::MAX)),
                 columns,
                 1,
             );
@@ -408,12 +432,6 @@ fn draw_list(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn format_row(app: &App, row: &Row, selected: bool) -> String {
-    const TREE_WIDTH: usize = 20;
-    const TYPE_WIDTH: usize = 9;
-    const STATUS_WIDTH: usize = 13;
-    const PRIORITY_WIDTH: usize = 7;
-    const DUE_WIDTH: usize = 11;
-
     let cursor = if selected { ">" } else { " " };
     let branch = if row.expandable {
         if app.is_expanded(&row.key) { "▼" } else { "▶" }
@@ -433,15 +451,44 @@ fn format_row(app: &App, row: &Row, selected: bool) -> String {
     let status = pad_to_width(&format!("{pinned}{}", row.status), STATUS_WIDTH);
     let priority = pad_to_width(priority, PRIORITY_WIDTH);
     let due = pad_to_width(&format!("{due_mark}{due}"), DUE_WIDTH);
-    let progress = row
-        .progress
-        .filter(|counts| counts.done + counts.in_progress + counts.not_started > 0)
-        .map_or_else(String::new, |counts| {
-            let total = counts.done + counts.in_progress + counts.not_started;
+    let progress = row_progress(row).map_or_else(String::new, |counts| {
+        let total = counts.done + counts.in_progress + counts.not_started;
+        if images_enabled(app) {
+            format!(" {}/{total}", counts.done)
+        } else {
             let bar = crate::viz::progress::render_progress_text(counts, 10);
             format!(" {}/{total} {bar}", counts.done)
-        });
+        }
+    });
     format!("{cursor}{tree} {issue_type} {status} {priority} {due}  {}{progress}", row.summary)
+}
+
+fn format_list_header(app: &App, width: usize) -> String {
+    let labels = i18n::tui_labels(app.lang);
+    let base = format!(
+        " {} {} {} {}{}  {}",
+        pad_to_width(labels.col_key, TREE_WIDTH),
+        pad_to_width(labels.col_type, TYPE_WIDTH),
+        pad_to_width(labels.col_status, STATUS_WIDTH),
+        pad_to_width(labels.col_priority, PRIORITY_WIDTH + 1),
+        pad_to_width(labels.col_due, DUE_WIDTH),
+        labels.col_summary,
+    );
+    if images_enabled(app) {
+        let progress_column = width.saturating_sub(width.min(usize::from(PROGRESS_IMAGE_COLUMNS)));
+        let left = pad_to_width(&base, progress_column.saturating_sub(1));
+        truncate_to_width(&format!("{left} {}", labels.col_progress), width)
+    } else {
+        truncate_to_width(&format!("{base}  {}", labels.col_progress), width)
+    }
+}
+
+fn images_enabled(app: &App) -> bool {
+    app.graphics_detection.mode != term_graphics::graphics::GraphicsMode::Off && app.graphics_detection.cell_pixels.is_some()
+}
+
+fn row_progress(row: &Row) -> Option<crate::viz::progress::ProgressCounts> {
+    row.progress.filter(|counts| counts.done + counts.in_progress + counts.not_started > 0)
 }
 
 fn category_style(category: &str) -> Style {

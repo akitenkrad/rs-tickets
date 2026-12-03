@@ -248,7 +248,10 @@ fn list_detail_sprint_and_wbs_keep_columns_and_borders_at_110_and_80_cells() {
         assert_eq!(find_ascii(&wbs, width, short, "MYTASK"), find_ascii(&wbs, width, long, "MYTASK"));
         assert_eq!(find_symbol(&wbs, width, short, "J"), find_symbol(&wbs, width, long, "日"));
         let month_header = (48..width).map(|x| wbs[(x, 2)].symbol()).collect::<String>();
-        for label in month_header.split_whitespace() {
+        let starts = month_header.match_indices("20").map(|(start, _)| start).collect::<Vec<_>>();
+        for (index, start) in starts.iter().copied().enumerate() {
+            let end = starts.get(index + 1).copied().unwrap_or(month_header.len());
+            let label = month_header[start..end].trim();
             let (year, month) = label
                 .split_once('/')
                 .unwrap_or_else(|| panic!("partial month label {label:?}: {month_header:?}"));

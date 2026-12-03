@@ -2,7 +2,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use tempfile::TempDir;
-use term_graphics::graphics::GraphicsPreference;
+use term_graphics::graphics::{CellPixels, GraphicsDetection, GraphicsMode, GraphicsPreference, GraphicsReason};
 
 use rs_tickets::i18n::Lang;
 use rs_tickets::store::Store;
@@ -114,6 +114,23 @@ fn ascii_column(buffer: &Buffer, width: u16, y: u16, needle: &str) -> Option<u16
     })
 }
 
+fn text_column(buffer: &Buffer, width: u16, y: u16, needle: &str) -> Option<u16> {
+    (0..width).find(|&x| {
+        let mut column = x;
+        for character in needle.chars() {
+            if column >= width || buffer[(column, y)].symbol() != character.to_string() {
+                return false;
+            }
+            column += u16::try_from(unicode_width::UnicodeWidthChar::width(character).unwrap_or(0)).unwrap();
+        }
+        true
+    })
+}
+
+fn buffer_line(buffer: &Buffer, width: u16, y: u16) -> String {
+    (0..width).map(|x| buffer[(x, y)].symbol()).collect()
+}
+
 fn row_with(buffer: &Buffer, width: u16, height: u16, needle: &str) -> u16 {
     (0..height)
         .find(|&y| ascii_column(buffer, width, y, needle).is_some())
@@ -124,6 +141,220 @@ fn type_text(app: &mut App, text: &str) {
     for character in text.chars() {
         app.handle_key(Key::Char(character)).unwrap();
     }
+}
+
+#[test]
+fn list_headings_align_with_issue_columns_in_english_and_japanese() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "My tasks", "test").unwrap();
+    store.pin_status("MYTASK", "To Do", true, "test").unwrap();
+    store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Aligned summary".into(),
+                parent: None,
+                priority: Some("High".into()),
+                start: None,
+                due: Some(rs_tickets::clock::today().unwrap().to_string()),
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    drop(store);
+
+    for (lang, headings) in [
+        (Lang::En, ["Key", "Type", "Status", "Priority", "Due", "Summary", "Progress"]),
+        (Lang::Ja, ["キー", "種別", "ステータス", "優先度", "期限", "件名", "進捗"]),
+    ] {
+        let app = App::open_with_editor(&db, Some("project = MYTASK".into()), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap();
+        let width = 110;
+        let buffer = draw_buffer(&app, width, 12);
+        let heading_row = 2;
+        let issue_row = row_with(&buffer, width, 12, "MYTASK-1");
+        let heading_columns = headings.map(|heading| {
+            ascii_column(&buffer, width, heading_row, heading)
+                .or_else(|| text_column(&buffer, width, heading_row, heading))
+                .unwrap_or_else(|| panic!("missing heading {heading:?}"))
+        });
+
+        assert_eq!(&heading_columns[..6], &[1, 22, 32, 46, 54, 67]);
+        assert_eq!(text_column(&buffer, width, issue_row, "·"), Some(1));
+        assert_eq!(ascii_column(&buffer, width, issue_row, "Task"), Some(22));
+        assert_eq!(buffer[(32, issue_row)].symbol(), "▶");
+        assert_eq!(ascii_column(&buffer, width, issue_row, "High"), Some(46));
+        assert_eq!(buffer[(54, issue_row)].symbol(), "*");
+        assert_eq!(ascii_column(&buffer, width, issue_row, "Aligned summary"), Some(67));
+        assert!(heading_columns[6] > heading_columns[5]);
+        assert_eq!(buffer[(heading_columns[0], heading_row)].fg, ratatui::style::Color::DarkGray);
+        assert!(
+            buffer[(heading_columns[0], heading_row)]
+                .modifier
+                .contains(ratatui::style::Modifier::BOLD)
+        );
+    }
+}
+
+#[test]
+fn empty_list_still_draws_column_headings() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    Store::open(&db).unwrap();
+    let app = App::open_with_editor(&db, Some(String::new()), GraphicsPreference::Off, Lang::En, Box::new(NoopEditor)).unwrap();
+
+    let screen = render(&app, 90, 12);
+    assert!(screen.contains("Key"), "{screen}");
+    assert!(screen.contains("No issues"), "{screen}");
+}
+
+#[test]
+fn progress_includes_done_subtasks_excluded_by_the_search() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "My tasks", "test").unwrap();
+    let epic = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Epic".into(),
+                summary: "Epic".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let task = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Task with filtered children".into(),
+                parent: Some(epic.key),
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    for (index, status) in ["Done", "Done", "In Progress"].into_iter().enumerate() {
+        let child = store
+            .create_issue(
+                CreateIssueInput {
+                    project: "MYTASK".into(),
+                    issue_type: "Subtask".into(),
+                    summary: format!("Child {index}"),
+                    parent: Some(task.key.clone()),
+                    priority: None,
+                    start: None,
+                    due: None,
+                    points: None,
+                    labels: vec![],
+                    description: String::new(),
+                },
+                "test",
+            )
+            .unwrap();
+        store.transition_issue(&child.key, status, Some(child.version), "test").unwrap();
+    }
+    drop(store);
+
+    let mut app = App::open_with_editor(&db, None, GraphicsPreference::Off, Lang::En, Box::new(NoopEditor)).unwrap();
+    assert!(app.query().contains("statusCategory != Done"));
+    app.handle_key(Key::Char('Z')).unwrap();
+    let width = 120;
+    let buffer = draw_buffer(&app, width, 16);
+    let task_row = row_with(&buffer, width, 16, &task.key);
+    let line = buffer_line(&buffer, width, task_row);
+    assert!(line.contains("2/3"), "{line}");
+}
+
+#[test]
+fn progress_text_bar_is_only_used_without_image_graphics() {
+    let (_temp, mut app) = fixture();
+    let width = 110;
+    let text_buffer = draw_buffer(&app, width, 14);
+    let row = row_with(&text_buffer, width, 14, "MYTASK-1");
+    let text_line = buffer_line(&text_buffer, width, row);
+    assert!(text_line.contains("0/2"), "{text_line}");
+    assert!(text_line.contains('░'), "{text_line}");
+
+    app.set_graphics_detection(GraphicsDetection {
+        mode: GraphicsMode::Kitty,
+        cell_pixels: Some(CellPixels::new(10, 20)),
+        reason: GraphicsReason::Explicit(GraphicsMode::Kitty),
+    });
+    let image_buffer = draw_buffer(&app, width, 14);
+    let row = row_with(&image_buffer, width, 14, "MYTASK-1");
+    let image_line = buffer_line(&image_buffer, width, row);
+    assert!(image_line.contains("0/2"), "{image_line}");
+    assert!(
+        !image_line.contains('█') && !image_line.contains('▓') && !image_line.contains('░'),
+        "{image_line}"
+    );
+    assert_eq!(ascii_column(&image_buffer, width, 2, "Progress"), Some(width - 10));
+}
+
+#[test]
+fn selected_last_issue_remains_visible_below_the_heading() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "My tasks", "test").unwrap();
+    for index in 1..=8 {
+        store
+            .create_issue(
+                CreateIssueInput {
+                    project: "MYTASK".into(),
+                    issue_type: "Task".into(),
+                    summary: format!("Issue {index}"),
+                    parent: None,
+                    priority: None,
+                    start: None,
+                    due: None,
+                    points: None,
+                    labels: vec![],
+                    description: String::new(),
+                },
+                "test",
+            )
+            .unwrap();
+    }
+    drop(store);
+    let mut app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK ORDER BY key ASC".into()),
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    for _ in 1..8 {
+        app.handle_key(Key::Down).unwrap();
+    }
+
+    let (width, height) = (90, 9);
+    let buffer = draw_buffer(&app, width, height);
+    assert_eq!(ascii_column(&buffer, width, 2, "Key"), Some(1));
+    let selected_row = row_with(&buffer, width, height, "MYTASK-8");
+    assert!((3..height - 2).contains(&selected_row));
+    assert!(buffer[(0, selected_row)].modifier.contains(ratatui::style::Modifier::REVERSED));
 }
 
 #[test]

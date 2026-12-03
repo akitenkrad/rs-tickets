@@ -155,3 +155,62 @@ fn tab_cycles_list_sprint_and_wbs() {
     app.handle_key(Key::Tab).unwrap();
     assert!(!app.is_sprint() && !app.is_wbs());
 }
+
+#[test]
+fn wbs_progress_includes_done_subtasks_excluded_by_the_search() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    let task = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Task with filtered children".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    for (index, status) in ["Done", "Done", "In Progress"].into_iter().enumerate() {
+        let child = store
+            .create_issue(
+                CreateIssueInput {
+                    project: "MYTASK".into(),
+                    issue_type: "Subtask".into(),
+                    summary: format!("Child {index}"),
+                    parent: Some(task.key.clone()),
+                    priority: None,
+                    start: None,
+                    due: None,
+                    points: None,
+                    labels: vec![],
+                    description: String::new(),
+                },
+                "test",
+            )
+            .unwrap();
+        store.transition_issue(&child.key, status, Some(child.version), "test").unwrap();
+    }
+    drop(store);
+
+    let mut app = App::open_with_editor(&db, None, GraphicsPreference::Off, Lang::En, Box::new(NoopEditor)).unwrap();
+    assert!(app.query().contains("statusCategory != Done"));
+    app.handle_key(Key::Char('3')).unwrap();
+
+    assert_eq!(
+        app.wbs_progress(&task.key),
+        Some(rs_tickets::viz::progress::ProgressCounts {
+            done: 2,
+            in_progress: 1,
+            not_started: 0,
+        })
+    );
+}
