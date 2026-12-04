@@ -6,6 +6,7 @@ use rs_tickets::viz::cache::ChartImageCache;
 use rs_tickets::viz::gantt::{GanttItem, bar_vertical_range, render_gantt};
 use rs_tickets::viz::geometry::Window;
 use rs_tickets::viz::palette;
+use rs_tickets::viz::progress::ProgressCounts;
 
 fn day(value: &str) -> NaiveDate {
     NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap()
@@ -184,6 +185,35 @@ fn image_cache_key_reuses_unchanged_issues_and_changes_for_version_or_today() {
     assert_eq!(cache.build_count(), 2);
     assert!(cache.gantt_protocol(&detection, &items, window, day("2026-08-16"), 30, 1).is_some());
     assert_eq!(cache.build_count(), 3);
+}
+
+#[test]
+fn progress_images_for_a_full_screen_are_built_once_and_reused_on_the_next_frame() {
+    // One progress bar per row of a tall list. A cache smaller than the screen
+    // used to drop everything when full, so every frame rebuilt and resent all
+    // images, which made the bars flicker.
+    let detection = GraphicsDetection {
+        mode: GraphicsMode::Kitty,
+        cell_pixels: Some(CellPixels::new(10, 20)),
+        reason: GraphicsReason::Explicit(GraphicsMode::Kitty),
+    };
+    let mut cache = ChartImageCache::new();
+    let counts = ProgressCounts {
+        done: 1,
+        in_progress: 1,
+        not_started: 1,
+    };
+    let rows = 120;
+    for _frame in 0..3 {
+        for row in 0..rows {
+            assert!(
+                cache
+                    .progress_protocol(&detection, (format!("A-{row}"), 1), counts, day("2026-08-15"), 10)
+                    .is_some()
+            );
+        }
+    }
+    assert_eq!(cache.build_count(), rows);
 }
 
 #[test]

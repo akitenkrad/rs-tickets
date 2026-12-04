@@ -41,9 +41,16 @@ impl Default for ChartImageCache {
     }
 }
 
+/// Enough images for one progress bar per row of a tall terminal plus the
+/// charts. `ImageCache` drops every entry once it is full, so a limit below the
+/// number of images on screen rebuilds and resends all of them on every frame.
+const IMAGE_LIMIT: usize = 512;
+
 impl ChartImageCache {
     pub fn new() -> Self {
-        Self { images: ImageCache::new(8) }
+        Self {
+            images: ImageCache::new(IMAGE_LIMIT),
+        }
     }
 
     pub fn build_count(&self) -> usize {
