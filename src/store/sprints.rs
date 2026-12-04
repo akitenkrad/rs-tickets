@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use chrono::{DateTime, Datelike as _, Duration, Local, NaiveDate};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params, params_from_iter};
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
@@ -441,6 +442,7 @@ impl Store {
             .ok_or_else(|| AppError::Invalid("sprint has no start date".to_owned()))?;
         let end = sprint.end.as_deref().map(parse_date).transpose()?.unwrap_or(today).min(today);
         let memberships = sprint_memberships(&self.connection, id)?;
+        let status_categories = status_categories(&self.connection, &sprint.project)?;
         let mut days = Vec::new();
         let mut day = start;
         while day <= end {
@@ -450,7 +452,7 @@ impl Store {
                 .collect::<Vec<_>>();
             let mut done = 0;
             for membership in &active {
-                if issue_category_at(&self.connection, &membership.issue_key, day)? == "done" {
+                if issue_category_at(&self.connection, &membership.issue_key, day, &status_categories)? == "done" {
                     done += 1;
                 }
             }
@@ -686,11 +688,9 @@ fn timestamp_date(value: &str) -> AppResult<NaiveDate> {
         .map_err(|error| AppError::Internal(format!("invalid stored timestamp {value}: {error}")))
 }
 
-fn issue_category_at(connection: &Connection, key: &str, day: NaiveDate) -> AppResult<String> {
-    let (project, current_status) = connection
-        .query_row("SELECT project_key, status FROM issues WHERE key = ?1", [key], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
+fn issue_category_at(connection: &Connection, key: &str, day: NaiveDate, status_categories: &HashMap<String, String>) -> AppResult<String> {
+    let current_status = connection
+        .query_row("SELECT status FROM issues WHERE key = ?1", [key], |row| row.get::<_, String>(0))
         .optional()?
         .ok_or_else(|| AppError::NotFound(format!("issue {key}")))?;
     let mut statement =
@@ -714,12 +714,91 @@ fn issue_category_at(connection: &Connection, key: &str, day: NaiveDate) -> AppR
         }
     }
     let status = status_at_end.or(first_after).unwrap_or(current_status);
-    connection
+    Ok(status_category(status_categories, &status).to_owned())
+}
+
+fn status_category<'a>(status_categories: &'a HashMap<String, String>, status: &str) -> &'a str {
+    status_categories.get(status).map(String::as_str).unwrap_or("new")
+}
+
+fn status_categories(connection: &Connection, project: &str) -> AppResult<HashMap<String, String>> {
+    let mut categories = HashMap::new();
+    let mut statement = connection.prepare("SELECT name, category FROM statuses WHERE project_key = ?1 ORDER BY position, name")?;
+    for row in statement.query_map([project], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
+        let (name, category) = row?;
+        categories.insert(name, category);
+    }
+
+    let raw_statuses = connection
         .query_row(
-            "SELECT category FROM statuses WHERE project_key = ?1 AND name = ?2",
-            params![project, status],
-            |row| row.get(0),
+            "SELECT json FROM import_raw WHERE source = 'jira' AND entity = 'statuses' AND entity_id = ?1",
+            [project],
+            |row| row.get::<_, String>(0),
         )
-        .optional()?
-        .ok_or_else(|| AppError::Internal(format!("missing status {status} in project {project}")))
+        .optional()?;
+    let mut categories_by_id = HashMap::new();
+    if let Some(raw_statuses) = raw_statuses {
+        let value: Value = serde_json::from_str(&raw_statuses)?;
+        for status in value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|entry| entry.get("statuses").and_then(Value::as_array).into_iter().flatten())
+        {
+            if let (Some(id), Some(category)) = (
+                status.get("id").and_then(json_id),
+                status.pointer("/statusCategory/key").and_then(Value::as_str),
+            ) {
+                categories_by_id.insert(id, category.to_owned());
+            }
+        }
+    }
+
+    if categories_by_id.is_empty() {
+        return Ok(categories);
+    }
+    let mut statement = connection.prepare(
+        "SELECT raw.json FROM import_raw raw
+         JOIN issues issue ON issue.key = raw.entity_id
+         WHERE raw.source = 'jira' AND raw.entity = 'changelog' AND issue.project_key = ?1
+         ORDER BY raw.entity_id",
+    )?;
+    let changelogs = statement
+        .query_map([project], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for changelog in changelogs {
+        let value: Value = serde_json::from_str(&changelog)?;
+        for item in value
+            .get("values")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .flat_map(|history| history.get("items").and_then(Value::as_array).into_iter().flatten())
+            .filter(|item| {
+                item.get("field")
+                    .and_then(Value::as_str)
+                    .is_some_and(|field| field.eq_ignore_ascii_case("status"))
+            })
+        {
+            for (name_field, id_field) in [("fromString", "from"), ("toString", "to")] {
+                let Some(name) = item.get(name_field).and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(id) = item.get(id_field).and_then(json_id) else {
+                    continue;
+                };
+                if let Some(category) = categories_by_id.get(&id) {
+                    categories.entry(name.to_owned()).or_insert_with(|| category.clone());
+                }
+            }
+        }
+    }
+    Ok(categories)
+}
+
+fn json_id(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| value.as_i64().map(|value| value.to_string()))
 }

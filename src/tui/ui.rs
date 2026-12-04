@@ -81,7 +81,7 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let labels = i18n::tui_labels(app.lang);
-    let [card, body] = Layout::vertical([Constraint::Length(5), Constraint::Fill(1)]).areas(area);
+    let [card, body] = Layout::vertical([Constraint::Length(6), Constraint::Fill(1)]).areas(area);
     let (table, chart) = if body.width >= 100 {
         let [table, chart] = Layout::horizontal([Constraint::Percentage(66), Constraint::Fill(1)]).areas(body);
         (table, chart)
@@ -119,25 +119,43 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(card_lines).block(Block::new().borders(Borders::ALL)), card);
 
-    let mut table_lines = vec![Line::styled(
-        format!(
-            "   {} {} {} {}",
-            pad_to_width(i18n::query_labels(app.lang).key, 12),
-            pad_to_width(i18n::issue_labels(app.lang).status, 14),
-            pad_to_width(i18n::issue_labels(app.lang).due, 10),
-            labels.summary
-        ),
-        Style::new().fg(Color::DarkGray),
-    )];
-    let mut previous_parent = None::<&str>;
+    let table_block = Block::new().borders(Borders::ALL);
+    let table_inner = table_block.inner(table);
+    frame.render_widget(table_block, table);
+    let header_height = table_inner.height.min(1);
+    let header_area = Rect::new(table_inner.x, table_inner.y, table_inner.width, header_height);
+    let rows_area = Rect::new(
+        table_inner.x,
+        table_inner.y.saturating_add(header_height),
+        table_inner.width,
+        table_inner.height.saturating_sub(header_height),
+    );
+    frame.render_widget(
+        Paragraph::new(Line::styled(
+            format!(
+                "   {} {} {} {}",
+                pad_to_width(i18n::query_labels(app.lang).key, 12),
+                pad_to_width(i18n::issue_labels(app.lang).status, 14),
+                pad_to_width(i18n::issue_labels(app.lang).due, 10),
+                labels.summary
+            ),
+            Style::new().fg(Color::DarkGray),
+        )),
+        header_area,
+    );
+    let mut table_lines = Vec::new();
+    let mut selected_line = 0;
+    let mut previous_parent = None::<Option<&str>>;
     for (index, issue) in app.sprint_rows().iter().enumerate() {
-        if issue.parent.as_deref() != previous_parent {
-            previous_parent = issue.parent.as_deref();
-            let epic = previous_parent
+        if !issue.pinned && previous_parent != Some(issue.parent.as_deref()) {
+            previous_parent = Some(issue.parent.as_deref());
+            let epic = issue
+                .parent
+                .as_deref()
                 .and_then(|key| app.issue_summary(key).map(|summary| format!("{key} · {summary}")))
                 .unwrap_or_else(|| i18n::query_labels(app.lang).no_epic.to_owned());
             table_lines.push(Line::styled(
-                truncate_to_width(&format!("── {epic} "), usize::from(table.width.saturating_sub(2))),
+                truncate_to_width(&format!("── {epic} "), usize::from(rows_area.width)),
                 Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
             ));
         }
@@ -151,16 +169,27 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 pad_to_width(issue.due.as_deref().unwrap_or("-"), 10),
                 issue.summary
             ),
-            usize::from(table.width.saturating_sub(2)),
+            usize::from(rows_area.width),
         );
         let style = if index == app.sprint_selected() {
             Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
         } else {
             category_style(&issue.category)
         };
+        if index == app.sprint_selected() {
+            selected_line = table_lines.len();
+        }
         table_lines.push(Line::styled(text, style));
     }
-    frame.render_widget(Paragraph::new(table_lines).block(Block::new().borders(Borders::ALL)), table);
+    if table_lines.is_empty() {
+        table_lines.push(Line::styled(labels.no_items, Style::new().fg(Color::DarkGray)));
+    }
+    let visible_height = usize::from(rows_area.height);
+    let offset = selected_line.saturating_sub(visible_height.saturating_sub(1));
+    frame.render_widget(
+        Paragraph::new(table_lines.into_iter().skip(offset).take(visible_height).collect::<Vec<_>>()),
+        rows_area,
+    );
 
     let points = app.burndown_points();
     let inner = Rect::new(

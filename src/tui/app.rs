@@ -203,6 +203,7 @@ pub struct App {
     sprints: Vec<SprintData>,
     sprint_index: usize,
     sprint_rows: Vec<ListIssue>,
+    sprint_show_done: bool,
     sprint_selected: usize,
     sprint_sort: SprintSort,
     wbs_rows: Vec<Row>,
@@ -263,6 +264,7 @@ impl App {
             sprints: Vec::new(),
             sprint_index: 0,
             sprint_rows: Vec::new(),
+            sprint_show_done: false,
             sprint_selected: 0,
             sprint_sort: SprintSort::Key,
             wbs_rows: Vec::new(),
@@ -543,11 +545,15 @@ impl App {
             Key::Char('[') => {
                 if !self.sprints.is_empty() {
                     self.sprint_index = self.sprint_index.checked_sub(1).unwrap_or(self.sprints.len() - 1);
+                    self.sprint_selected = 0;
+                    self.reload_sprint_rows()?;
                 }
             }
             Key::Char(']') => {
                 if !self.sprints.is_empty() {
                     self.sprint_index = (self.sprint_index + 1) % self.sprints.len();
+                    self.sprint_selected = 0;
+                    self.reload_sprint_rows()?;
                 }
             }
             Key::Char('N') => {
@@ -570,6 +576,10 @@ impl App {
             Key::Char('o') => {
                 self.sprint_sort = self.sprint_sort.next();
                 self.sort_sprint_rows();
+            }
+            Key::Char('x') => {
+                self.sprint_show_done = !self.sprint_show_done;
+                self.reload_sprint_rows()?;
             }
             Key::Enter => self.enter_sprint_issue()?,
             Key::Char('r') => {
@@ -912,12 +922,25 @@ impl App {
             .and_then(|id| self.sprints.iter().position(|sprint| sprint.id == id))
             .unwrap_or(0)
             .min(self.sprints.len().saturating_sub(1));
+        self.reload_sprint_rows()?;
+        Ok(())
+    }
+
+    fn reload_sprint_rows(&mut self) -> AppResult<()> {
+        let Some(id) = self.selected_sprint_id() else {
+            self.sprint_rows.clear();
+            self.sprint_selected = 0;
+            return Ok(());
+        };
+        let today = crate::clock::today()?;
         self.sprint_rows = self
             .store
-            .list_issues(&format!("project = {project}"), None, false)?
+            .sprint(id, true)?
             .issues
+            .unwrap_or_default()
             .into_iter()
-            .filter(|issue| issue.hierarchy == 0)
+            .filter(|issue| issue.hierarchy == 0 && (self.sprint_show_done || issue.category != "done"))
+            .map(|issue| list_issue_from_view(issue, today))
             .collect();
         self.sort_sprint_rows();
         self.sprint_selected = self.sprint_selected.min(self.sprint_rows.len().saturating_sub(1));
@@ -926,14 +949,36 @@ impl App {
 
     fn sort_sprint_rows(&mut self) {
         let sort = self.sprint_sort;
-        self.sprint_rows.sort_by(|left, right| {
-            right.pinned.cmp(&left.pinned).then_with(|| match sort {
-                SprintSort::Key => left.key.cmp(&right.key),
-                SprintSort::Summary => left.summary.cmp(&right.summary).then_with(|| left.key.cmp(&right.key)),
-                SprintSort::Due => left.due.cmp(&right.due).then_with(|| left.key.cmp(&right.key)),
-                SprintSort::Status => left.status.cmp(&right.status).then_with(|| left.key.cmp(&right.key)),
-            })
-        });
+        self.sprint_rows.sort_by(|left, right| sprint_row_order(left, right, sort));
+        let mut pinned = Vec::new();
+        let mut unpinned = Vec::new();
+        for issue in self.sprint_rows.drain(..) {
+            if issue.pinned {
+                pinned.push(issue);
+            } else {
+                unpinned.push(issue);
+            }
+        }
+        let mut parents = Vec::<Option<String>>::new();
+        for issue in &unpinned {
+            if issue.parent.is_some() && !parents.contains(&issue.parent) {
+                parents.push(issue.parent.clone());
+            }
+        }
+        if unpinned.iter().any(|issue| issue.parent.is_none()) {
+            parents.push(None);
+        }
+        self.sprint_rows = pinned;
+        for parent in parents {
+            let mut index = 0;
+            while index < unpinned.len() {
+                if unpinned[index].parent == parent {
+                    self.sprint_rows.push(unpinned.remove(index));
+                } else {
+                    index += 1;
+                }
+            }
+        }
     }
 
     fn open_sprint_complete(&mut self) {
@@ -1348,6 +1393,46 @@ fn row_from_issue(issue: &ListIssue, depth: usize, expandable: bool, progress: O
         depth,
         expandable,
         progress,
+    }
+}
+
+fn list_issue_from_view(issue: IssueView, today: NaiveDate) -> ListIssue {
+    let due_state = crate::store::query::due_state(issue.due.as_deref(), today);
+    ListIssue {
+        schema: issue.schema,
+        key: issue.key,
+        project: issue.project,
+        seq: issue.seq,
+        issue_type: issue.issue_type,
+        hierarchy: issue.hierarchy,
+        parent: issue.parent,
+        summary: issue.summary,
+        status: issue.status,
+        category: issue.category,
+        pinned: issue.pinned,
+        priority: issue.priority,
+        start: issue.start,
+        due: issue.due,
+        due_state,
+        story_points: issue.story_points,
+        labels: issue.labels,
+        links: issue.links,
+        sprint: issue.sprint,
+        closed_sprints: issue.closed_sprints,
+        created: issue.created,
+        updated: issue.updated,
+        resolved: issue.resolved,
+        archived: issue.archived,
+        version: issue.version,
+    }
+}
+
+fn sprint_row_order(left: &ListIssue, right: &ListIssue, sort: SprintSort) -> std::cmp::Ordering {
+    match sort {
+        SprintSort::Key => left.key.cmp(&right.key),
+        SprintSort::Summary => left.summary.cmp(&right.summary).then_with(|| left.key.cmp(&right.key)),
+        SprintSort::Due => left.due.cmp(&right.due).then_with(|| left.key.cmp(&right.key)),
+        SprintSort::Status => left.status.cmp(&right.status).then_with(|| left.key.cmp(&right.key)),
     }
 }
 
