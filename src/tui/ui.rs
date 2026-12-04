@@ -14,7 +14,7 @@ use super::app::{App, CreateField, DateField, Modal, Row, Screen, SprintChoiceKi
 const TREE_WIDTH: usize = 20;
 const TYPE_WIDTH: usize = 9;
 const STATUS_WIDTH: usize = 13;
-const PRIORITY_WIDTH: usize = 7;
+const PRIORITY_WIDTH: usize = 8;
 const DUE_WIDTH: usize = 11;
 const PROGRESS_IMAGE_COLUMNS: u16 = 10;
 
@@ -50,7 +50,7 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
         if app.tab_screen() == screen {
             header.push(Span::styled(
                 format!(" {number} {label} "),
-                Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD),
+                Style::new().fg(Color::Cyan).add_modifier(Modifier::REVERSED | Modifier::BOLD),
             ));
         } else {
             header.push(Span::styled(number, Style::new().fg(Color::Cyan)));
@@ -662,7 +662,7 @@ fn key_help_line(help: &'static [(&'static str, &'static str)], width: usize) ->
         }
         spans.push(Span::styled(
             format!(" {key} "),
-            Style::new().fg(Color::Black).bg(Color::DarkGray).add_modifier(Modifier::BOLD),
+            Style::new().fg(Color::Gray).add_modifier(Modifier::REVERSED | Modifier::BOLD),
         ));
         spans.push(Span::styled(format!(" {description}"), Style::new().fg(Color::Gray)));
     }

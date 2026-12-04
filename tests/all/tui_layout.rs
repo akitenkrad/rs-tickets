@@ -190,11 +190,16 @@ fn assert_header_tabs(buffer: &Buffer, width: u16, lang: Lang, active: usize) {
     for (index, tab) in tabs.into_iter().enumerate() {
         let column = find_text(buffer, width, 0, tab).unwrap_or_else(|| panic!("missing tab {tab:?}: {}", line_text(buffer, width, 0)));
         if index == active {
-            assert_eq!(buffer[(column, 0)].bg, Color::Cyan, "active tab {tab:?}");
-            assert_eq!(buffer[(column, 0)].fg, Color::Black, "active tab {tab:?}");
-            assert!(buffer[(column, 0)].modifier.contains(Modifier::BOLD), "active tab {tab:?}");
+            // Reversed instead of a fixed black text colour: themes map Black
+            // close to the highlight colour and the label vanished in Ghostty.
+            assert_eq!(buffer[(column, 0)].fg, Color::Cyan, "active tab {tab:?}");
+            assert_eq!(buffer[(column, 0)].bg, Color::Reset, "active tab {tab:?}");
+            assert!(
+                buffer[(column, 0)].modifier.contains(Modifier::REVERSED | Modifier::BOLD),
+                "active tab {tab:?}"
+            );
         } else {
-            assert_ne!(buffer[(column, 0)].bg, Color::Cyan, "inactive tab {tab:?}");
+            assert!(!buffer[(column, 0)].modifier.contains(Modifier::REVERSED), "inactive tab {tab:?}");
             assert_eq!(buffer[(column, 0)].fg, Color::Cyan, "inactive tab number {tab:?}");
         }
     }
@@ -297,12 +302,14 @@ fn footer_styles_keys_and_descriptions_separately() {
     let buffer = draw(&app, width, height);
     let footer = height - 1;
     let key = find_text(&buffer, width, footer, "↑↓/jk").expect("movement key");
-    assert_eq!(buffer[(key, footer)].fg, Color::Black);
-    assert_eq!(buffer[(key, footer)].bg, Color::DarkGray);
-    assert!(buffer[(key, footer)].modifier.contains(Modifier::BOLD));
+    // Reversed so the key text takes the terminal background colour; a fixed
+    // Black on DarkGray was invisible in themes where the two are close.
+    assert_eq!(buffer[(key, footer)].fg, Color::Gray);
+    assert_eq!(buffer[(key, footer)].bg, Color::Reset);
+    assert!(buffer[(key, footer)].modifier.contains(Modifier::REVERSED | Modifier::BOLD));
     let description = find_text(&buffer, width, footer, "move").expect("movement description");
     assert_eq!(buffer[(description, footer)].fg, Color::Gray);
-    assert_ne!(buffer[(description, footer)].bg, Color::DarkGray);
+    assert!(!buffer[(description, footer)].modifier.contains(Modifier::REVERSED));
 }
 
 #[test]

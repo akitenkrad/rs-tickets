@@ -184,13 +184,22 @@ fn list_headings_align_with_issue_columns_in_english_and_japanese() {
                 .unwrap_or_else(|| panic!("missing heading {heading:?}"))
         });
 
-        assert_eq!(&heading_columns[..6], &[1, 22, 32, 46, 54, 67]);
+        assert_eq!(&heading_columns[..6], &[1, 22, 32, 46, 55, 68]);
+        // Every heading after the first must be separated from the one before
+        // it; "Priority" once ran straight into "Due".
+        for column in &heading_columns[1..6] {
+            assert_eq!(
+                buffer[(column - 1, heading_row)].symbol(),
+                " ",
+                "heading at {column} touches the previous one"
+            );
+        }
         assert_eq!(text_column(&buffer, width, issue_row, "·"), Some(1));
         assert_eq!(ascii_column(&buffer, width, issue_row, "Task"), Some(22));
         assert_eq!(buffer[(32, issue_row)].symbol(), "▶");
         assert_eq!(ascii_column(&buffer, width, issue_row, "High"), Some(46));
-        assert_eq!(buffer[(54, issue_row)].symbol(), "*");
-        assert_eq!(ascii_column(&buffer, width, issue_row, "Aligned summary"), Some(67));
+        assert_eq!(buffer[(55, issue_row)].symbol(), "*");
+        assert_eq!(ascii_column(&buffer, width, issue_row, "Aligned summary"), Some(68));
         assert!(heading_columns[6] > heading_columns[5]);
         assert_eq!(buffer[(heading_columns[0], heading_row)].fg, ratatui::style::Color::DarkGray);
         assert!(
