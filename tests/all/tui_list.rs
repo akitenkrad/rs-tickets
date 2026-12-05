@@ -1610,7 +1610,7 @@ fn filter_text_fields_accept_j_and_k_as_letters() {
 }
 
 #[test]
-fn in_progress_rows_are_drawn_in_light_blue() {
+fn in_progress_rows_are_light_blue_and_pinned_rows_light_magenta() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
@@ -1638,6 +1638,31 @@ fn in_progress_rows_are_drawn_in_light_blue() {
         )
         .unwrap();
     store.transition_issue(&issue.key, "In Progress", Some(issue.version), "test").unwrap();
+    // A pinned status (like «今日やる») gets its own colour.
+    store.pin_status("MYTASK", "To Do", true, "test").unwrap();
+    store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Doing it today".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: Some(
+                    rs_tickets::clock::today()
+                        .unwrap()
+                        .checked_add_days(chrono::Days::new(10))
+                        .unwrap()
+                        .to_string(),
+                ),
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
     drop(store);
 
     let app = App::open_with_editor(
@@ -1653,4 +1678,7 @@ fn in_progress_rows_are_drawn_in_light_blue() {
     let row = row_with(&buffer, 110, 12, "MYTASK-1");
     let column = ascii_column(&buffer, 110, row, "MYTASK-1").unwrap();
     assert_eq!(buffer[(column, row)].fg, ratatui::style::Color::LightBlue);
+    let pinned_row = row_with(&buffer, 110, 12, "MYTASK-2");
+    let pinned_column = ascii_column(&buffer, 110, pinned_row, "MYTASK-2").unwrap();
+    assert_eq!(buffer[(pinned_column, pinned_row)].fg, ratatui::style::Color::LightMagenta);
 }

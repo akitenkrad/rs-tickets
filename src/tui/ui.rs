@@ -253,7 +253,7 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
         let style = if index == app.sprint_selected() {
             Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
         } else {
-            category_style(&issue.category)
+            status_style(&issue.category, issue.pinned)
         };
         if index == app.sprint_selected() {
             selected_line = table_lines.len();
@@ -430,7 +430,7 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     ),
                     row_style,
                 ),
-                Span::styled(status, if selected { row_style } else { category_style(&row.category) }),
+                Span::styled(status, if selected { row_style } else { status_style(&row.category, row.pinned) }),
                 Span::styled(format!(" {summary}"), row_style),
             ])
         })
@@ -611,7 +611,7 @@ fn draw_list(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 let mut style = match row.due_state {
                     "overdue" => Style::new().fg(Color::Red),
                     "today" => Style::new().fg(Color::Yellow),
-                    _ => category_style(&row.category),
+                    _ => status_style(&row.category, row.pinned),
                 };
                 if selected {
                     style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
@@ -699,6 +699,15 @@ fn images_enabled(app: &App) -> bool {
 
 fn row_progress(row: &Row) -> Option<crate::viz::progress::ProgressCounts> {
     row.progress.filter(|counts| counts.done + counts.in_progress + counts.not_started > 0)
+}
+
+/// Colour of an issue's status: pinned statuses (such as «今日やる») get their own colour so they stand out
+/// from other in-progress statuses.
+fn status_style(category: &str, pinned: bool) -> Style {
+    if pinned && category != "done" {
+        return Style::new().fg(Color::LightMagenta);
+    }
+    category_style(category)
 }
 
 fn category_style(category: &str) -> Style {
