@@ -32,7 +32,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     }
     draw_footer(frame, app, footer);
     if let Some(modal) = &app.modal {
-        draw_modal(frame, app.lang, modal);
+        draw_modal(frame, app, modal);
     }
 }
 
@@ -134,12 +134,23 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let card_lines = app
         .selected_sprint()
         .map_or_else(
-            || vec![Line::styled(labels.no_items, Style::new().fg(Color::DarkGray))],
+            || vec![Line::styled(labels.no_navigable_sprints, Style::new().fg(Color::DarkGray))],
             |sprint| {
                 let (done, total) = app.selected_sprint_progress();
+                let search_marker = if app.sprint_selected_from_search() {
+                    format!(" · {}", labels.viewed_from_search)
+                } else {
+                    String::new()
+                };
                 vec![
                     Line::styled(
-                        format!("{} · {} · {}", sprint.name, i18n::sprint_state(app.lang, &sprint.state), sprint.project),
+                        format!(
+                            "{} · {} · {}{}",
+                            sprint.name,
+                            i18n::sprint_state(app.lang, &sprint.state),
+                            sprint.project,
+                            search_marker
+                        ),
                         Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
                     ),
                     Line::raw(format!(
@@ -223,7 +234,12 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
         table_lines.push(Line::styled(text, style));
     }
     if table_lines.is_empty() {
-        table_lines.push(Line::styled(labels.no_items, Style::new().fg(Color::DarkGray)));
+        let empty = if app.selected_sprint().is_some() {
+            labels.no_items
+        } else {
+            labels.no_navigable_sprints
+        };
+        table_lines.push(Line::styled(empty, Style::new().fg(Color::DarkGray)));
     }
     let visible_height = usize::from(rows_area.height);
     let offset = selected_line.saturating_sub(visible_height.saturating_sub(1));
@@ -819,10 +835,11 @@ fn key_help_pair_width((key, description): (&str, &str)) -> usize {
     unicode_width::UnicodeWidthStr::width(key) + unicode_width::UnicodeWidthStr::width(description) + 3
 }
 
-fn draw_modal(frame: &mut Frame<'_>, lang: Lang, modal: &Modal) {
+fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
+    let lang = app.lang;
     let labels = i18n::tui_labels(lang);
     let (title, lines, height) = match modal {
-        Modal::Help => (labels.key_help, labels.help_body.lines().map(Line::raw).collect::<Vec<_>>(), 16),
+        Modal::Help => (labels.key_help, labels.help_body.lines().map(Line::raw).collect::<Vec<_>>(), 17),
         Modal::Status { options, selected, .. } => (
             labels.status,
             options
@@ -898,6 +915,34 @@ fn draw_modal(frame: &mut Frame<'_>, lang: Lang, modal: &Modal) {
             vec![Line::raw(value), Line::styled(labels.search_hint, Style::new().fg(Color::DarkGray))],
             4,
         ),
+        Modal::SprintSearch { value, selected } => {
+            const VISIBLE_RESULTS: usize = 10;
+            let results = app.sprint_search_results(value);
+            let mut lines = vec![Line::raw(format!("{}: {value}", labels.sprint_search_input))];
+            if results.is_empty() {
+                lines.push(Line::styled(labels.no_matches, Style::new().fg(Color::DarkGray)));
+            } else {
+                let offset = selected.saturating_sub(VISIBLE_RESULTS.saturating_sub(1));
+                lines.extend(results.into_iter().enumerate().skip(offset).take(VISIBLE_RESULTS).map(|(index, sprint)| {
+                    let line = Line::raw(format!(
+                        "{} {} · {} · {} — {}",
+                        if index == *selected { ">" } else { " " },
+                        sprint.name,
+                        i18n::sprint_state(lang, &sprint.state),
+                        sprint.start.as_deref().unwrap_or("-"),
+                        sprint.end.as_deref().unwrap_or("-")
+                    ));
+                    if index == *selected {
+                        line.style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+                    } else {
+                        line
+                    }
+                }));
+            }
+            lines.push(Line::styled(labels.sprint_search_hint, Style::new().fg(Color::DarkGray)));
+            let height = (lines.len() as u16 + 2).clamp(5, 14);
+            (labels.sprint_search, lines, height)
+        }
         Modal::EditorSetting { value } => (
             labels.editor,
             vec![

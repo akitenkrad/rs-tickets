@@ -247,6 +247,10 @@ pub(crate) enum Modal {
     Search {
         value: String,
     },
+    SprintSearch {
+        value: String,
+        selected: usize,
+    },
     EditorSetting {
         value: String,
     },
@@ -299,7 +303,9 @@ pub struct App {
     settings_selected: usize,
     full_redraw: bool,
     sprints: Vec<SprintData>,
-    sprint_index: usize,
+    navigable_sprint_ids: Vec<i64>,
+    selected_sprint_id: Option<i64>,
+    sprint_selected_from_search: bool,
     sprint_rows: Vec<ListIssue>,
     sprint_show_done: BTreeSet<i64>,
     sprint_selected: usize,
@@ -381,7 +387,9 @@ impl App {
             settings_selected: 0,
             full_redraw: false,
             sprints: Vec::new(),
-            sprint_index: 0,
+            navigable_sprint_ids: Vec::new(),
+            selected_sprint_id: None,
+            sprint_selected_from_search: false,
             sprint_rows: Vec::new(),
             sprint_show_done: BTreeSet::new(),
             sprint_selected: 0,
@@ -498,7 +506,7 @@ impl App {
     }
 
     pub fn selected_sprint_id(&self) -> Option<i64> {
-        self.sprints.get(self.sprint_index).map(|sprint| sprint.id)
+        self.selected_sprint_id
     }
 
     pub fn wbs_window(&self) -> Window {
@@ -589,7 +597,24 @@ impl App {
     }
 
     pub(crate) fn selected_sprint(&self) -> Option<&SprintData> {
-        self.sprints.get(self.sprint_index)
+        self.selected_sprint_id.and_then(|id| self.sprints.iter().find(|sprint| sprint.id == id))
+    }
+
+    pub(crate) fn sprint_selected_from_search(&self) -> bool {
+        self.sprint_selected_from_search
+    }
+
+    pub(crate) fn sprint_search_results(&self, value: &str) -> Vec<&SprintData> {
+        let needle = value.to_lowercase();
+        self.sprints
+            .iter()
+            .filter(|sprint| {
+                needle.is_empty()
+                    || sprint.name.to_lowercase().contains(&needle)
+                    || sprint.start.as_deref().is_some_and(|date| date.to_lowercase().contains(&needle))
+                    || sprint.end.as_deref().is_some_and(|date| date.to_lowercase().contains(&needle))
+            })
+            .collect()
     }
 
     pub(crate) fn selected_sprint_progress(&self) -> (usize, usize) {
@@ -711,19 +736,13 @@ impl App {
             Key::Down | Key::Char('j') => {
                 self.sprint_selected = (self.sprint_selected + 1).min(self.sprint_rows.len().saturating_sub(1));
             }
-            Key::Char('[') => {
-                if !self.sprints.is_empty() {
-                    self.sprint_index = self.sprint_index.checked_sub(1).unwrap_or(self.sprints.len() - 1);
-                    self.sprint_selected = 0;
-                    self.reload_sprint_rows()?;
-                }
-            }
-            Key::Char(']') => {
-                if !self.sprints.is_empty() {
-                    self.sprint_index = (self.sprint_index + 1) % self.sprints.len();
-                    self.sprint_selected = 0;
-                    self.reload_sprint_rows()?;
-                }
+            Key::Char('[') => self.cycle_sprint(-1)?,
+            Key::Char(']') => self.cycle_sprint(1)?,
+            Key::Char('/') => {
+                self.modal = Some(Modal::SprintSearch {
+                    value: String::new(),
+                    selected: 0,
+                });
             }
             Key::Char('N') => {
                 self.modal = Some(Modal::SprintCreate {
@@ -959,6 +978,40 @@ impl App {
                 }
                 _ => true,
             },
+            Modal::SprintSearch { value, selected } => match key {
+                Key::Backspace => {
+                    value.pop();
+                    *selected = 0;
+                    true
+                }
+                Key::Char(character) => {
+                    value.push(character);
+                    *selected = 0;
+                    true
+                }
+                Key::Up => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                Key::Down => {
+                    let result_count = self.sprint_search_results(value).len();
+                    *selected = (*selected + 1).min(result_count.saturating_sub(1));
+                    true
+                }
+                Key::Enter => {
+                    let selected_id = self.sprint_search_results(value).get(*selected).map(|sprint| sprint.id);
+                    if let Some(id) = selected_id {
+                        self.selected_sprint_id = Some(id);
+                        self.sprint_selected_from_search = true;
+                        self.sprint_selected = 0;
+                        self.reload_sprint_rows()?;
+                        false
+                    } else {
+                        true
+                    }
+                }
+                _ => true,
+            },
             Modal::EditorSetting { value } => match key {
                 Key::Backspace => {
                     value.pop();
@@ -1048,8 +1101,10 @@ impl App {
                         Ok(created) => {
                             let id = created.sprint.id;
                             self.finish_write(Ok(()))?;
-                            if let Some(index) = self.sprints.iter().position(|sprint| sprint.id == id) {
-                                self.sprint_index = index;
+                            if self.sprints.iter().any(|sprint| sprint.id == id) {
+                                self.selected_sprint_id = Some(id);
+                                self.sprint_selected_from_search = false;
+                                self.reload_sprint_rows()?;
                             }
                         }
                         Err(error) => self.finish_write(Err(error))?,
@@ -1200,17 +1255,47 @@ impl App {
             Ok(project) => project,
             Err(_) => {
                 self.sprints.clear();
+                self.navigable_sprint_ids.clear();
+                self.selected_sprint_id = None;
+                self.sprint_selected_from_search = false;
                 self.sprint_rows.clear();
                 return Ok(());
             }
         };
         self.sprints = self.store.sprints(&project, &[])?.sprints;
-        self.sprint_index = selected_id
-            .and_then(|id| self.sprints.iter().position(|sprint| sprint.id == id))
-            .unwrap_or(0)
-            .min(self.sprints.len().saturating_sub(1));
+        self.navigable_sprint_ids = self
+            .sprints
+            .iter()
+            .filter(|sprint| matches!(sprint.state.as_str(), "active" | "future"))
+            .map(|sprint| sprint.id)
+            .collect();
+        let selected_exists = selected_id.is_some_and(|id| self.sprints.iter().any(|sprint| sprint.id == id));
+        let selected_is_navigable = selected_id.is_some_and(|id| self.navigable_sprint_ids.contains(&id));
+        if !(selected_exists && (selected_is_navigable || self.sprint_selected_from_search)) {
+            self.selected_sprint_id = self.navigable_sprint_ids.first().copied();
+            self.sprint_selected_from_search = false;
+        }
         self.reload_sprint_rows()?;
         Ok(())
+    }
+
+    fn cycle_sprint(&mut self, delta: isize) -> AppResult<()> {
+        if self.navigable_sprint_ids.is_empty() {
+            return Ok(());
+        }
+        let next = match self
+            .selected_sprint_id
+            .and_then(|id| self.navigable_sprint_ids.iter().position(|candidate| *candidate == id))
+        {
+            Some(current) if delta < 0 => current.checked_sub(1).unwrap_or(self.navigable_sprint_ids.len() - 1),
+            Some(current) => (current + 1) % self.navigable_sprint_ids.len(),
+            None if delta < 0 => self.navigable_sprint_ids.len() - 1,
+            None => 0,
+        };
+        self.selected_sprint_id = Some(self.navigable_sprint_ids[next]);
+        self.sprint_selected_from_search = false;
+        self.sprint_selected = 0;
+        self.reload_sprint_rows()
     }
 
     fn reload_sprint_rows(&mut self) -> AppResult<()> {

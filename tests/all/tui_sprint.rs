@@ -101,6 +101,59 @@ fn create_issue(store: &mut Store, issue_type: &str, summary: &str, parent: Opti
         .key
 }
 
+fn empty_sprint_fixture() -> (TempDir, std::path::PathBuf) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    fs::write(
+        temp.path().join("config.toml"),
+        format!("[snapshot]\npath = {:?}\n", temp.path().join("snapshot.json").display().to_string()),
+    )
+    .unwrap();
+    Store::open(&db).unwrap().create_project("MYTASK", "Tasks", "test").unwrap();
+    (temp, db)
+}
+
+fn open_sprint_app(db: &std::path::Path, lang: Lang) -> App {
+    let mut app = App::open_with_editor(db, Some("project = MYTASK".into()), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap();
+    app.handle_key(Key::Char('2')).unwrap();
+    app
+}
+
+fn create_sprint(store: &mut Store, name: &str, start: &str, end: &str) -> i64 {
+    store
+        .create_sprint(
+            CreateSprintInput {
+                project: "MYTASK".into(),
+                name: Some(name.into()),
+                start: Some(start.into()),
+                end: Some(end.into()),
+                goal: None,
+            },
+            "test",
+        )
+        .unwrap()
+        .sprint
+        .id
+}
+
+fn close_sprint(store: &mut Store, name: &str, start: &str, end: &str) -> i64 {
+    let id = create_sprint(store, name, start, end);
+    store.start_sprint(id, "test").unwrap();
+    store.complete_sprint(id, "backlog", "test").unwrap();
+    id
+}
+
+fn close_sprint_with_done_issue(store: &mut Store, name: &str, start: &str, end: &str, summary: &str) -> i64 {
+    let issue_key = create_issue(store, "Task", summary, None);
+    let id = create_sprint(store, name, start, end);
+    store.add_to_sprint(id, std::slice::from_ref(&issue_key), "test").unwrap();
+    store.start_sprint(id, "test").unwrap();
+    let issue = store.issue(&issue_key, false, false).unwrap();
+    store.transition_issue(&issue_key, "Done", Some(issue.version), "test").unwrap();
+    store.complete_sprint(id, "backlog", "test").unwrap();
+    id
+}
+
 #[test]
 fn sprint_screen_draws_card_issue_table_and_text_burndown_in_both_languages() {
     for lang in [Lang::En, Lang::Ja] {
@@ -361,4 +414,199 @@ fn sprint_card_draws_done_total_on_its_fourth_inner_line() {
     app.handle_key(Key::Char('2')).unwrap();
     let screen = render(&app, 110, 30);
     assert!(screen.contains("完了/全体: 0/1"), "{screen}");
+}
+
+#[test]
+fn sprint_brackets_cycle_only_active_and_future_sprints() {
+    let (_temp, db) = empty_sprint_fixture();
+    let mut store = Store::open(&db).unwrap();
+    for (index, end) in ["2026-09-07", "2026-09-14", "2026-09-21"].into_iter().enumerate() {
+        close_sprint(&mut store, &format!("終了 {}", index + 1), &format!("2026-09-{:02}", index * 7 + 1), end);
+    }
+    let active = create_sprint(&mut store, "進行中", "2026-10-01", "2026-10-07");
+    store.start_sprint(active, "test").unwrap();
+    let future_1 = create_sprint(&mut store, "予定 1", "2026-10-08", "2026-10-14");
+    let future_2 = create_sprint(&mut store, "予定 2", "2026-10-15", "2026-10-21");
+    drop(store);
+
+    let mut app = open_sprint_app(&db, Lang::Ja);
+    assert_eq!(app.selected_sprint_id(), Some(active));
+    for expected in [future_1, future_2, active] {
+        app.handle_key(Key::Char(']')).unwrap();
+        assert_eq!(app.selected_sprint_id(), Some(expected));
+    }
+    for expected in [future_2, future_1, active] {
+        app.handle_key(Key::Char('[')).unwrap();
+        assert_eq!(app.selected_sprint_id(), Some(expected));
+    }
+}
+
+#[test]
+fn sprint_default_selection_prefers_active_then_first_future() {
+    let (_active_temp, active_db) = empty_sprint_fixture();
+    let mut active_store = Store::open(&active_db).unwrap();
+    create_sprint(&mut active_store, "Future", "2026-11-08", "2026-11-14");
+    let active = create_sprint(&mut active_store, "Active", "2026-11-01", "2026-11-07");
+    active_store.start_sprint(active, "test").unwrap();
+    drop(active_store);
+    assert_eq!(open_sprint_app(&active_db, Lang::En).selected_sprint_id(), Some(active));
+
+    let (_future_temp, future_db) = empty_sprint_fixture();
+    let mut future_store = Store::open(&future_db).unwrap();
+    let later = create_sprint(&mut future_store, "Later", "2026-11-15", "2026-11-21");
+    let first = create_sprint(&mut future_store, "First", "2026-11-08", "2026-11-14");
+    drop(future_store);
+    let selected = open_sprint_app(&future_db, Lang::En).selected_sprint_id();
+    assert_eq!(selected, Some(first));
+    assert_ne!(selected, Some(later));
+}
+
+#[test]
+fn sprint_without_active_or_future_has_no_selection_and_shows_search_guidance() {
+    let (_temp, db) = empty_sprint_fixture();
+    let mut store = Store::open(&db).unwrap();
+    close_sprint(&mut store, "終了のみ", "2026-10-01", "2026-10-07");
+    drop(store);
+
+    let app = open_sprint_app(&db, Lang::Ja);
+    assert_eq!(app.selected_sprint_id(), None);
+    let screen = render(&app, 110, 30);
+    assert!(
+        screen.contains("進行中・予定のスプリントはありません．`/` で終了したスプリントを検索できます"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn sprint_search_filters_by_name_and_opens_a_closed_sprint() {
+    let (_temp, db) = empty_sprint_fixture();
+    let mut store = Store::open(&db).unwrap();
+    close_sprint(&mut store, "別の終了", "2026-09-01", "2026-09-07");
+    let closed = close_sprint_with_done_issue(&mut store, "検索対象 Alpha", "2026-10-01", "2026-10-07", "終了スプリントの課題");
+    create_sprint(&mut store, "今後の予定", "2026-12-08", "2026-12-14");
+    drop(store);
+
+    let mut app = open_sprint_app(&db, Lang::Ja);
+    app.handle_key(Key::Char('/')).unwrap();
+    for character in "alpha".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    let filtered = render(&app, 110, 30);
+    assert!(filtered.contains("検索対象 Alpha"), "{filtered}");
+    assert!(!filtered.contains("別の終了"), "{filtered}");
+    assert_eq!(filtered.matches("今後の予定").count(), 1, "{filtered}");
+
+    app.handle_key(Key::Enter).unwrap();
+    assert_eq!(app.selected_sprint_id(), Some(closed));
+    app.handle_key(Key::Char('x')).unwrap();
+    let selected = render(&app, 110, 30);
+    assert!(selected.contains("検索対象 Alpha · 終了"), "{selected}");
+    assert!(selected.contains("終了スプリントの課題"), "{selected}");
+    assert!(selected.contains("検索から表示中"), "{selected}");
+}
+
+#[test]
+fn sprint_search_matches_partial_dates() {
+    let (_temp, db) = empty_sprint_fixture();
+    let mut store = Store::open(&db).unwrap();
+    close_sprint(&mut store, "September Sprint", "2026-09-01", "2026-09-07");
+    close_sprint(&mut store, "October Sprint", "2026-10-01", "2026-10-07");
+    drop(store);
+
+    let mut app = open_sprint_app(&db, Lang::En);
+    app.handle_key(Key::Char('/')).unwrap();
+    for character in "2026-10".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    let screen = render(&app, 110, 30);
+    assert!(screen.contains("October Sprint"), "{screen}");
+    assert!(!screen.contains("September Sprint"), "{screen}");
+}
+
+#[test]
+fn sprint_search_treats_q_and_j_as_input() {
+    let (_temp, db) = empty_sprint_fixture();
+    let mut store = Store::open(&db).unwrap();
+    create_sprint(&mut store, "qj planning", "2026-12-08", "2026-12-14");
+    drop(store);
+
+    let mut app = open_sprint_app(&db, Lang::En);
+    app.handle_key(Key::Char('/')).unwrap();
+    app.handle_key(Key::Char('q')).unwrap();
+    app.handle_key(Key::Char('j')).unwrap();
+    assert!(!app.should_quit());
+    let screen = render(&app, 110, 30);
+    assert!(screen.contains("qj planning"), "{screen}");
+    assert!(screen.contains("Search: qj"), "{screen}");
+}
+
+#[test]
+fn bracket_from_searched_closed_sprint_returns_to_navigable_sprints() {
+    let (_temp, db) = empty_sprint_fixture();
+    let mut store = Store::open(&db).unwrap();
+    let closed = close_sprint(&mut store, "Closed", "2026-10-01", "2026-10-07");
+    let active = create_sprint(&mut store, "Active", "2026-11-01", "2026-11-07");
+    store.start_sprint(active, "test").unwrap();
+    let future = create_sprint(&mut store, "Future", "2026-11-08", "2026-11-14");
+    drop(store);
+
+    let mut app = open_sprint_app(&db, Lang::En);
+    app.handle_key(Key::Char('/')).unwrap();
+    for character in "Closed".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+    assert_eq!(app.selected_sprint_id(), Some(closed));
+    app.handle_key(Key::Char(']')).unwrap();
+    assert_eq!(app.selected_sprint_id(), Some(active));
+
+    app.handle_key(Key::Char('/')).unwrap();
+    for character in "Closed".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('[')).unwrap();
+    assert_eq!(app.selected_sprint_id(), Some(future));
+}
+
+#[test]
+fn searched_closed_sprint_survives_reload() {
+    let (_temp, db) = empty_sprint_fixture();
+    let mut store = Store::open(&db).unwrap();
+    let closed = close_sprint(&mut store, "Closed Persisted", "2026-10-01", "2026-10-07");
+    create_sprint(&mut store, "Future", "2026-12-08", "2026-12-14");
+    drop(store);
+
+    let mut app = open_sprint_app(&db, Lang::En);
+    app.handle_key(Key::Char('/')).unwrap();
+    for character in "Persisted".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+    assert_eq!(app.selected_sprint_id(), Some(closed));
+    app.handle_key(Key::Char('r')).unwrap();
+    assert_eq!(app.selected_sprint_id(), Some(closed));
+    assert!(render(&app, 110, 30).contains("Viewed from search"));
+}
+
+#[test]
+fn move_targets_exclude_closed_sprints_while_viewing_one_from_search() {
+    let (_temp, db) = empty_sprint_fixture();
+    let mut store = Store::open(&db).unwrap();
+    let closed = close_sprint_with_done_issue(&mut store, "Closed Source", "2026-10-01", "2026-10-07", "Closed issue");
+    create_sprint(&mut store, "Future Target", "2026-12-08", "2026-12-14");
+    drop(store);
+
+    let mut app = open_sprint_app(&db, Lang::En);
+    app.handle_key(Key::Char('/')).unwrap();
+    for character in "Closed Source".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+    assert_eq!(app.selected_sprint_id(), Some(closed));
+    app.handle_key(Key::Char('x')).unwrap();
+    app.handle_key(Key::Char('m')).unwrap();
+    let choices = render(&app, 110, 30);
+    assert!(choices.contains("Future Target"), "{choices}");
+    assert_eq!(choices.matches("Closed Source").count(), 1, "{choices}");
 }
