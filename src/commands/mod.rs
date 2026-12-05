@@ -210,12 +210,9 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
         Command::Transition { key, status, if_version } => {
             let key = store.resolve_issue_key(&key)?;
             let before = store.issue(&key, false, false)?;
-            let issue = store.transition_issue(&key, &status, if_version, actor)?;
-            if before.category != "done" && issue.category == "done" {
-                let descendants = store.unfinished_descendants(&key)?;
-                if !descendants.is_empty() {
-                    eprintln!("{}", i18n::unfinished_descendants_warning(lang, &issue.key, &descendants));
-                }
+            let (issue, completed_descendants) = store.transition_issue_with_descendants(&key, &status, if_version, actor)?;
+            if !completed_descendants.is_empty() {
+                eprintln!("{}", i18n::completed_descendants_info(lang, &issue.key, &completed_descendants));
             }
             if json {
                 output::json_line(&issue)

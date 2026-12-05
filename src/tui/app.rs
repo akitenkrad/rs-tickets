@@ -1309,7 +1309,7 @@ impl App {
                         Vec::new()
                     };
                     if descendants.is_empty() {
-                        let result = self.store.transition_issue(issue_key, status, Some(*version), "tui");
+                        let result = self.store.transition_issue_with_descendants(issue_key, status, Some(*version), "tui");
                         self.finish_write(result.map(|_| ()))?;
                     } else {
                         self.modal = Some(Modal::CompletionConfirm {
@@ -1330,8 +1330,16 @@ impl App {
                 ..
             } => match key {
                 Key::Char('y') => {
-                    let result = self.store.transition_issue(issue_key, status, Some(*version), "tui");
-                    self.finish_write(result.map(|_| ()))?;
+                    match self.store.transition_issue_with_descendants(issue_key, status, Some(*version), "tui") {
+                        Ok((_, completed_descendants)) => {
+                            let message = i18n::tui_completion_succeeded(self.lang, issue_key, completed_descendants.len());
+                            self.finish_write(Ok(()))?;
+                            if self.status.is_none() {
+                                self.status = Some(message);
+                            }
+                        }
+                        Err(error) => self.finish_write(Err(error))?,
+                    }
                     false
                 }
                 Key::Char('n') => false,

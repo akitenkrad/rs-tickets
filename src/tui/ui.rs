@@ -1119,21 +1119,18 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
         ),
         Modal::CompletionConfirm { key, descendants, .. } => {
             let count = descendants.len();
-            let descendant_labels = descendants
-                .iter()
-                .take(3)
-                .map(|(key, status)| format!("{key} {status}"))
-                .collect::<Vec<_>>()
-                .join(" · ");
+            let mut descendant_labels = descendants.iter().take(3).map(|(key, _)| key.as_str()).collect::<Vec<_>>();
+            if count > descendant_labels.len() {
+                descendant_labels.push("…");
+            }
             (
                 labels.completion_confirm,
                 vec![
                     Line::raw(i18n::tui_completion_message(lang, key, count)),
-                    Line::raw(truncate_to_width(&descendant_labels, 60)),
-                    Line::raw(labels.completion_question),
+                    Line::raw(descendant_labels.join(" · ")),
                     Line::styled(labels.completion_confirm_hint, Style::new().fg(Color::DarkGray)),
                 ],
-                6,
+                5,
             )
         }
         Modal::Dates { start, due, field, .. } => (

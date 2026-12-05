@@ -145,6 +145,12 @@ struct RawIssue {
     version: i64,
 }
 
+struct TransitionPlan {
+    old: RawIssue,
+    new_status: String,
+    new_category: String,
+}
+
 impl Store {
     pub fn create_issue(&mut self, input: CreateIssueInput, actor: &str) -> AppResult<IssueView> {
         let mut input = input;
@@ -426,74 +432,45 @@ impl Store {
 
     pub fn unfinished_descendants(&self, key: &str) -> AppResult<Vec<(String, String)>> {
         let key = self.resolve_issue_key(key)?;
-        let mut statement = self.connection.prepare(
-            "WITH RECURSIVE descendants(key, status, category) AS (
-                 SELECT issue.key, issue.status, status.category
-                 FROM issues issue
-                 JOIN statuses status ON status.project_key = issue.project_key AND status.name = issue.status
-                 WHERE issue.parent_key = ?1
-                 UNION ALL
-                 SELECT issue.key, issue.status, status.category
-                 FROM issues issue
-                 JOIN descendants parent ON issue.parent_key = parent.key
-                 JOIN statuses status ON status.project_key = issue.project_key AND status.name = issue.status
-             )
-             SELECT key, status FROM descendants WHERE category <> 'done' ORDER BY key",
-        )?;
-        statement
-            .query_map([key], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(AppError::from)
+        unfinished_descendants(&self.connection, &key)
     }
 
     pub fn transition_issue(&mut self, key: &str, requested_status: &str, if_version: Option<i64>, actor: &str) -> AppResult<IssueView> {
-        let key = self.resolve_issue_key(key)?;
         let now = clock::format_timestamp(clock::now()?);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let old = raw_issue(&transaction, &key)?;
-        check_version(&old, if_version)?;
-        let (new_status, new_category) =
-            status(&transaction, &old.project, requested_status)?.ok_or_else(|| AppError::NotFound(format!("status {requested_status}")))?;
-        if new_status == old.status {
-            transaction.commit()?;
-            return self.issue(&key, false, false);
-        }
-        let constrained: i64 = transaction.query_row("SELECT EXISTS(SELECT 1 FROM transitions WHERE project_key = ?1)", [&old.project], |row| {
-            row.get(0)
-        })?;
-        if constrained != 0 {
-            let allowed: i64 = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM transitions WHERE project_key = ?1 AND to_status = ?2 AND (from_status = ?3 OR from_status IS NULL))",
-                params![old.project, new_status, old.status],
-                |row| row.get(0),
-            )?;
-            if allowed == 0 {
-                return Err(AppError::Workflow(format!(
-                    "{} cannot transition from {} to {new_status}",
-                    old.key, old.status
-                )));
-            }
-        }
-        let resolved = match (old.category.as_str(), new_category.as_str()) {
-            (old_category, "done") if old_category != "done" => Some(now.clone()),
-            ("done", new_category) if new_category != "done" => None,
-            _ => old.resolved.clone(),
-        };
-        transaction.execute(
-            "UPDATE issues SET status = ?2, resolved_at = ?3, updated_at = ?4, version = version + 1 WHERE key = ?1",
-            params![key, new_status, resolved, now],
-        )?;
-        insert_event(
-            &transaction,
-            &now,
-            actor,
-            &key,
-            EventSpec::new("transitioned")
-                .with_field("status")
-                .with_values(Some(&old.status), Some(&new_status)),
-        )?;
+        let key = resolve_issue_key(&transaction, key)?;
+        let plan = plan_transition(&transaction, &key, requested_status, if_version)?;
+        apply_transition(&transaction, plan, &now, actor)?;
         transaction.commit()?;
         self.issue(&key, false, false)
+    }
+
+    pub fn transition_issue_with_descendants(
+        &mut self,
+        key: &str,
+        requested_status: &str,
+        if_version: Option<i64>,
+        actor: &str,
+    ) -> AppResult<(IssueView, Vec<String>)> {
+        let now = clock::format_timestamp(clock::now()?);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let key = resolve_issue_key(&transaction, key)?;
+        let parent_plan = plan_transition(&transaction, &key, requested_status, if_version)?;
+        let descendants = if parent_plan.old.category != "done" && parent_plan.new_category == "done" {
+            unfinished_descendants(&transaction, &key)?
+        } else {
+            Vec::new()
+        };
+        let mut completed_keys = Vec::with_capacity(descendants.len());
+        for (descendant_key, _) in descendants {
+            let plan = plan_transition(&transaction, &descendant_key, requested_status, None)?;
+            if apply_transition(&transaction, plan, &now, actor)? {
+                completed_keys.push(descendant_key);
+            }
+        }
+        apply_transition(&transaction, parent_plan, &now, actor)?;
+        transaction.commit()?;
+        Ok((self.issue(&key, false, false)?, completed_keys))
     }
 
     pub fn add_comment(&mut self, key: &str, body: &str, actor: &str) -> AppResult<IssueView> {
@@ -615,6 +592,82 @@ fn raw_issue(connection: &Connection, key: &str) -> AppResult<RawIssue> {
         )
         .optional()?
         .ok_or_else(|| AppError::NotFound(format!("issue {key}")))
+}
+
+fn unfinished_descendants(connection: &Connection, key: &str) -> AppResult<Vec<(String, String)>> {
+    let mut statement = connection.prepare(
+        "WITH RECURSIVE descendants(key, status, category) AS (
+             SELECT issue.key, issue.status, status.category
+             FROM issues issue
+             JOIN statuses status ON status.project_key = issue.project_key AND status.name = issue.status
+             WHERE issue.parent_key = ?1
+             UNION ALL
+             SELECT issue.key, issue.status, status.category
+             FROM issues issue
+             JOIN descendants parent ON issue.parent_key = parent.key
+             JOIN statuses status ON status.project_key = issue.project_key AND status.name = issue.status
+         )
+         SELECT key, status FROM descendants WHERE category <> 'done' ORDER BY key",
+    )?;
+    statement
+        .query_map([key], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(AppError::from)
+}
+
+fn plan_transition(connection: &Connection, key: &str, requested_status: &str, if_version: Option<i64>) -> AppResult<TransitionPlan> {
+    let old = raw_issue(connection, key)?;
+    check_version(&old, if_version)?;
+    let (new_status, new_category) =
+        status(connection, &old.project, requested_status)?.ok_or_else(|| AppError::NotFound(format!("status {requested_status}")))?;
+    if new_status != old.status {
+        let constrained: i64 = connection.query_row("SELECT EXISTS(SELECT 1 FROM transitions WHERE project_key = ?1)", [&old.project], |row| {
+            row.get(0)
+        })?;
+        if constrained != 0 {
+            let allowed: i64 = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM transitions WHERE project_key = ?1 AND to_status = ?2 AND (from_status = ?3 OR from_status IS NULL))",
+                params![old.project, new_status, old.status],
+                |row| row.get(0),
+            )?;
+            if allowed == 0 {
+                return Err(AppError::Workflow(format!(
+                    "{} cannot transition from {} to {new_status}",
+                    old.key, old.status
+                )));
+            }
+        }
+    }
+    Ok(TransitionPlan {
+        old,
+        new_status,
+        new_category,
+    })
+}
+
+fn apply_transition(transaction: &Transaction<'_>, plan: TransitionPlan, now: &str, actor: &str) -> AppResult<bool> {
+    if plan.new_status == plan.old.status {
+        return Ok(false);
+    }
+    let resolved = match (plan.old.category.as_str(), plan.new_category.as_str()) {
+        (old_category, "done") if old_category != "done" => Some(now.to_owned()),
+        ("done", new_category) if new_category != "done" => None,
+        _ => plan.old.resolved.clone(),
+    };
+    transaction.execute(
+        "UPDATE issues SET status = ?2, resolved_at = ?3, updated_at = ?4, version = version + 1 WHERE key = ?1",
+        params![plan.old.key, plan.new_status, resolved, now],
+    )?;
+    insert_event(
+        transaction,
+        now,
+        actor,
+        &plan.old.key,
+        EventSpec::new("transitioned")
+            .with_field("status")
+            .with_values(Some(&plan.old.status), Some(&plan.new_status)),
+    )?;
+    Ok(true)
 }
 
 fn labels(connection: &Connection, key: &str) -> AppResult<Vec<String>> {

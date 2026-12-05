@@ -54,7 +54,7 @@ Press `o` to choose the primary ordering and `Tab` or `r` to reverse it. Selecti
 | `q` | Quit | Return to the list |
 
 Dialogs use `Tab` to move between fields, `Enter` to apply, and `Esc` to cancel.
-Selecting a done-category status for an issue with unfinished descendants opens a confirmation dialog; cancelling leaves every issue unchanged, and confirming completes only the selected issue.
+Selecting a done-category status for an issue with unfinished descendants opens a confirmation dialog showing their count and up to three keys. Cancelling leaves every issue unchanged; confirming atomically moves the selected issue and every unfinished descendant to that status.
 
 For `n`, the initial child type comes from hierarchy rather than a type name: hierarchy `0` beneath hierarchy `1`, and hierarchy `-1` beneath hierarchy `0`. If several types share that hierarchy, the type with the smallest configured position is selected. Renaming `Task` or `Subtask` therefore does not change this behavior.
 

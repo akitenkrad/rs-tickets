@@ -83,7 +83,6 @@ pub struct TuiLabels {
     pub help_body: &'static str,
     pub status: &'static str,
     pub completion_confirm: &'static str,
-    pub completion_question: &'static str,
     pub completion_confirm_hint: &'static str,
     pub dates: &'static str,
     pub properties: &'static str,
@@ -224,8 +223,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             help_body: "↑↓/jk move or scroll\nEnter/l open or show details\nh/← collapse, parent, or back\nSpace fold (WBS)\nh/l fold, open, or parent (WBS)\ns transition  d dates  e description  c comment\np properties (details)  m sprint (issues/details)\nn create  / search  f filter  o sort  x completed  b Backlog\nz/Z fold/open all  r refresh  q quit\nSprint: [] switch  / search\nv WBS source\nx completed (WBS sprint source)\nSettings: ↑↓/jk move  Enter/e change\n4 Settings\n1/2/3 switch screen (Issues, Sprint, WBS)  Tab next screen",
             status: "Select status",
             completion_confirm: "Confirm completion",
-            completion_question: "Complete it?",
-            completion_confirm_hint: "y: complete · n/Esc: cancel",
+            completion_confirm_hint: "y: complete all · n/Esc: cancel",
             dates: "Edit dates",
             properties: "Properties",
             choose_parent: "Choose parent",
@@ -388,8 +386,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             help_body: "↑↓/jk 移動・スクロール\nEnter/l 開く・詳細\nh/← 畳む・親・戻る\nSpace 折畳（WBS）\nh/l 畳む・開く・親（WBS）\ns 遷移  d 日付  e 説明  c コメント\np プロパティ（詳細）  m スプリント（課題・詳細）\nn 作成  / 検索  f フィルタ  o 並び  x 完了済み  b バックログ\nz/Z 全て畳む・開く  r 再読込  q 終了\nスプリント: [] 切替  / 検索\nv 対象切替\nx 完了済み（WBS のスプリント対象）\n設定: ↑↓/jk 移動  Enter/e 変更\n4 設定\n1/2/3 画面切替（課題・スプリント・WBS）  Tab 次の画面",
             status: "ステータスの選択",
             completion_confirm: "完了の確認",
-            completion_question: "完了にしますか？",
-            completion_confirm_hint: "y: 完了にする · n/Esc: やめる",
+            completion_confirm_hint: "y: すべて完了にする · n/Esc: やめる",
             dates: "日付の編集",
             properties: "プロパティ",
             choose_parent: "親の選択",
@@ -663,15 +660,18 @@ pub fn issue_transitioned(key: &str, old: &str, new: &str) -> String {
     format!("{key}: {old} → {new}")
 }
 
-pub fn unfinished_descendants_warning(lang: Lang, key: &str, descendants: &[(String, String)]) -> String {
-    let keys = descendants.iter().take(3).map(|(key, _)| key.as_str()).collect::<Vec<_>>().join(", ");
+pub fn completed_descendants_info(lang: Lang, key: &str, descendants: &[String]) -> String {
     let count = descendants.len();
+    let mut shown_keys = descendants.iter().take(3).map(String::as_str).collect::<Vec<_>>();
+    if count > shown_keys.len() {
+        shown_keys.push("…");
+    }
     match lang {
         Lang::En => {
             let noun = if count == 1 { "issue" } else { "issues" };
-            format!("warning: {key} has {count} unfinished child {noun} ({keys})")
+            format!("completed {count} unfinished child {noun} of {key} ({})", shown_keys.join(", "))
         }
-        Lang::Ja => format!("警告: {key} には未完了の子課題が {count} 件あります（{keys}）"),
+        Lang::Ja => format!("{key} の未完了の子課題 {count} 件を完了にしました（{}）", shown_keys.join("，")),
     }
 }
 
@@ -679,9 +679,19 @@ pub fn tui_completion_message(lang: Lang, key: &str, count: usize) -> String {
     match lang {
         Lang::En => {
             let noun = if count == 1 { "issue" } else { "issues" };
-            format!("{key} has {count} unfinished child {noun}.")
+            format!("This completes {key} and its {count} unfinished child {noun}.")
         }
-        Lang::Ja => format!("{key} には未完了の子課題が {count} 件あります．"),
+        Lang::Ja => format!("{key} と未完了の子課題 {count} 件を完了にします．"),
+    }
+}
+
+pub fn tui_completion_succeeded(lang: Lang, key: &str, count: usize) -> String {
+    match lang {
+        Lang::En => {
+            let noun = if count == 1 { "issue" } else { "issues" };
+            format!("Completed {key} and {count} child {noun}")
+        }
+        Lang::Ja => format!("{key} と子課題 {count} 件を完了にしました"),
     }
 }
 

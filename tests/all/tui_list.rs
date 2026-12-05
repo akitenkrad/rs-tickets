@@ -216,6 +216,85 @@ fn completion_fixture(child_done: bool, with_grandchild: bool) -> (TempDir, std:
     (temp, db, app)
 }
 
+fn completion_tree_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Completion tree", "test").unwrap();
+    let theme = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Epic".into(),
+                summary: "Theme".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Open task".into(),
+                parent: Some(theme.key.clone()),
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let done_task = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Done task".into(),
+                parent: Some(theme.key),
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Subtask".into(),
+                summary: "Open subtask".into(),
+                parent: Some(done_task.key.clone()),
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store.transition_issue(&done_task.key, "Done", Some(done_task.version), "setup").unwrap();
+    drop(store);
+    let app = App::open_with_editor(&db, Some("project = MYTASK".into()), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap();
+    (temp, db, app)
+}
+
 fn choose_done(app: &mut App) {
     app.handle_key(Key::Char('s')).unwrap();
     app.handle_key(Key::Down).unwrap();
@@ -1402,40 +1481,48 @@ fn applying_filter_reveals_matches_once_and_selects_the_first_match() {
 }
 
 #[test]
-fn completing_with_an_unfinished_child_requires_confirmation_and_preserves_the_child() {
-    let (_temp, db, mut app) = completion_fixture(false, false);
+fn completing_a_tree_confirms_and_completes_all_unfinished_descendants() {
+    let (_temp, db, mut app) = completion_tree_fixture(Lang::Ja);
     assert_eq!(app.selected_key(), Some("MYTASK-1"));
+    let done_before = Store::open(&db).unwrap().issue("MYTASK-3", false, false).unwrap();
 
     choose_done(&mut app);
-    let confirmation = render(&app, 80, 24);
-    assert!(confirmation.contains("Confirm completion"), "{confirmation}");
-    assert!(confirmation.contains("MYTASK-1 has 1 unfinished child issue"), "{confirmation}");
-    assert!(confirmation.contains("MYTASK-2 To Do"), "{confirmation}");
-    assert!(confirmation.contains("y: complete"), "{confirmation}");
-    app.handle_key(Key::Char('n')).unwrap();
-    assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().status, "To Do");
-
-    choose_done(&mut app);
+    let confirmation = render(&app, 100, 24);
+    assert!(confirmation.contains("MYTASK-1 と未完了の子課題 2 件を完了にします．"), "{confirmation}");
+    assert!(confirmation.contains("MYTASK-2 · MYTASK-4"), "{confirmation}");
+    assert!(confirmation.contains("y: すべて完了にする · n/Esc: やめる"), "{confirmation}");
     app.handle_key(Key::Char('y')).unwrap();
+
     let store = Store::open(&db).unwrap();
-    assert_eq!(store.issue("MYTASK-1", false, false).unwrap().status, "Done");
-    assert_eq!(store.issue("MYTASK-2", false, false).unwrap().status, "To Do");
+    for key in ["MYTASK-1", "MYTASK-2", "MYTASK-3", "MYTASK-4"] {
+        assert_eq!(store.issue(key, false, false).unwrap().status, "Done", "{key}");
+    }
+    let done_after = store.issue("MYTASK-3", false, false).unwrap();
+    assert_eq!(done_after.version, done_before.version);
+    assert_eq!(done_after.resolved, done_before.resolved);
+    assert_eq!(app.status_message(), Some("MYTASK-1 と子課題 2 件を完了にしました"));
 }
 
 #[test]
-fn completing_with_only_an_unfinished_grandchild_requires_confirmation() {
-    let (_temp, db, mut app) = completion_fixture(true, true);
+fn cancelling_tree_completion_changes_nothing() {
+    let (_temp, db, mut app) = completion_tree_fixture(Lang::En);
+    let before = (1..=4)
+        .map(|sequence| {
+            let key = format!("MYTASK-{sequence}");
+            let issue = Store::open(&db).unwrap().issue(&key, false, false).unwrap();
+            (key, issue.status, issue.version, issue.resolved)
+        })
+        .collect::<Vec<_>>();
 
     choose_done(&mut app);
-    let confirmation = render(&app, 80, 24);
-    assert!(confirmation.contains("1 unfinished child issue"), "{confirmation}");
-    assert!(confirmation.contains("MYTASK-3 To Do"), "{confirmation}");
-    app.handle_key(Key::Char('y')).unwrap();
+    app.handle_key(Key::Char('n')).unwrap();
 
-    let store = Store::open(&db).unwrap();
-    assert_eq!(store.issue("MYTASK-1", false, false).unwrap().status, "Done");
-    assert_eq!(store.issue("MYTASK-2", false, false).unwrap().status, "Done");
-    assert_eq!(store.issue("MYTASK-3", false, false).unwrap().status, "To Do");
+    for (key, status, version, resolved) in before {
+        let issue = Store::open(&db).unwrap().issue(&key, false, false).unwrap();
+        assert_eq!(issue.status, status, "{key}");
+        assert_eq!(issue.version, version, "{key}");
+        assert_eq!(issue.resolved, resolved, "{key}");
+    }
 }
 
 #[test]
@@ -1461,7 +1548,7 @@ fn moving_to_a_non_done_status_never_asks_for_confirmation() {
 
 #[test]
 fn completion_confirmation_keeps_the_original_version_for_conflict_detection() {
-    let (_temp, db, mut app) = completion_fixture(false, false);
+    let (_temp, db, mut app) = completion_tree_fixture(Lang::En);
     choose_done(&mut app);
     let mut outside = Store::open(&db).unwrap();
     outside
@@ -1479,5 +1566,9 @@ fn completion_confirmation_keeps_the_original_version_for_conflict_detection() {
     app.handle_key(Key::Char('y')).unwrap();
 
     assert_eq!(app.status_message(), Some("Issue changed elsewhere; reloaded"));
-    assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().status, "To Do");
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.issue("MYTASK-1", false, false).unwrap().status, "To Do");
+    assert_eq!(store.issue("MYTASK-2", false, false).unwrap().status, "To Do");
+    assert_eq!(store.issue("MYTASK-3", false, false).unwrap().status, "Done");
+    assert_eq!(store.issue("MYTASK-4", false, false).unwrap().status, "To Do");
 }
