@@ -1608,3 +1608,38 @@ fn filter_text_fields_accept_j_and_k_as_letters() {
     // The footer also shows `jk`, so look at the filter's own text line.
     assert!(screen.lines().any(|line| line.contains("Text: jk")), "{screen}");
 }
+
+#[test]
+fn in_progress_rows_are_drawn_in_light_blue() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Colors", "test").unwrap();
+    let later = rs_tickets::clock::today().unwrap().checked_add_days(chrono::Days::new(10)).unwrap().to_string();
+    let issue = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Working on it".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: Some(later),
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store.transition_issue(&issue.key, "In Progress", Some(issue.version), "test").unwrap();
+    drop(store);
+
+    let app = App::open_with_editor(&db, Some("project = MYTASK".into()), GraphicsPreference::Off, Lang::En, Box::new(NoopEditor)).unwrap();
+    // The only row is selected; selection adds REVERSED and BOLD but keeps the category colour.
+    let buffer = draw_buffer(&app, 110, 12);
+    let row = row_with(&buffer, 110, 12, "MYTASK-1");
+    let column = ascii_column(&buffer, 110, row, "MYTASK-1").unwrap();
+    assert_eq!(buffer[(column, row)].fg, ratatui::style::Color::LightBlue);
+}

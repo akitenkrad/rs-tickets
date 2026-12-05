@@ -704,7 +704,7 @@ fn row_progress(row: &Row) -> Option<crate::viz::progress::ProgressCounts> {
 fn category_style(category: &str) -> Style {
     match category {
         "done" => Style::new().fg(Color::Green),
-        "indeterminate" => Style::new().fg(Color::Yellow),
+        "indeterminate" => Style::new().fg(Color::LightBlue),
         _ => Style::new().fg(Color::White),
     }
 }
