@@ -762,3 +762,74 @@ fn footer_headings_are_padded_and_pairs_line_up_across_rows() {
     assert_eq!(find_ascii(&buffer, width, first, " Enter "), find_ascii(&buffer, width, second, " r "));
     assert_eq!(find_ascii(&buffer, width, first, " m "), find_ascii(&buffer, width, second, " ? "));
 }
+
+#[test]
+fn list_filter_and_sort_summary_appears_disappears_and_fits_eighty_columns() {
+    let (_temp, mut app) = fixture_with_lang(Lang::En);
+    app.handle_key(Key::Char('f')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('o')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+
+    let width = 80;
+    let height = 24;
+    let active = draw(&app, width, height);
+    let summary = line_text(&active, width, 2);
+    assert!(summary.contains("Filter: Type Bug"), "{summary:?}");
+    assert!(summary.contains("Sort: Priority ↓"), "{summary:?}");
+    assert!(unicode_width::UnicodeWidthStr::width(summary.as_str()) <= usize::from(width));
+
+    app.handle_key(Key::Char('f')).unwrap();
+    app.handle_key(Key::Char('c')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    assert!(line_text(&draw(&app, width, height), width, 2).contains("Sort: Priority ↓"));
+
+    app.handle_key(Key::Char('o')).unwrap();
+    for _ in 0..7 {
+        app.handle_key(Key::Down).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+    let cleared = draw(&app, width, height);
+    assert!(line_text(&cleared, width, 2).contains("Key"));
+    assert!(!screen_text(&cleared, width, height).contains("Filter:"));
+    assert!(!screen_text(&cleared, width, height).contains("Sort:"));
+}
+
+#[test]
+fn list_help_and_new_filter_sort_modals_are_localized_and_keep_their_borders() {
+    for (lang, filter, sort) in [(Lang::En, "f filter", "o sort"), (Lang::Ja, "f フィルタ", "o 並び")] {
+        let (_temp, mut app) = fixture_with_lang(lang);
+        app.handle_key(Key::Char('?')).unwrap();
+        let help = screen_text(&draw(&app, 110, 32), 110, 32);
+        assert!(help.contains(filter), "missing {filter:?}:\n{help}");
+        assert!(help.contains(sort), "missing {sort:?}:\n{help}");
+
+        app.handle_key(Key::Esc).unwrap();
+        app.handle_key(Key::Char('f')).unwrap();
+        assert_modal_border(&app, 80, 24);
+        app.handle_key(Key::Esc).unwrap();
+        app.handle_key(Key::Char('o')).unwrap();
+        assert_modal_border(&app, 80, 24);
+    }
+}
+
+#[test]
+fn filter_modal_shows_complete_enter_and_escape_hints_at_wide_and_narrow_widths() {
+    for (lang, enter_hint, escape_hint) in [(Lang::En, "Enter: apply", "Esc: cancel"), (Lang::Ja, "Enter: 適用", "Esc: 中止")] {
+        let (_temp, mut app) = fixture_with_lang(lang);
+        app.handle_key(Key::Char('f')).unwrap();
+
+        for (width, height) in [(120, 28), (80, 28)] {
+            let buffer = draw(&app, width, height);
+            let screen = screen_text(&buffer, width, height);
+            assert!(screen.contains(enter_hint), "missing {enter_hint:?} at width {width}:\n{screen}");
+            assert!(screen.contains(escape_hint), "missing {escape_hint:?} at width {width}:\n{screen}");
+            assert_modal_border(&app, width, height);
+        }
+    }
+}

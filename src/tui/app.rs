@@ -1,7 +1,8 @@
 //! TUI state and key handling, independent of drawing and terminal setup.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
@@ -16,7 +17,7 @@ use crate::i18n::{self, Lang};
 use crate::snapshot;
 use crate::store::Store;
 use crate::store::issues::{CreateIssueInput, EditIssueInput, IssueView};
-use crate::store::query::{DescendantCategoryCounts, ListIssue, TreeView};
+use crate::store::query::{DescendantCategoryCounts, ListIssue, TreeGroup, TreeView};
 use crate::store::sprints::{CreateSprintInput, EditSprintInput, SprintData};
 use crate::viz::cache::ChartImageCache;
 use crate::viz::geometry::{DateSpan, Window, gantt_window, shift_window};
@@ -182,6 +183,308 @@ pub(crate) enum SprintChoiceKind {
     Move,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum DueFilter {
+    #[default]
+    All,
+    Overdue,
+    WithinSevenDays,
+    None,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ListFilter {
+    pub issue_types: BTreeSet<String>,
+    pub statuses: BTreeSet<String>,
+    pub priorities: BTreeSet<String>,
+    pub priority_none: bool,
+    pub labels: BTreeSet<String>,
+    pub due: DueFilter,
+    pub text: String,
+}
+
+impl ListFilter {
+    fn is_empty(&self) -> bool {
+        self.issue_types.is_empty()
+            && self.statuses.is_empty()
+            && self.priorities.is_empty()
+            && !self.priority_none
+            && self.labels.is_empty()
+            && self.due == DueFilter::All
+            && self.text.is_empty()
+    }
+
+    fn jql(&self, today: NaiveDate, matching_keys: &BTreeSet<String>) -> String {
+        let mut clauses = Vec::new();
+        push_set_clause(&mut clauses, "issuetype", &self.issue_types);
+        push_set_clause(&mut clauses, "status", &self.statuses);
+        if !self.priorities.is_empty() || self.priority_none {
+            let priorities = (!self.priorities.is_empty()).then(|| set_clause("priority", &self.priorities));
+            let empty = self.priority_none.then_some("priority is EMPTY".to_owned());
+            clauses.push(match (priorities, empty) {
+                (Some(values), Some(empty)) => format!("({values} OR {empty})"),
+                (Some(values), None) => values,
+                (None, Some(empty)) => empty,
+                (None, None) => unreachable!("priority condition was checked"),
+            });
+        }
+        push_set_clause(&mut clauses, "labels", &self.labels);
+        match self.due {
+            DueFilter::All => {}
+            DueFilter::Overdue => clauses.push(format!("due < \"{today}\" AND statusCategory != \"Done\"")),
+            DueFilter::WithinSevenDays => {
+                let end = today.checked_add_days(Days::new(7)).unwrap_or(today);
+                clauses.push(format!("due >= \"{today}\" AND due <= \"{end}\""));
+            }
+            DueFilter::None => clauses.push("due is EMPTY".to_owned()),
+        }
+        if !self.text.is_empty() {
+            let summary = format!("summary ~ \"{}\"", escape_query_string(&self.text));
+            clauses.push(if matching_keys.is_empty() {
+                summary
+            } else {
+                format!("({} OR {summary})", set_clause("key", matching_keys))
+            });
+        }
+        clauses.join(" AND ")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FilterField {
+    IssueType,
+    Status,
+    Priority,
+    Label,
+    Due,
+    Text,
+}
+
+impl FilterField {
+    const ALL: [Self; 6] = [Self::IssueType, Self::Status, Self::Priority, Self::Label, Self::Due, Self::Text];
+
+    fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+
+    fn previous(self) -> Self {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    pub(crate) fn index(self) -> usize {
+        Self::ALL.iter().position(|field| *field == self).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FilterCandidates {
+    pub issue_types: Vec<String>,
+    pub statuses: Vec<String>,
+    pub priorities: Vec<Option<String>>,
+    pub labels: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FilterEditor {
+    pub draft: ListFilter,
+    pub candidates: FilterCandidates,
+    pub field: FilterField,
+    pub selected: usize,
+    pub label_query: String,
+    pub label_input: bool,
+}
+
+impl FilterEditor {
+    pub(crate) fn filtered_labels(&self) -> Vec<&str> {
+        let needle = self.label_query.to_lowercase();
+        self.candidates
+            .labels
+            .iter()
+            .filter(|label| needle.is_empty() || label.to_lowercase().contains(&needle))
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn candidate_count(&self) -> usize {
+        match self.field {
+            FilterField::IssueType => self.candidates.issue_types.len(),
+            FilterField::Status => self.candidates.statuses.len(),
+            FilterField::Priority => self.candidates.priorities.len(),
+            FilterField::Label => self.filtered_labels().len(),
+            FilterField::Due => 4,
+            FilterField::Text => 1,
+        }
+    }
+
+    fn change_field(&mut self, field: FilterField) {
+        self.field = field;
+        self.selected = 0;
+        self.label_input = field == FilterField::Label;
+    }
+
+    fn move_candidate(&mut self, down: bool) {
+        if self.field == FilterField::Label && self.label_input {
+            if down && self.candidate_count() > 0 {
+                self.label_input = false;
+            }
+            return;
+        }
+        if self.field == FilterField::Label && !down && self.selected == 0 {
+            self.label_input = true;
+            return;
+        }
+        let count = self.candidate_count();
+        if down {
+            if self.selected + 1 < count {
+                self.selected += 1;
+            } else {
+                self.change_field(self.field.next());
+            }
+        } else if self.selected > 0 {
+            self.selected -= 1;
+        } else {
+            self.change_field(self.field.previous());
+            self.selected = self.candidate_count().saturating_sub(1);
+        }
+    }
+
+    fn toggle_selected(&mut self) {
+        match self.field {
+            FilterField::IssueType => toggle_set_value(&mut self.draft.issue_types, self.candidates.issue_types.get(self.selected)),
+            FilterField::Status => toggle_set_value(&mut self.draft.statuses, self.candidates.statuses.get(self.selected)),
+            FilterField::Priority => match self.candidates.priorities.get(self.selected) {
+                Some(Some(priority)) => toggle_set_value(&mut self.draft.priorities, Some(priority)),
+                Some(None) => self.draft.priority_none = !self.draft.priority_none,
+                None => {}
+            },
+            FilterField::Label => {
+                let selected = self.filtered_labels().get(self.selected).map(|label| (*label).to_owned());
+                toggle_set_value(&mut self.draft.labels, selected.as_ref());
+            }
+            FilterField::Due => {
+                self.draft.due = match self.selected {
+                    1 => DueFilter::Overdue,
+                    2 => DueFilter::WithinSevenDays,
+                    3 => DueFilter::None,
+                    _ => DueFilter::All,
+                };
+            }
+            FilterField::Text => self.draft.text.push(' '),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ListSortField {
+    Due,
+    Start,
+    Priority,
+    Status,
+    IssueType,
+    Updated,
+    Created,
+    Key,
+    Summary,
+}
+
+impl ListSortField {
+    pub(crate) const ALL: [Self; 9] = [
+        Self::Due,
+        Self::Start,
+        Self::Priority,
+        Self::Status,
+        Self::IssueType,
+        Self::Updated,
+        Self::Created,
+        Self::Key,
+        Self::Summary,
+    ];
+
+    fn default_direction(self) -> SortDirection {
+        match self {
+            Self::Priority | Self::Updated | Self::Created => SortDirection::Desc,
+            _ => SortDirection::Asc,
+        }
+    }
+
+    fn jql_name(self) -> &'static str {
+        match self {
+            Self::Due => "due",
+            Self::Start => "start",
+            Self::Priority => "priority",
+            Self::Status => "status",
+            Self::IssueType => "issuetype",
+            Self::Updated => "updated",
+            Self::Created => "created",
+            Self::Key => "key",
+            Self::Summary => "summary",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SortDirection {
+    Asc,
+    Desc,
+}
+
+impl SortDirection {
+    fn toggle(self) -> Self {
+        match self {
+            Self::Asc => Self::Desc,
+            Self::Desc => Self::Asc,
+        }
+    }
+
+    fn jql(self) -> &'static str {
+        match self {
+            Self::Asc => "ASC",
+            Self::Desc => "DESC",
+        }
+    }
+
+    pub(crate) fn arrow(self) -> &'static str {
+        match self {
+            Self::Asc => "↑",
+            Self::Desc => "↓",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum ListSort {
+    #[default]
+    Default,
+    Custom {
+        field: ListSortField,
+        direction: SortDirection,
+    },
+}
+
+impl ListSort {
+    fn order_by(self) -> Option<String> {
+        let Self::Custom { field, direction } = self else { return None };
+        let mut orders = vec![format!("{} {}", field.jql_name(), direction.jql())];
+        for (tie_field, tie_direction) in [
+            (ListSortField::Due, SortDirection::Asc),
+            (ListSortField::Priority, SortDirection::Desc),
+            (ListSortField::Created, SortDirection::Desc),
+        ] {
+            if tie_field != field {
+                orders.push(format!("{} {}", tie_field.jql_name(), tie_direction.jql()));
+            }
+        }
+        Some(orders.join(", "))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SortEditor {
+    pub selected: usize,
+    pub direction: SortDirection,
+    pub direction_changed: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SprintSort {
     Key,
@@ -266,6 +569,8 @@ pub(crate) enum Modal {
     Search {
         value: String,
     },
+    Filter(FilterEditor),
+    Sort(SortEditor),
     SprintSearch {
         value: String,
         selected: usize,
@@ -321,6 +626,10 @@ pub struct App {
     query: String,
     backlog_previous_query: Option<String>,
     show_done: bool,
+    today: NaiveDate,
+    list_filter: ListFilter,
+    list_sort: ListSort,
+    status_ranks: HashMap<(String, String), (i64, i64)>,
     tree: TreeView,
     rows: Vec<Row>,
     selected: Option<String>,
@@ -398,6 +707,7 @@ impl App {
         let tree = store.issue_tree(&query, None, false)?;
         let revision = store.revision()?;
         let today = crate::clock::today()?;
+        let status_ranks = load_status_ranks(&store)?;
         let mut app = Self {
             store,
             database: database.to_owned(),
@@ -406,6 +716,10 @@ impl App {
             show_done: !has_done_filter(&query),
             query,
             backlog_previous_query: None,
+            today,
+            list_filter: ListFilter::default(),
+            list_sort: ListSort::default(),
+            status_ranks,
             tree: tree.clone(),
             rows: Vec::new(),
             selected: None,
@@ -566,6 +880,55 @@ impl App {
         &self.query
     }
 
+    pub(crate) fn list_summary(&self) -> Option<String> {
+        let labels = i18n::tui_labels(self.lang);
+        let mut parts = Vec::new();
+        if !self.list_filter.issue_types.is_empty() {
+            parts.push(format!("{} {}", labels.filter_type, join_values(&self.list_filter.issue_types)));
+        }
+        if !self.list_filter.statuses.is_empty() {
+            parts.push(format!("{} {}", labels.filter_status, join_values(&self.list_filter.statuses)));
+        }
+        if !self.list_filter.priorities.is_empty() || self.list_filter.priority_none {
+            let mut priorities = self.list_filter.priorities.iter().cloned().collect::<Vec<_>>();
+            if self.list_filter.priority_none {
+                priorities.push(labels.none.to_owned());
+            }
+            parts.push(format!("{} {}", labels.filter_priority, priorities.join(",")));
+        }
+        if !self.list_filter.labels.is_empty() {
+            parts.push(format!("{} {}", labels.filter_labels, join_values(&self.list_filter.labels)));
+        }
+        let due = match self.list_filter.due {
+            DueFilter::All => None,
+            DueFilter::Overdue => Some(labels.due_overdue),
+            DueFilter::WithinSevenDays => Some(labels.due_week),
+            DueFilter::None => Some(labels.due_none),
+        };
+        if let Some(due) = due {
+            parts.push(format!("{} {due}", labels.filter_due));
+        }
+        if !self.list_filter.text.is_empty() {
+            parts.push(format!("\"{}\"", self.list_filter.text));
+        }
+        let filter = (!parts.is_empty()).then(|| format!("{}: {}", labels.filter, parts.join(" · ")));
+        let sort = match self.list_sort {
+            ListSort::Default => None,
+            ListSort::Custom { field, direction } => Some(format!(
+                "{}: {} {}",
+                labels.sort,
+                list_sort_field_label(&labels, field),
+                direction.arrow()
+            )),
+        };
+        match (filter, sort) {
+            (Some(filter), Some(sort)) => Some(format!("{filter} · {sort}")),
+            (Some(filter), None) => Some(filter),
+            (None, Some(sort)) => Some(sort),
+            (None, None) => None,
+        }
+    }
+
     pub(crate) fn is_backlog(&self) -> bool {
         self.backlog_previous_query.is_some()
     }
@@ -604,12 +967,7 @@ impl App {
 
     pub(crate) fn issue_count(&self) -> usize {
         match self.screen {
-            Screen::List | Screen::Detail => self
-                .tree
-                .groups
-                .iter()
-                .map(|group| usize::from(group.epic.is_some()) + group.tasks.iter().map(|task| 1 + task.subtasks.len()).sum::<usize>())
-                .sum(),
+            Screen::List | Screen::Detail => self.tree.groups.iter().map(matched_group_count).sum(),
             Screen::Sprint => self.sprint_rows.len(),
             Screen::Wbs => self.wbs_all_rows.len(),
             Screen::Settings => 0,
@@ -740,6 +1098,8 @@ impl App {
             Key::Char('m') => self.open_issue_sprint_move()?,
             Key::Char('b') => self.toggle_backlog()?,
             Key::Char('/') => self.modal = Some(Modal::Search { value: String::new() }),
+            Key::Char('f') => self.open_filter()?,
+            Key::Char('o') => self.open_sort(),
             Key::Char('x') => self.toggle_done()?,
             Key::Char('z') => {
                 self.expanded.clear();
@@ -1091,6 +1451,89 @@ impl App {
                 }
                 Key::Enter => {
                     self.apply_search(value)?;
+                    false
+                }
+                _ => true,
+            },
+            Modal::Filter(editor) => match key {
+                Key::Tab | Key::Right => {
+                    editor.change_field(editor.field.next());
+                    true
+                }
+                Key::Left => {
+                    editor.change_field(editor.field.previous());
+                    true
+                }
+                Key::Up | Key::Char('k') => {
+                    editor.move_candidate(false);
+                    true
+                }
+                Key::Down | Key::Char('j') => {
+                    editor.move_candidate(true);
+                    true
+                }
+                Key::Backspace if editor.field == FilterField::Label && editor.label_input => {
+                    editor.label_query.pop();
+                    editor.selected = 0;
+                    true
+                }
+                Key::Backspace if editor.field == FilterField::Text => {
+                    editor.draft.text.pop();
+                    true
+                }
+                Key::Char(character) if editor.field == FilterField::Label && editor.label_input => {
+                    editor.label_query.push(character);
+                    editor.selected = 0;
+                    true
+                }
+                Key::Char(character) if editor.field == FilterField::Text => {
+                    editor.draft.text.push(character);
+                    true
+                }
+                Key::Char(' ') => {
+                    editor.toggle_selected();
+                    true
+                }
+                Key::Char('c') => {
+                    editor.draft = ListFilter::default();
+                    editor.label_query.clear();
+                    editor.selected = 0;
+                    true
+                }
+                Key::Enter => {
+                    self.apply_filter(editor.draft.clone())?;
+                    false
+                }
+                _ => true,
+            },
+            Modal::Sort(editor) => match key {
+                Key::Up | Key::Char('k') => {
+                    editor.selected = editor.selected.saturating_sub(1);
+                    update_sort_editor_direction(editor, self.list_sort);
+                    true
+                }
+                Key::Down | Key::Char('j') => {
+                    editor.selected = (editor.selected + 1).min(ListSortField::ALL.len());
+                    update_sort_editor_direction(editor, self.list_sort);
+                    true
+                }
+                Key::Tab | Key::Char('r') if editor.selected < ListSortField::ALL.len() => {
+                    editor.direction = editor.direction.toggle();
+                    editor.direction_changed = true;
+                    true
+                }
+                Key::Enter => {
+                    let sort = if editor.selected == ListSortField::ALL.len() {
+                        ListSort::Default
+                    } else {
+                        let field = ListSortField::ALL[editor.selected];
+                        let direction = match self.list_sort {
+                            ListSort::Custom { field: current, direction } if current == field && !editor.direction_changed => direction.toggle(),
+                            _ => editor.direction,
+                        };
+                        ListSort::Custom { field, direction }
+                    };
+                    self.apply_sort(sort)?;
                     false
                 }
                 _ => true,
@@ -2031,6 +2474,103 @@ impl App {
         Ok(())
     }
 
+    fn open_filter(&mut self) -> AppResult<()> {
+        let project = self.current_project()?;
+        let project = self.store.project(&project)?;
+        let mut statement = self
+            .store
+            .connection()
+            .prepare("SELECT DISTINCT label FROM labels ORDER BY LOWER(label), label")?;
+        let labels = statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        self.modal = Some(Modal::Filter(FilterEditor {
+            draft: self.list_filter.clone(),
+            candidates: FilterCandidates {
+                issue_types: project.issue_types.into_iter().map(|issue_type| issue_type.name).collect(),
+                statuses: project.statuses.into_iter().map(|status| status.name).collect(),
+                priorities: ["Highest", "High", "Medium", "Low", "Lowest"]
+                    .into_iter()
+                    .map(|priority| Some(priority.to_owned()))
+                    .chain(std::iter::once(None))
+                    .collect(),
+                labels,
+            },
+            field: FilterField::IssueType,
+            selected: 0,
+            label_query: String::new(),
+            label_input: false,
+        }));
+        Ok(())
+    }
+
+    fn open_sort(&mut self) {
+        let (selected, direction) = match self.list_sort {
+            ListSort::Default => (0, ListSortField::Due.default_direction()),
+            ListSort::Custom { field, direction } => (
+                ListSortField::ALL.iter().position(|candidate| *candidate == field).unwrap_or_default(),
+                direction,
+            ),
+        };
+        self.modal = Some(Modal::Sort(SortEditor {
+            selected,
+            direction,
+            direction_changed: false,
+        }));
+    }
+
+    fn apply_filter(&mut self, filter: ListFilter) -> AppResult<()> {
+        let reveal_matches = !filter.is_empty();
+        let effective = self.effective_query_with(&self.query, &filter, self.list_sort)?;
+        match self.store.issue_tree(&effective, None, false) {
+            Ok(mut tree) => {
+                sort_tree(&mut tree, self.list_sort, &self.status_ranks);
+                self.list_filter = filter;
+                self.tree = tree;
+                if reveal_matches {
+                    self.selected = reveal_filter_matches(&self.tree, &mut self.expanded);
+                }
+                self.rebuild_rows()?;
+            }
+            Err(error) => self.status = Some(error.render(false, self.lang)),
+        }
+        Ok(())
+    }
+
+    fn apply_sort(&mut self, sort: ListSort) -> AppResult<()> {
+        let effective = self.effective_query_with(&self.query, &self.list_filter, sort)?;
+        match self.store.issue_tree(&effective, None, false) {
+            Ok(mut tree) => {
+                sort_tree(&mut tree, sort, &self.status_ranks);
+                self.list_sort = sort;
+                self.tree = tree;
+                self.rebuild_rows()?;
+            }
+            Err(error) => self.status = Some(error.render(false, self.lang)),
+        }
+        Ok(())
+    }
+
+    fn effective_query_with(&self, query: &str, filter: &ListFilter, sort: ListSort) -> AppResult<String> {
+        let matching_keys = self.matching_keys(&filter.text)?;
+        let filter = (!filter.is_empty()).then(|| filter.jql(self.today, &matching_keys));
+        let order = sort.order_by();
+        crate::query::compose(query, filter.as_deref(), order.as_deref())
+    }
+
+    fn matching_keys(&self, needle: &str) -> AppResult<BTreeSet<String>> {
+        if needle.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let needle = needle.to_lowercase();
+        Ok(self
+            .store
+            .list_issues("", None, false)?
+            .issues
+            .into_iter()
+            .filter(|issue| issue.key.to_lowercase().contains(&needle))
+            .map(|issue| issue.key)
+            .collect())
+    }
+
     fn toggle_done(&mut self) -> AppResult<()> {
         let query = if has_done_filter(&self.query) {
             remove_done_filter(&self.query)
@@ -2058,8 +2598,14 @@ impl App {
     }
 
     fn set_query(&mut self, query: String) -> AppResult<bool> {
-        match self.store.issue_tree(&query, None, false) {
-            Ok(tree) => {
+        let effective = self.effective_query_with(&query, &self.list_filter, self.list_sort)?;
+        match self.store.issue_tree(&effective, None, false) {
+            Ok(mut tree) => {
+                sort_tree(&mut tree, self.list_sort, &self.status_ranks);
+                if self.wbs_source == WbsSource::Issues {
+                    self.wbs_tree = self.store.issue_tree(&query, None, false)?;
+                    self.rebuild_wbs_rows()?;
+                }
                 self.query = query;
                 self.show_done = !has_done_filter(&self.query);
                 self.tree = tree;
@@ -2078,7 +2624,10 @@ impl App {
         let detail_key = (self.screen == Screen::Detail)
             .then(|| self.detail.as_ref().map(|issue| issue.key.clone()))
             .flatten();
-        self.tree = self.store.issue_tree(&self.query, None, false)?;
+        self.status_ranks = load_status_ranks(&self.store)?;
+        let effective = self.effective_query_with(&self.query, &self.list_filter, self.list_sort)?;
+        self.tree = self.store.issue_tree(&effective, None, false)?;
+        sort_tree(&mut self.tree, self.list_sort, &self.status_ranks);
         self.rebuild_rows()?;
         self.reload_wbs_tree()?;
         self.rebuild_wbs_rows()?;
@@ -2273,7 +2822,7 @@ impl App {
                 self.align_wbs_window_to_sprint();
             }
             WbsSource::Sprint => {
-                self.wbs_tree = self.tree.clone();
+                self.wbs_tree = self.store.issue_tree(&self.query, None, false)?;
                 self.wbs_source = WbsSource::Issues;
                 self.wbs_sprint_id = None;
             }
@@ -2284,12 +2833,12 @@ impl App {
 
     fn reload_wbs_tree(&mut self) -> AppResult<()> {
         match self.wbs_source {
-            WbsSource::Issues => self.wbs_tree = self.tree.clone(),
+            WbsSource::Issues => self.wbs_tree = self.store.issue_tree(&self.query, None, false)?,
             WbsSource::Sprint => {
                 let Some(sprint_id) = self.selected_sprint_id() else {
                     self.wbs_source = WbsSource::Issues;
                     self.wbs_sprint_id = None;
-                    self.wbs_tree = self.tree.clone();
+                    self.wbs_tree = self.store.issue_tree(&self.query, None, false)?;
                     return Ok(());
                 };
                 if self.wbs_sprint_id != Some(sprint_id) {
@@ -2468,6 +3017,214 @@ fn default_query(store: &Store) -> AppResult<String> {
             project.key
         )
     }))
+}
+
+fn push_set_clause(clauses: &mut Vec<String>, field: &str, values: &BTreeSet<String>) {
+    if !values.is_empty() {
+        clauses.push(set_clause(field, values));
+    }
+}
+
+fn set_clause(field: &str, values: &BTreeSet<String>) -> String {
+    let values = values
+        .iter()
+        .map(|value| format!("\"{}\"", escape_query_string(value)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{field} in ({values})")
+}
+
+fn toggle_set_value(values: &mut BTreeSet<String>, value: Option<&String>) {
+    let Some(value) = value else { return };
+    if !values.remove(value) {
+        values.insert(value.clone());
+    }
+}
+
+fn join_values(values: &BTreeSet<String>) -> String {
+    values.iter().cloned().collect::<Vec<_>>().join(",")
+}
+
+fn matched_group_count(group: &TreeGroup) -> usize {
+    usize::from(group.epic.is_some() && !group.extra)
+        + group
+            .tasks
+            .iter()
+            .map(|task| usize::from(!task.extra) + task.subtasks.len())
+            .sum::<usize>()
+}
+
+fn load_status_ranks(store: &Store) -> AppResult<HashMap<(String, String), (i64, i64)>> {
+    let mut ranks = HashMap::new();
+    for project in store.projects()?.projects {
+        for status in store.project(&project.key)?.statuses {
+            ranks.insert(
+                (project.key.clone(), status.name),
+                (status_category_rank(&status.category), status.position),
+            );
+        }
+    }
+    Ok(ranks)
+}
+
+fn status_category_rank(category: &str) -> i64 {
+    match category {
+        "new" => 0,
+        "indeterminate" => 1,
+        "done" => 2,
+        _ => 3,
+    }
+}
+
+fn reveal_filter_matches(tree: &TreeView, expanded: &mut BTreeSet<String>) -> Option<String> {
+    let mut first_match = None;
+    for group in &tree.groups {
+        let epic_key = group.epic.as_ref().map(|epic| epic.key.as_str());
+        if !group.extra {
+            first_match = first_match.or_else(|| epic_key.map(str::to_owned));
+        }
+        for task in &group.tasks {
+            if !task.extra {
+                if let Some(epic_key) = epic_key {
+                    expanded.insert(epic_key.to_owned());
+                }
+                first_match.get_or_insert_with(|| task.issue.key.clone());
+            }
+            for subtask in &task.subtasks {
+                if let Some(epic_key) = epic_key {
+                    expanded.insert(epic_key.to_owned());
+                }
+                expanded.insert(task.issue.key.clone());
+                first_match.get_or_insert_with(|| subtask.key.clone());
+            }
+        }
+    }
+    first_match
+}
+
+fn sort_tree(tree: &mut TreeView, sort: ListSort, status_ranks: &HashMap<(String, String), (i64, i64)>) {
+    let ListSort::Custom { field, direction } = sort else { return };
+    tree.groups.sort_by(|left, right| match (&left.epic, &right.epic) {
+        (Some(left), Some(right)) => issue_order(left, right, field, direction, status_ranks),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => match (left.tasks.first(), right.tasks.first()) {
+            (Some(left), Some(right)) => issue_order(&left.issue, &right.issue, field, direction, status_ranks),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        },
+    });
+    for group in &mut tree.groups {
+        group
+            .tasks
+            .sort_by(|left, right| issue_order(&left.issue, &right.issue, field, direction, status_ranks));
+        for task in &mut group.tasks {
+            task.subtasks
+                .sort_by(|left, right| issue_order(left, right, field, direction, status_ranks));
+        }
+    }
+}
+
+fn issue_order(
+    left: &ListIssue,
+    right: &ListIssue,
+    field: ListSortField,
+    direction: SortDirection,
+    status_ranks: &HashMap<(String, String), (i64, i64)>,
+) -> Ordering {
+    let primary = match field {
+        ListSortField::Due => optional_order(left.due.as_deref(), right.due.as_deref(), direction),
+        ListSortField::Start => optional_order(left.start.as_deref(), right.start.as_deref(), direction),
+        ListSortField::Priority => optional_order(
+            priority_rank(left.priority.as_deref()),
+            priority_rank(right.priority.as_deref()),
+            direction,
+        ),
+        ListSortField::Status => {
+            let left_rank = status_ranks
+                .get(&(left.project.clone(), left.status.clone()))
+                .copied()
+                .unwrap_or((status_category_rank(&left.category), i64::MAX));
+            let right_rank = status_ranks
+                .get(&(right.project.clone(), right.status.clone()))
+                .copied()
+                .unwrap_or((status_category_rank(&right.category), i64::MAX));
+            directed(left_rank.cmp(&right_rank), direction)
+        }
+        ListSortField::IssueType => directed(left.issue_type.to_lowercase().cmp(&right.issue_type.to_lowercase()), direction),
+        ListSortField::Updated => directed(left.updated.cmp(&right.updated), direction),
+        ListSortField::Created => directed(left.created.cmp(&right.created), direction),
+        ListSortField::Key => directed((left.project.as_str(), left.seq).cmp(&(right.project.as_str(), right.seq)), direction),
+        ListSortField::Summary => directed(left.summary.to_lowercase().cmp(&right.summary.to_lowercase()), direction),
+    };
+    primary.then_with(|| default_issue_order(left, right))
+}
+
+fn default_issue_order(left: &ListIssue, right: &ListIssue) -> Ordering {
+    optional_order(left.due.as_deref(), right.due.as_deref(), SortDirection::Asc)
+        .then_with(|| {
+            optional_order(
+                priority_rank(left.priority.as_deref()),
+                priority_rank(right.priority.as_deref()),
+                SortDirection::Desc,
+            )
+        })
+        .then_with(|| right.created.cmp(&left.created))
+        .then_with(|| (left.project.as_str(), left.seq).cmp(&(right.project.as_str(), right.seq)))
+}
+
+fn optional_order<T: Ord>(left: Option<T>, right: Option<T>, direction: SortDirection) -> Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => directed(left.cmp(&right), direction),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn directed(ordering: Ordering, direction: SortDirection) -> Ordering {
+    if direction == SortDirection::Desc {
+        ordering.reverse()
+    } else {
+        ordering
+    }
+}
+
+fn priority_rank(priority: Option<&str>) -> Option<i64> {
+    priority.map(|priority| match priority {
+        "Highest" => 5,
+        "High" => 4,
+        "Medium" => 3,
+        "Low" => 2,
+        "Lowest" => 1,
+        _ => 0,
+    })
+}
+
+fn update_sort_editor_direction(editor: &mut SortEditor, sort: ListSort) {
+    editor.direction_changed = false;
+    let Some(field) = ListSortField::ALL.get(editor.selected).copied() else {
+        return;
+    };
+    editor.direction = match sort {
+        ListSort::Custom { field: current, direction } if current == field => direction,
+        _ => field.default_direction(),
+    };
+}
+
+fn list_sort_field_label(labels: &i18n::TuiLabels, field: ListSortField) -> &'static str {
+    match field {
+        ListSortField::Due => labels.col_due,
+        ListSortField::Start => labels.sort_start,
+        ListSortField::Priority => labels.col_priority,
+        ListSortField::Status => labels.col_status,
+        ListSortField::IssueType => labels.col_type,
+        ListSortField::Updated => labels.sort_updated,
+        ListSortField::Created => labels.sort_created,
+        ListSortField::Key => labels.col_key,
+        ListSortField::Summary => labels.col_summary,
+    }
 }
 
 fn row_from_issue(issue: &ListIssue, depth: usize, expandable: bool, progress: Option<ProgressCounts>) -> Row {

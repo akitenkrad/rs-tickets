@@ -25,6 +25,10 @@ default_jql = "project = MYTASK AND statusCategory != Done ORDER BY due ASC"
 
 Entering `/` accepts JQL. Text that is not JQL becomes a case-insensitive summary search. `x` removes or restores the `statusCategory != Done` clause.
 
+Press `f` on the issue list to filter by type, status, priority, label, due date, or a key/summary substring. These filters are kept separately from the query, so changing the query or toggling Backlog and completed issues does not clear them. In the filter window, `Tab` or `←`/`→` changes fields, `↑`/`↓` changes choices, `Space` toggles a choice, `c` clears all choices, `Enter` applies, and `Esc` cancels. Typing in the label field narrows its candidates; typing in the text field edits the substring, including the letter `c`.
+
+Press `o` to choose the primary ordering and `Tab` or `r` to reverse it. Selecting the active field again also reverses it. Due date, priority, and creation time remain tie-breakers, and sorting is applied independently among siblings at every tree level. “Reset to default” restores the `ORDER BY` from the query; without one, the normal key tie-break applies.
+
 ## Screens and keys
 
 `1`, `2`, and `3` select the issue list, sprint, and WBS screens. `Tab` cycles through them.
@@ -41,6 +45,8 @@ Entering `/` accepts JQL. Text that is not JQL becomes a case-insensitive summar
 | `c` | — | Write a comment in `$EDITOR` |
 | `n` | Create an issue, defaulting the parent from the selection | — |
 | `/` | Enter JQL or summary text | — |
+| `f` | Filter the list | — |
+| `o` | Sort siblings in the list tree | — |
 | `x` | Toggle completed issues | — |
 | `z`, `Z` | Fold all or open all | — |
 | `r` | Reload | Reload |

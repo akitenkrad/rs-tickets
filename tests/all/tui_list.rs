@@ -143,6 +143,157 @@ fn type_text(app: &mut App, text: &str) {
     }
 }
 
+fn filter_sort_fixture() -> (TempDir, App) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Filter and sort", "test").unwrap();
+    let today = rs_tickets::clock::today().unwrap();
+    let yesterday = today.checked_sub_days(chrono::Days::new(1)).unwrap().to_string();
+    let tomorrow = today.checked_add_days(chrono::Days::new(1)).unwrap().to_string();
+    let later = today.checked_add_days(chrono::Days::new(3)).unwrap().to_string();
+
+    let first_epic = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Epic".into(),
+                summary: "First epic".into(),
+                parent: None,
+                priority: Some("High".into()),
+                start: None,
+                due: Some(later.clone()),
+                points: None,
+                labels: vec!["roadmap".into()],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let first_bug = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Bug".into(),
+                summary: "Parser crash".into(),
+                parent: Some(first_epic.key.clone()),
+                priority: Some("Highest".into()),
+                start: None,
+                due: Some(yesterday.clone()),
+                points: None,
+                labels: vec!["review".into()],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    for (summary, priority, due) in [
+        ("Later high task", "High", later.clone()),
+        ("Earlier high task", "High", today.to_string()),
+        ("Overdue low task", "Low", yesterday.clone()),
+    ] {
+        store
+            .create_issue(
+                CreateIssueInput {
+                    project: "MYTASK".into(),
+                    issue_type: "Task".into(),
+                    summary: summary.into(),
+                    parent: Some(first_epic.key.clone()),
+                    priority: Some(priority.into()),
+                    start: None,
+                    due: Some(due),
+                    points: None,
+                    labels: vec![],
+                    description: String::new(),
+                },
+                "test",
+            )
+            .unwrap();
+    }
+    for (summary, priority) in [("High subtask", "High"), ("Low subtask", "Low")] {
+        store
+            .create_issue(
+                CreateIssueInput {
+                    project: "MYTASK".into(),
+                    issue_type: "Subtask".into(),
+                    summary: summary.into(),
+                    parent: Some(first_bug.key.clone()),
+                    priority: Some(priority.into()),
+                    start: None,
+                    due: Some(tomorrow.clone()),
+                    points: None,
+                    labels: vec![],
+                    description: String::new(),
+                },
+                "test",
+            )
+            .unwrap();
+    }
+    let second_epic = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Epic".into(),
+                summary: "Second epic".into(),
+                parent: None,
+                priority: Some("Highest".into()),
+                start: None,
+                due: Some(later),
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Bug".into(),
+                summary: "Needle target".into(),
+                parent: Some(second_epic.key.clone()),
+                priority: Some("Low".into()),
+                start: None,
+                due: Some(today.to_string()),
+                points: None,
+                labels: vec!["review".into()],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let done_bug = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Bug".into(),
+                summary: "Completed overdue bug".into(),
+                parent: Some(second_epic.key),
+                priority: Some("Highest".into()),
+                start: None,
+                due: Some(yesterday),
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store.transition_issue(&done_bug.key, "Done", Some(done_bug.version), "test").unwrap();
+    drop(store);
+
+    let app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC".into()),
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    (temp, app)
+}
+
 #[test]
 fn list_headings_align_with_issue_columns_in_english_and_japanese() {
     let temp = TempDir::new().unwrap();
@@ -672,4 +823,289 @@ fn space_toggles_the_selected_row_open_and_closed_on_the_list() {
     app.handle_key(Key::Up).unwrap();
     app.handle_key(Key::Char(' ')).unwrap();
     assert_eq!(app.visible_keys(), vec!["MYTASK-1"]);
+}
+
+#[test]
+fn list_filter_by_type_keeps_matching_bugs_and_parent_headings_and_counts_matches() {
+    let (_temp, mut app) = filter_sort_fixture();
+    let original_query = app.query().to_owned();
+
+    app.handle_key(Key::Char('f')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('Z')).unwrap();
+
+    assert_eq!(app.query(), original_query);
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-2", "MYTASK-8", "MYTASK-9"]);
+    let screen = render(&app, 110, 28);
+    assert!(screen.lines().next().unwrap().contains("2 issues"), "{screen}");
+    assert!(screen.contains("Filter: Type Bug"), "{screen}");
+
+    // The parent headings are extras, but custom sorting still uses each parent's own priority.
+    app.handle_key(Key::Char('o')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('Z')).unwrap();
+    assert_eq!(app.visible_keys(), vec!["MYTASK-8", "MYTASK-9", "MYTASK-1", "MYTASK-2"]);
+}
+
+#[test]
+fn overdue_filter_excludes_today_and_completed_issues() {
+    let (_temp, mut app) = filter_sort_fixture();
+    app.handle_key(Key::Char('f')).unwrap();
+    for _ in 0..4 {
+        app.handle_key(Key::Tab).unwrap();
+    }
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('Z')).unwrap();
+
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-2", "MYTASK-5"]);
+    let screen = render(&app, 110, 28);
+    assert!(screen.lines().next().unwrap().contains("2 issues"), "{screen}");
+    assert!(!screen.contains("Completed overdue bug"), "{screen}");
+    assert!(!screen.contains("Needle target"), "today is not overdue: {screen}");
+}
+
+#[test]
+fn text_filter_matches_summary_substrings() {
+    let (_temp, mut app) = filter_sort_fixture();
+    app.handle_key(Key::Char('f')).unwrap();
+    for _ in 0..5 {
+        app.handle_key(Key::Tab).unwrap();
+    }
+    type_text(&mut app, "crash");
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('Z')).unwrap();
+
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-2"]);
+    assert!(render(&app, 110, 28).lines().next().unwrap().contains("1 issues"));
+}
+
+#[test]
+fn text_filter_matches_key_substrings() {
+    let (_temp, mut app) = filter_sort_fixture();
+    app.handle_key(Key::Char('f')).unwrap();
+    for _ in 0..5 {
+        app.handle_key(Key::Tab).unwrap();
+    }
+    type_text(&mut app, "TASK-9");
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('Z')).unwrap();
+
+    assert_eq!(app.visible_keys(), vec!["MYTASK-8", "MYTASK-9"]);
+    assert!(render(&app, 110, 28).lines().next().unwrap().contains("1 issues"));
+}
+
+#[test]
+fn label_filter_input_narrows_candidates_before_space_selects_one() {
+    let (_temp, mut app) = filter_sort_fixture();
+    app.handle_key(Key::Char('f')).unwrap();
+    for _ in 0..3 {
+        app.handle_key(Key::Tab).unwrap();
+    }
+    type_text(&mut app, "rev");
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('Z')).unwrap();
+
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-2", "MYTASK-8", "MYTASK-9"]);
+    let screen = render(&app, 110, 28);
+    assert!(screen.contains("Filter: Labels review"), "{screen}");
+    assert!(screen.lines().next().unwrap().contains("2 issues"), "{screen}");
+}
+
+#[test]
+fn status_filter_quotes_japanese_values_with_spaces() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Quoted status", "test").unwrap();
+    store.add_status("MYTASK", "進行 中", "indeterminate", false, None, "test").unwrap();
+    store.allow_transition("MYTASK", Some("To Do"), "進行 中", None, "test").unwrap();
+    let issue = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Quoted status issue".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store.transition_issue(&issue.key, "進行 中", Some(issue.version), "test").unwrap();
+    drop(store);
+    let mut app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK".into()),
+        GraphicsPreference::Off,
+        Lang::Ja,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+
+    app.handle_key(Key::Char('f')).unwrap();
+    app.handle_key(Key::Tab).unwrap();
+    for _ in 0..3 {
+        app.handle_key(Key::Down).unwrap();
+    }
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1"]);
+    assert!(render(&app, 110, 28).contains("フィルタ: ステータス 進行 中"));
+}
+
+#[test]
+fn filter_modal_scrolls_many_label_candidates_to_the_selection() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Many labels", "test").unwrap();
+    store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Many labels".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: (0..16).map(|index| format!("label{index:02}")).collect(),
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    drop(store);
+    let mut app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK".into()),
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+
+    app.handle_key(Key::Char('f')).unwrap();
+    for _ in 0..3 {
+        app.handle_key(Key::Tab).unwrap();
+    }
+    app.handle_key(Key::Down).unwrap();
+    for _ in 0..12 {
+        app.handle_key(Key::Down).unwrap();
+    }
+
+    let screen = render(&app, 80, 24);
+    assert!(screen.contains("label12"), "selected label candidate must remain visible:\n{screen}");
+}
+
+#[test]
+fn list_filter_survives_backlog_done_and_search_changes_and_c_clears_it() {
+    let (_temp, mut app) = filter_sort_fixture();
+    app.handle_key(Key::Char('f')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+
+    app.handle_key(Key::Char('b')).unwrap();
+    assert!(render(&app, 110, 28).contains("Filter: Type Bug"));
+    app.handle_key(Key::Char('x')).unwrap();
+    assert!(render(&app, 110, 28).contains("Filter: Type Bug"));
+    app.handle_key(Key::Char('/')).unwrap();
+    type_text(&mut app, "project = MYTASK ORDER BY key DESC");
+    app.handle_key(Key::Enter).unwrap();
+    assert!(render(&app, 110, 28).contains("Filter: Type Bug"));
+
+    app.handle_key(Key::Char('f')).unwrap();
+    app.handle_key(Key::Char('c')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    let cleared = render(&app, 110, 28);
+    assert!(!cleared.contains("Filter:"));
+    assert!(cleared.lines().next().unwrap().contains("10 issues"), "{cleared}");
+}
+
+#[test]
+fn list_priority_sort_orders_each_sibling_level_and_toggles_direction() {
+    let (_temp, mut app) = filter_sort_fixture();
+    app.handle_key(Key::Char('o')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('Z')).unwrap();
+
+    assert_eq!(
+        app.visible_keys(),
+        vec![
+            "MYTASK-8", "MYTASK-9", "MYTASK-1", "MYTASK-2", "MYTASK-6", "MYTASK-7", "MYTASK-4", "MYTASK-3", "MYTASK-5",
+        ]
+    );
+    assert!(render(&app, 110, 28).contains("Sort: Priority ↓"));
+
+    app.handle_key(Key::Char('o')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('Z')).unwrap();
+    assert_eq!(app.visible_keys()[..3], ["MYTASK-1", "MYTASK-5", "MYTASK-4"]);
+    assert!(render(&app, 110, 28).contains("Sort: Priority ↑"));
+}
+
+#[test]
+fn resetting_list_sort_restores_the_search_order_by() {
+    let (_temp, mut app) = filter_sort_fixture();
+    app.handle_key(Key::Char('/')).unwrap();
+    type_text(&mut app, "project = MYTASK AND statusCategory != Done ORDER BY key DESC");
+    app.handle_key(Key::Enter).unwrap();
+
+    app.handle_key(Key::Char('o')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('o')).unwrap();
+    for _ in 0..7 {
+        app.handle_key(Key::Down).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('Z')).unwrap();
+
+    assert_eq!(
+        app.visible_keys(),
+        vec![
+            "MYTASK-8", "MYTASK-9", "MYTASK-1", "MYTASK-2", "MYTASK-7", "MYTASK-6", "MYTASK-5", "MYTASK-4", "MYTASK-3",
+        ]
+    );
+    assert!(!render(&app, 110, 28).contains("Sort:"));
+}
+
+#[test]
+fn applying_filter_reveals_matches_once_and_selects_the_first_match() {
+    let (_temp, mut app) = filter_sort_fixture();
+    app.handle_key(Key::Char('f')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-2", "MYTASK-8", "MYTASK-9"]);
+    assert_eq!(app.selected_key(), Some("MYTASK-2"));
+
+    app.handle_key(Key::Char('z')).unwrap();
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-8"]);
+
+    app.handle_key(Key::Char('r')).unwrap();
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-8"]);
 }

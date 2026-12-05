@@ -10,7 +10,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use term_graphics::image_cache::{ImageRegions, place_image};
 
-use super::app::{App, CreateField, DateField, Modal, PropertyEditor, Row, Screen, SprintChoiceKind, SprintCreateField, parent_choice_indices};
+use super::app::{
+    App, CreateField, DateField, DueFilter, FilterEditor, FilterField, ListSortField, Modal, PropertyEditor, Row, Screen, SortEditor,
+    SprintChoiceKind, SprintCreateField, parent_choice_indices,
+};
 use super::editor::EditorCommandSource;
 
 const TREE_WIDTH: usize = 20;
@@ -22,8 +25,13 @@ const PROGRESS_IMAGE_COLUMNS: u16 = 10;
 
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
     let footer_height = if frame.area().height < 20 { 2 } else { 3 };
+    let header_height = if app.screen() == Screen::List && app.list_summary().is_some() {
+        3
+    } else {
+        2
+    };
     let [header, content, footer] =
-        Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(footer_height)]).areas(frame.area());
+        Layout::vertical([Constraint::Length(header_height), Constraint::Fill(1), Constraint::Length(footer_height)]).areas(frame.area());
     draw_header(frame, app, header);
     match app.screen() {
         Screen::List => draw_list(frame, app, content),
@@ -90,7 +98,16 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         Line::styled(query, Style::new().fg(Color::DarkGray))
     };
-    frame.render_widget(Paragraph::new(vec![Line::from(header), query_line]), area);
+    let mut lines = vec![Line::from(header), query_line];
+    if app.screen() == Screen::List
+        && let Some(summary) = app.list_summary()
+    {
+        lines.push(Line::styled(
+            truncate_to_width(&summary, usize::from(area.width)),
+            Style::new().fg(Color::Cyan),
+        ));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn draw_settings(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -1077,6 +1094,14 @@ fn key_help_pair_width((key, description): (&str, &str)) -> usize {
 fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
     let lang = app.lang;
     let labels = i18n::tui_labels(lang);
+    if let Modal::Filter(editor) = modal {
+        let available_width = frame.area().width.saturating_sub(2).max(1);
+        let hint_width = unicode_width::UnicodeWidthStr::width(labels.filter_hint);
+        let width = u16::try_from(hint_width + 2).unwrap_or(u16::MAX).max(64).min(available_width);
+        let lines = filter_modal_lines(editor, &labels, usize::from(width.saturating_sub(2)));
+        let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX).clamp(10, 22);
+        return draw_modal_content(frame, labels.filter, lines, width, height);
+    }
     let (title, lines, height) = match modal {
         Modal::Help => {
             let lines = help_modal_lines(screen_help_groups(app, &labels), labels.help_body);
@@ -1213,6 +1238,12 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             vec![Line::raw(value), Line::styled(labels.search_hint, Style::new().fg(Color::DarkGray))],
             4,
         ),
+        Modal::Filter(_) => unreachable!("filter modal returned above"),
+        Modal::Sort(editor) => {
+            let lines = sort_modal_lines(editor, &labels);
+            let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX).clamp(10, 15);
+            (labels.sort, lines, height)
+        }
         Modal::SprintSearch { value, selected } => {
             const VISIBLE_RESULTS: usize = 10;
             let results = app.sprint_search_results(value);
@@ -1313,13 +1344,233 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
     };
     // Sprint choices can name a new sprint with its dates, so that list widens past the usual
     // 64 columns to fit its longest option. Other windows keep their fixed width.
-    let width = if matches!(modal, Modal::SprintChoice { .. }) {
+    let width = if matches!(modal, Modal::SprintChoice { .. } | Modal::Help) {
         let content = lines.iter().map(Line::width).max().unwrap_or(0);
-        u16::try_from(content + 2).unwrap_or(u16::MAX).max(64)
+        u16::try_from(content + 2)
+            .unwrap_or(u16::MAX)
+            .max(64)
+            .min(frame.area().width.saturating_sub(2).max(1))
     } else {
         64
     };
     draw_modal_content(frame, title, lines, width, height);
+}
+
+fn filter_modal_lines(editor: &FilterEditor, labels: &i18n::TuiLabels, width: usize) -> Vec<Line<'static>> {
+    const VISIBLE_CHOICES: usize = 8;
+    let none = "—";
+    let priorities = editor
+        .draft
+        .priorities
+        .iter()
+        .cloned()
+        .chain(editor.draft.priority_none.then(|| labels.none.to_owned()))
+        .collect::<Vec<_>>()
+        .join(",");
+    let due = match editor.draft.due {
+        DueFilter::All => labels.due_all,
+        DueFilter::Overdue => labels.due_overdue,
+        DueFilter::WithinSevenDays => labels.due_week,
+        DueFilter::None => labels.due_none,
+    };
+    let summaries = [
+        set_summary(&editor.draft.issue_types, none),
+        set_summary(&editor.draft.statuses, none),
+        if priorities.is_empty() { none.to_owned() } else { priorities },
+        set_summary(&editor.draft.labels, none),
+        due.to_owned(),
+        if editor.draft.text.is_empty() {
+            none.to_owned()
+        } else {
+            editor.draft.text.clone()
+        },
+    ];
+    let field_labels = [
+        labels.filter_type,
+        labels.filter_status,
+        labels.filter_priority,
+        labels.filter_labels,
+        labels.filter_due,
+        labels.filter_text,
+    ];
+    let mut lines = field_labels
+        .into_iter()
+        .zip(summaries)
+        .enumerate()
+        .map(|(index, (label, value))| {
+            let marker = if index == editor.field.index() { ">" } else { " " };
+            Line::raw(truncate_to_width(&format!("{marker} {label}: {value}"), 60))
+        })
+        .collect::<Vec<_>>();
+    lines.push(Line::styled(
+        "────────────────────────────────────────────────────────────",
+        Style::new().fg(Color::DarkGray),
+    ));
+    match editor.field {
+        FilterField::IssueType => lines.extend(
+            editor
+                .candidates
+                .issue_types
+                .iter()
+                .enumerate()
+                .skip(choice_offset(editor.selected, editor.candidates.issue_types.len(), VISIBLE_CHOICES))
+                .take(VISIBLE_CHOICES)
+                .map(|(index, value)| filter_choice_line(index, editor.selected, editor.draft.issue_types.contains(value), value)),
+        ),
+        FilterField::Status => lines.extend(
+            editor
+                .candidates
+                .statuses
+                .iter()
+                .enumerate()
+                .skip(choice_offset(editor.selected, editor.candidates.statuses.len(), VISIBLE_CHOICES))
+                .take(VISIBLE_CHOICES)
+                .map(|(index, value)| filter_choice_line(index, editor.selected, editor.draft.statuses.contains(value), value)),
+        ),
+        FilterField::Priority => lines.extend(
+            editor
+                .candidates
+                .priorities
+                .iter()
+                .enumerate()
+                .skip(choice_offset(editor.selected, editor.candidates.priorities.len(), VISIBLE_CHOICES))
+                .take(VISIBLE_CHOICES)
+                .map(|(index, value)| {
+                    let (checked, value) = value.as_ref().map_or((editor.draft.priority_none, labels.none), |value| {
+                        (editor.draft.priorities.contains(value), value.as_str())
+                    });
+                    filter_choice_line(index, editor.selected, checked, value)
+                }),
+        ),
+        FilterField::Label => {
+            lines.push(Line::raw(format!(
+                "{} {}: {}",
+                if editor.label_input { ">" } else { " " },
+                labels.parent_filter,
+                editor.label_query
+            )));
+            let choices = editor.filtered_labels();
+            if choices.is_empty() {
+                lines.push(Line::styled(labels.no_matches, Style::new().fg(Color::DarkGray)));
+            } else {
+                let selected = if editor.label_input { usize::MAX } else { editor.selected };
+                let offset = choice_offset(editor.selected, choices.len(), VISIBLE_CHOICES);
+                lines.extend(
+                    choices
+                        .into_iter()
+                        .enumerate()
+                        .skip(offset)
+                        .take(VISIBLE_CHOICES)
+                        .map(|(index, value)| filter_choice_line(index, selected, editor.draft.labels.contains(value), value)),
+                );
+            }
+            lines.push(Line::styled(labels.filter_label_hint, Style::new().fg(Color::DarkGray)));
+        }
+        FilterField::Due => {
+            for (index, (due, value)) in [
+                (DueFilter::All, labels.due_all),
+                (DueFilter::Overdue, labels.due_overdue),
+                (DueFilter::WithinSevenDays, labels.due_week),
+                (DueFilter::None, labels.due_none),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                lines.push(filter_choice_line(index, editor.selected, editor.draft.due == due, value));
+            }
+        }
+        FilterField::Text => lines.push(Line::raw(format!("> {}: {}", labels.filter_text, editor.draft.text))),
+    }
+    lines.extend(filter_hint_lines(labels.filter_hint, width));
+    lines
+}
+
+fn filter_hint_lines(hint: &'static str, width: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for group in hint.split(" · ") {
+        if unicode_width::UnicodeWidthStr::width(group) > width {
+            if !current.is_empty() {
+                lines.push(std::mem::take(&mut current));
+            }
+            if width > 0 {
+                lines.push("…".to_owned());
+            }
+            continue;
+        }
+        let separator = if current.is_empty() { "" } else { " · " };
+        let candidate_width = unicode_width::UnicodeWidthStr::width(current.as_str())
+            + unicode_width::UnicodeWidthStr::width(separator)
+            + unicode_width::UnicodeWidthStr::width(group);
+        if candidate_width <= width {
+            current.push_str(separator);
+            current.push_str(group);
+        } else {
+            lines.push(std::mem::take(&mut current));
+            current.push_str(group);
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    let style = Style::new().fg(Color::DarkGray);
+    lines.into_iter().map(|line| Line::styled(line, style)).collect()
+}
+
+fn choice_offset(selected: usize, count: usize, visible: usize) -> usize {
+    selected.saturating_sub(visible.saturating_sub(1)).min(count.saturating_sub(visible))
+}
+
+fn filter_choice_line(index: usize, selected: usize, checked: bool, value: &str) -> Line<'static> {
+    let marker = if index == selected { ">" } else { " " };
+    let checked = if checked { "x" } else { " " };
+    let line = Line::raw(format!("{marker} [{checked}] {value}"));
+    if index == selected {
+        line.style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+    } else {
+        line
+    }
+}
+
+fn set_summary(values: &std::collections::BTreeSet<String>, none: &str) -> String {
+    if values.is_empty() {
+        none.to_owned()
+    } else {
+        values.iter().cloned().collect::<Vec<_>>().join(",")
+    }
+}
+
+fn sort_modal_lines(editor: &SortEditor, labels: &i18n::TuiLabels) -> Vec<Line<'static>> {
+    let mut lines = ListSortField::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, field)| {
+            let marker = if index == editor.selected { ">" } else { " " };
+            let direction = if index == editor.selected { editor.direction.arrow() } else { " " };
+            Line::raw(format!("{marker} {} {direction}", sort_field_label(labels, field)))
+        })
+        .collect::<Vec<_>>();
+    lines.push(Line::raw(format!(
+        "{} {}",
+        if editor.selected == ListSortField::ALL.len() { ">" } else { " " },
+        labels.sort_default
+    )));
+    lines.push(Line::styled(labels.sort_hint, Style::new().fg(Color::DarkGray)));
+    lines
+}
+
+fn sort_field_label(labels: &i18n::TuiLabels, field: ListSortField) -> &'static str {
+    match field {
+        ListSortField::Due => labels.col_due,
+        ListSortField::Start => labels.sort_start,
+        ListSortField::Priority => labels.col_priority,
+        ListSortField::Status => labels.col_status,
+        ListSortField::IssueType => labels.col_type,
+        ListSortField::Updated => labels.sort_updated,
+        ListSortField::Created => labels.sort_created,
+        ListSortField::Key => labels.col_key,
+        ListSortField::Summary => labels.col_summary,
+    }
 }
 
 fn draw_modal_content(frame: &mut Frame<'_>, title: &str, lines: Vec<Line<'_>>, width: u16, height: u16) {

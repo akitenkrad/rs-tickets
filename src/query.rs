@@ -125,6 +125,34 @@ pub(crate) fn parse(input: &str) -> AppResult<Query> {
     .parse_query()
 }
 
+/// Adds a filter to a validated query and optionally replaces its `ORDER BY` clause.
+///
+/// This keeps TUI-owned filters and sorting separate from the query the user edits.
+pub(crate) fn compose(input: &str, additional_filter: Option<&str>, order_override: Option<&str>) -> AppResult<String> {
+    parse(input)?;
+    let tokens = lex(input)?;
+    let order_position = tokens.windows(2).find_map(|pair| match (&pair[0].kind, &pair[1].kind) {
+        (TokenKind::Word(order), TokenKind::Word(by)) if order.eq_ignore_ascii_case("ORDER") && by.eq_ignore_ascii_case("BY") => {
+            Some(pair[0].position)
+        }
+        _ => None,
+    });
+    let order_byte = order_position.map(|position| input.char_indices().nth(position).map_or(input.len(), |(byte, _)| byte));
+    let (base_filter, base_order) = order_byte.map_or((input.trim(), ""), |byte| (input[..byte].trim(), input[byte..].trim()));
+    let filter = match additional_filter.filter(|filter| !filter.trim().is_empty()) {
+        Some(additional) if base_filter.is_empty() => additional.trim().to_owned(),
+        Some(additional) => format!("({base_filter}) AND ({})", additional.trim()),
+        None => base_filter.to_owned(),
+    };
+    let order = order_override.map_or_else(|| base_order.to_owned(), |order| format!("ORDER BY {}", order.trim()));
+    Ok(match (filter.is_empty(), order.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => order,
+        (false, true) => filter,
+        (false, false) => format!("{filter} {order}"),
+    })
+}
+
 fn lex(input: &str) -> AppResult<Vec<Token>> {
     let characters = input.chars().collect::<Vec<_>>();
     let mut tokens = Vec::new();
