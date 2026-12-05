@@ -64,6 +64,7 @@ pub(crate) struct Row {
     pub version: i64,
     pub depth: usize,
     pub expandable: bool,
+    pub hidden_descendants: usize,
     pub progress: Option<ProgressCounts>,
 }
 
@@ -215,9 +216,11 @@ pub struct App {
     wbs_source: WbsSource,
     wbs_sprint_id: Option<i64>,
     wbs_tree: TreeView,
+    wbs_all_rows: Vec<Row>,
     wbs_rows: Vec<Row>,
     wbs_numbers: Vec<String>,
     wbs_selected: usize,
+    wbs_collapsed: BTreeSet<String>,
     wbs_window: Window,
     wbs_zoom: usize,
     pub(crate) graphics_detection: GraphicsDetection,
@@ -279,9 +282,11 @@ impl App {
             wbs_source: WbsSource::Issues,
             wbs_sprint_id: None,
             wbs_tree: tree.clone(),
+            wbs_all_rows: Vec::new(),
             wbs_rows: Vec::new(),
             wbs_numbers: Vec::new(),
             wbs_selected: 0,
+            wbs_collapsed: BTreeSet::new(),
             wbs_window: gantt_window("3m", today, &[]),
             wbs_zoom: 3,
             graphics_detection: GraphicsDetection {
@@ -379,7 +384,7 @@ impl App {
     }
 
     pub fn wbs_progress(&self, key: &str) -> Option<ProgressCounts> {
-        self.wbs_rows.iter().find(|row| row.key == key).and_then(|row| row.progress)
+        self.wbs_all_rows.iter().find(|row| row.key == key).and_then(|row| row.progress)
     }
 
     pub fn set_graphics_detection(&mut self, detection: GraphicsDetection) {
@@ -435,7 +440,7 @@ impl App {
                 .map(|group| usize::from(group.epic.is_some()) + group.tasks.iter().map(|task| 1 + task.subtasks.len()).sum::<usize>())
                 .sum(),
             Screen::Sprint => self.sprint_rows.len(),
-            Screen::Wbs => self.wbs_rows.len(),
+            Screen::Wbs => self.wbs_all_rows.len(),
         }
     }
 
@@ -467,7 +472,7 @@ impl App {
     }
 
     pub(crate) fn issue_summary(&self, key: &str) -> Option<&str> {
-        self.wbs_rows.iter().find(|row| row.key == key).map(|row| row.summary.as_str())
+        self.wbs_all_rows.iter().find(|row| row.key == key).map(|row| row.summary.as_str())
     }
 
     pub(crate) fn wbs_rows(&self) -> &[Row] {
@@ -621,6 +626,17 @@ impl App {
             Key::Down | Key::Char('j') => self.wbs_selected = (self.wbs_selected + 1).min(self.wbs_rows.len().saturating_sub(1)),
             Key::Left => self.wbs_window = shift_window(self.wbs_window, -7.0),
             Key::Right => self.wbs_window = shift_window(self.wbs_window, 7.0),
+            Key::Char(' ') => self.toggle_wbs_selected()?,
+            Key::Char('l') => self.expand_wbs_selected()?,
+            Key::Char('h') => self.collapse_wbs_or_select_parent()?,
+            Key::Char('z') => {
+                self.collapse_all_wbs();
+                self.rebuild_wbs_rows()?;
+            }
+            Key::Char('Z') => {
+                self.wbs_collapsed.clear();
+                self.rebuild_wbs_rows()?;
+            }
             Key::Char('+') => {
                 self.wbs_zoom = self.wbs_zoom.saturating_sub(1);
                 self.center_wbs_window(crate::clock::today()?);
@@ -1092,7 +1108,7 @@ impl App {
 
     fn set_wbs_all(&mut self) {
         let items = self
-            .wbs_rows
+            .wbs_all_rows
             .iter()
             .map(|row| {
                 DateSpan::new(
@@ -1318,13 +1334,14 @@ impl App {
     }
 
     fn rebuild_wbs_rows(&mut self) -> AppResult<()> {
+        let selected_key = self.wbs_rows.get(self.wbs_selected).map(|row| row.key.clone());
         let progress = self.store.descendant_category_counts(&self.wbs_progress_parent_keys())?;
         let mut rows = Vec::new();
         let mut numbers = Vec::new();
         for (group_index, group) in self.wbs_tree.groups.iter().enumerate() {
             let top = (group_index + 1).to_string();
             if let Some(epic) = &group.epic {
-                let mut row = row_from_issue(epic, 0, false, progress.get(&epic.key).copied().map(progress_counts));
+                let mut row = row_from_issue(epic, 0, !group.tasks.is_empty(), progress.get(&epic.key).copied().map(progress_counts));
                 if row.start.is_none() || row.due.is_none() {
                     let dates = group
                         .tasks
@@ -1349,7 +1366,7 @@ impl App {
                 rows.push(row_from_issue(
                     &task.issue,
                     usize::from(group.epic.is_some()),
-                    false,
+                    !task.subtasks.is_empty(),
                     progress.get(&task.issue.key).copied().map(progress_counts),
                 ));
                 numbers.push(middle.clone());
@@ -1359,10 +1376,88 @@ impl App {
                 }
             }
         }
-        self.wbs_rows = rows;
-        self.wbs_numbers = numbers;
-        self.wbs_selected = self.wbs_selected.min(self.wbs_rows.len().saturating_sub(1));
+
+        for index in 0..rows.len() {
+            if rows[index].expandable && self.wbs_collapsed.contains(&rows[index].key) {
+                let depth = rows[index].depth;
+                rows[index].hidden_descendants = rows[index + 1..].iter().take_while(|row| row.depth > depth).count();
+            }
+        }
+        self.wbs_all_rows = rows.clone();
+
+        let mut visible_rows = Vec::new();
+        let mut visible_numbers = Vec::new();
+        let mut hidden_below = None;
+        for (row, number) in rows.into_iter().zip(numbers) {
+            if let Some(depth) = hidden_below {
+                if row.depth > depth {
+                    continue;
+                }
+                hidden_below = None;
+            }
+            if row.expandable && self.wbs_collapsed.contains(&row.key) {
+                hidden_below = Some(row.depth);
+            }
+            visible_rows.push(row);
+            visible_numbers.push(number);
+        }
+        self.wbs_rows = visible_rows;
+        self.wbs_numbers = visible_numbers;
+
+        let mut candidate = selected_key;
+        let mut selected = None;
+        while let Some(key) = candidate {
+            if let Some(index) = self.wbs_rows.iter().position(|row| row.key == key) {
+                selected = Some(index);
+                break;
+            }
+            candidate = self.wbs_all_rows.iter().find(|row| row.key == key).and_then(|row| row.parent.clone());
+        }
+        self.wbs_selected = selected.unwrap_or(0);
         Ok(())
+    }
+
+    fn toggle_wbs_selected(&mut self) -> AppResult<()> {
+        let Some(row) = self.wbs_rows.get(self.wbs_selected) else {
+            return Ok(());
+        };
+        if !row.expandable {
+            return Ok(());
+        }
+        if !self.wbs_collapsed.remove(&row.key) {
+            self.wbs_collapsed.insert(row.key.clone());
+        }
+        self.rebuild_wbs_rows()
+    }
+
+    fn expand_wbs_selected(&mut self) -> AppResult<()> {
+        let Some(row) = self.wbs_rows.get(self.wbs_selected) else {
+            return Ok(());
+        };
+        if row.expandable && self.wbs_collapsed.remove(&row.key) {
+            self.rebuild_wbs_rows()?;
+        }
+        Ok(())
+    }
+
+    fn collapse_wbs_or_select_parent(&mut self) -> AppResult<()> {
+        let Some(row) = self.wbs_rows.get(self.wbs_selected).cloned() else {
+            return Ok(());
+        };
+        if row.expandable && !self.wbs_collapsed.contains(&row.key) {
+            self.wbs_collapsed.insert(row.key);
+            self.rebuild_wbs_rows()?;
+        } else if let Some(parent) = row.parent
+            && let Some(index) = self.wbs_rows.iter().position(|candidate| candidate.key == parent)
+        {
+            self.wbs_selected = index;
+        }
+        Ok(())
+    }
+
+    fn collapse_all_wbs(&mut self) {
+        self.wbs_collapsed
+            .extend(self.wbs_all_rows.iter().filter(|row| row.expandable).map(|row| row.key.clone()));
     }
 
     fn toggle_wbs_source(&mut self) -> AppResult<()> {
@@ -1517,6 +1612,7 @@ fn row_from_issue(issue: &ListIssue, depth: usize, expandable: bool, progress: O
         version: issue.version,
         depth,
         expandable,
+        hidden_descendants: 0,
         progress,
     }
 }

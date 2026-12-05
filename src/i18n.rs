@@ -147,7 +147,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("?", "help"),
             ],
             key_help: "Key help",
-            help_body: "↑↓/jk move or scroll\nEnter/l open or show details\nh/← collapse, parent, or back\ns transition  d dates  e description  c comment\nn create  / search  x completed\nz/Z fold/open all  r refresh  q quit\nv WBS source\nx completed (WBS sprint source)\n1/2/3 switch screen (Issues, Sprint, WBS)  Tab next screen",
+            help_body: "↑↓/jk move or scroll\nEnter/l open or show details\nh/← collapse, parent, or back\nSpace fold (WBS)\nh/l fold, open, or parent (WBS)\ns transition  d dates  e description  c comment\nn create  / search  x completed\nz/Z fold/open all  r refresh  q quit\nv WBS source\nx completed (WBS sprint source)\n1/2/3 switch screen (Issues, Sprint, WBS)  Tab next screen",
             status: "Select status",
             dates: "Edit dates",
             create: "Create issue",
@@ -184,6 +184,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("?", "help"),
             ],
             wbs_help: &[
+                ("Space", "fold"),
                 ("←→", "7 days"),
                 ("Enter", "details"),
                 ("+/-", "zoom"),
@@ -195,6 +196,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("?", "help"),
             ],
             wbs_sprint_help: &[
+                ("Space", "fold"),
                 ("←→", "7 days"),
                 ("Enter", "details"),
                 ("+/-", "zoom"),
@@ -249,7 +251,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("?", "ヘルプ"),
             ],
             key_help: "キー一覧",
-            help_body: "↑↓/jk 移動・スクロール\nEnter/l 開く・詳細\nh/← 畳む・親・戻る\ns 遷移  d 日付  e 説明  c コメント\nn 作成  / 検索  x 完了済み\nz/Z 全て畳む・開く  r 再読込  q 終了\nv 対象切替\nx 完了済み（WBS のスプリント対象）\n1/2/3 画面切替（課題・スプリント・WBS）  Tab 次の画面",
+            help_body: "↑↓/jk 移動・スクロール\nEnter/l 開く・詳細\nh/← 畳む・親・戻る\nSpace 折畳（WBS）\nh/l 畳む・開く・親（WBS）\ns 遷移  d 日付  e 説明  c コメント\nn 作成  / 検索  x 完了済み\nz/Z 全て畳む・開く  r 再読込  q 終了\nv 対象切替\nx 完了済み（WBS のスプリント対象）\n1/2/3 画面切替（課題・スプリント・WBS）  Tab 次の画面",
             status: "ステータスの選択",
             dates: "日付の編集",
             create: "課題の作成",
@@ -286,6 +288,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("?", "ヘルプ"),
             ],
             wbs_help: &[
+                ("Space", "折畳"),
                 ("←→", "7日移動"),
                 ("Enter", "詳細"),
                 ("+/-", "拡大縮小"),
@@ -297,6 +300,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("?", "ヘルプ"),
             ],
             wbs_sprint_help: &[
+                ("Space", "折畳"),
                 ("←→", "7日移動"),
                 ("Enter", "詳細"),
                 ("+/-", "拡大縮小"),

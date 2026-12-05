@@ -303,7 +303,7 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Paragraph::new(vec![
             Line::styled(app.wbs_title(), Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
             Line::raw(format!(
-                "  {} {} {} {}",
+                "   {} {} {} {}",
                 pad_to_width(i18n::wbs_number(app.lang), 6),
                 pad_to_width(i18n::query_labels(app.lang).key, 11),
                 pad_to_width(labels.col_status, 10),
@@ -329,11 +329,16 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 Style::new()
             };
             let status = pad_to_width(&truncate_to_width(&row.status, 10), 10);
-            let summary = truncate_to_width(&row.summary, usize::from(left_rows.width).saturating_sub(32));
+            let summary = format_wbs_summary(row, usize::from(left_rows.width).saturating_sub(33));
+            let fold = if row.expandable {
+                if row.hidden_descendants > 0 { "▸" } else { "▾" }
+            } else {
+                " "
+            };
             Line::from(vec![
                 Span::styled(
                     format!(
-                        "{} {} {} ",
+                        "{}{fold} {} {} ",
                         if selected { ">" } else { " " },
                         pad_to_width(app.wbs_numbers().get(index).map_or("", String::as_str), 6),
                         pad_to_width(&row.key, 11),
@@ -416,6 +421,18 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Paragraph::new(format!("{}: {} — {}", labels.period, window.from, window.to)),
         right_footer,
     );
+}
+
+fn format_wbs_summary(row: &Row, width: usize) -> String {
+    if row.hidden_descendants == 0 {
+        return truncate_to_width(&row.summary, width);
+    }
+    let suffix = format!(" (+{})", row.hidden_descendants);
+    let suffix_width = unicode_width::UnicodeWidthStr::width(suffix.as_str());
+    if suffix_width >= width {
+        return truncate_to_width(&suffix, width);
+    }
+    format!("{}{suffix}", truncate_to_width(&row.summary, width - suffix_width))
 }
 
 /// First WBS row to draw so that the selected row stays on screen.
@@ -724,7 +741,7 @@ fn key_help_pair_width((key, description): (&str, &str)) -> usize {
 fn draw_modal(frame: &mut Frame<'_>, lang: Lang, modal: &Modal) {
     let labels = i18n::tui_labels(lang);
     let (title, lines, height) = match modal {
-        Modal::Help => (labels.key_help, labels.help_body.lines().map(Line::raw).collect::<Vec<_>>(), 12),
+        Modal::Help => (labels.key_help, labels.help_body.lines().map(Line::raw).collect::<Vec<_>>(), 13),
         Modal::Status { options, selected, .. } => (
             labels.status,
             options

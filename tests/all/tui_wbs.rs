@@ -172,6 +172,165 @@ fn sprint_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App, i64) {
     (temp, db, app, sprint.sprint.id)
 }
 
+fn folding_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    let epic_one = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Epic".into(),
+                summary: "Epic One With A Summary That Must Be Truncated".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let task_one = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Task One".into(),
+                parent: Some(epic_one.key.clone()),
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let _subtask_one = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Subtask".into(),
+                summary: "Subtask One".into(),
+                parent: Some(task_one.key.clone()),
+                priority: None,
+                start: Some("2026-11-25".into()),
+                due: Some("2026-11-26".into()),
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let _subtask_two = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Subtask".into(),
+                summary: "Subtask Two".into(),
+                parent: Some(task_one.key.clone()),
+                priority: None,
+                start: Some("2026-11-27".into()),
+                due: Some("2026-11-28".into()),
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let task_two = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Task Two".into(),
+                parent: Some(epic_one.key.clone()),
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let epic_two = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Epic".into(),
+                summary: "Epic Two".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let task_three = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Task Three".into(),
+                parent: Some(epic_two.key.clone()),
+                priority: None,
+                start: Some("2026-12-01".into()),
+                due: Some("2026-12-02".into()),
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let sprint = store
+        .create_sprint(
+            CreateSprintInput {
+                project: "MYTASK".into(),
+                name: Some("Fold Sprint".into()),
+                start: Some("2026-11-24".into()),
+                end: Some("2026-12-05".into()),
+                goal: None,
+            },
+            "test",
+        )
+        .unwrap();
+    store
+        .add_to_sprint(sprint.sprint.id, &[task_one.key, task_two.key, task_three.key], "test")
+        .unwrap();
+    store.start_sprint(sprint.sprint.id, "test").unwrap();
+    drop(store);
+    let app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK ORDER BY key ASC".into()),
+        GraphicsPreference::Off,
+        lang,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    (temp, db, app)
+}
+
+fn selected_wbs_line(screen: &str) -> &str {
+    screen
+        .lines()
+        .find(|line| line.starts_with('>'))
+        .unwrap_or_else(|| panic!("selected WBS row not found:\n{screen}"))
+}
+
 #[test]
 fn wbs_screen_draws_terminal_headings_numbers_and_text_gantt() {
     let (_temp, _db, mut app) = fixture();
@@ -213,7 +372,7 @@ fn wbs_v_switches_between_issue_list_and_selected_sprint_tree() {
     assert!(sprint.contains("MYTASK-2"), "{sprint}");
     assert!(!sprint.contains("MYTASK-3"), "{sprint}");
     assert!(
-        sprint.lines().find(|line| line.starts_with("> ")).unwrap().contains("MYTASK-1"),
+        sprint.lines().find(|line| line.starts_with('>')).unwrap().contains("MYTASK-1"),
         "{sprint}"
     );
 
@@ -222,7 +381,7 @@ fn wbs_v_switches_between_issue_list_and_selected_sprint_tree() {
     let issues_again = render(&app);
     assert!(issues_again.contains("MYTASK-3"), "{issues_again}");
     assert!(
-        issues_again.lines().find(|line| line.starts_with("> ")).unwrap().contains("MYTASK-1"),
+        issues_again.lines().find(|line| line.starts_with('>')).unwrap().contains("MYTASK-1"),
         "{issues_again}"
     );
 }
@@ -580,10 +739,198 @@ fn wbs_scrolls_to_keep_the_selected_row_visible_and_draws_only_visible_rows() {
     let screen = render(&app);
     let selected = screen
         .lines()
-        .find(|line| line.starts_with("> "))
+        .find(|line| line.starts_with('>'))
         .unwrap_or_else(|| panic!("selected row is off screen:\n{screen}"));
     assert!(selected.contains("51"), "{screen}");
     let bars = screen.lines().filter(|line| line.contains('█')).count();
     let rows = screen.lines().filter(|line| line.contains("MYTASK-")).count();
     assert_eq!(bars, rows, "every visible row and only visible rows get a bar:\n{screen}");
+}
+
+#[test]
+fn wbs_space_toggles_an_epic_and_shows_hidden_descendant_count() {
+    let (_temp, _db, mut app) = folding_fixture(Lang::En);
+    app.handle_key(Key::Char('3')).unwrap();
+    let expanded = render(&app);
+    assert!(selected_wbs_line(&expanded).contains("▾ 1"), "{expanded}");
+    assert!(expanded.contains("Subtask One"), "{expanded}");
+
+    app.handle_key(Key::Char(' ')).unwrap();
+    let collapsed = render(&app);
+    assert!(selected_wbs_line(&collapsed).contains("▸ 1"), "{collapsed}");
+    assert!(selected_wbs_line(&collapsed).contains("(+4)"), "{collapsed}");
+    assert!(!collapsed.contains("Task One"), "{collapsed}");
+    assert!(!collapsed.contains("Subtask One"), "{collapsed}");
+
+    app.handle_key(Key::Char(' ')).unwrap();
+    let expanded_again = render(&app);
+    assert!(selected_wbs_line(&expanded_again).contains("▾ 1"), "{expanded_again}");
+    assert!(expanded_again.contains("Subtask One"), "{expanded_again}");
+}
+
+#[test]
+fn wbs_space_on_a_task_hides_only_its_subtasks() {
+    let (_temp, _db, mut app) = folding_fixture(Lang::En);
+    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+
+    let screen = render(&app);
+    assert!(selected_wbs_line(&screen).contains("▸ 1.1"), "{screen}");
+    assert!(selected_wbs_line(&screen).contains("Task One (+2)"), "{screen}");
+    assert!(!screen.contains("Subtask One"), "{screen}");
+    assert!(!screen.contains("Subtask Two"), "{screen}");
+    assert!(screen.contains("Task Two"), "{screen}");
+
+    app.handle_key(Key::Down).unwrap();
+    let childless = render(&app);
+    assert!(selected_wbs_line(&childless).contains("Task Two"), "{childless}");
+    app.handle_key(Key::Char(' ')).unwrap();
+    assert_eq!(render(&app), childless);
+}
+
+#[test]
+fn wbs_z_folds_everything_moves_selection_to_the_epic_and_uppercase_z_restores_rows() {
+    let (_temp, _db, mut app) = folding_fixture(Lang::En);
+    app.handle_key(Key::Char('3')).unwrap();
+    for _ in 0..3 {
+        app.handle_key(Key::Down).unwrap();
+    }
+    assert!(selected_wbs_line(&render(&app)).contains("MYTASK-4"));
+
+    app.handle_key(Key::Char('z')).unwrap();
+    let collapsed = render(&app);
+    assert!(selected_wbs_line(&collapsed).contains("MYTASK-1"), "{collapsed}");
+    assert_eq!(collapsed.lines().filter(|line| line.contains("MYTASK-")).count(), 2, "{collapsed}");
+    assert!(collapsed.contains("MYTASK-6"), "{collapsed}");
+
+    app.handle_key(Key::Char('Z')).unwrap();
+    let expanded = render(&app);
+    assert_eq!(expanded.lines().filter(|line| line.contains("MYTASK-")).count(), 7, "{expanded}");
+    assert!(expanded.contains("MYTASK-3") && expanded.contains("MYTASK-7"), "{expanded}");
+}
+
+#[test]
+fn wbs_h_collapses_an_expanded_parent_or_moves_a_child_to_its_parent_and_l_expands() {
+    let (_temp, _db, mut app) = folding_fixture(Lang::En);
+    app.handle_key(Key::Char('3')).unwrap();
+
+    app.handle_key(Key::Char('h')).unwrap();
+    assert!(selected_wbs_line(&render(&app)).contains("▸ 1"));
+    app.handle_key(Key::Char('l')).unwrap();
+    assert!(selected_wbs_line(&render(&app)).contains("▾ 1"));
+
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char('h')).unwrap();
+    assert!(selected_wbs_line(&render(&app)).contains("▸ 1.1"));
+    app.handle_key(Key::Char('l')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    assert!(selected_wbs_line(&render(&app)).contains("MYTASK-3"));
+    app.handle_key(Key::Char('h')).unwrap();
+    assert!(selected_wbs_line(&render(&app)).contains("MYTASK-2"));
+}
+
+#[test]
+fn wbs_fold_keeps_original_numbers_and_header_total() {
+    let (_temp, _db, mut app) = folding_fixture(Lang::En);
+    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+
+    let screen = render(&app);
+    assert!(screen.lines().next().unwrap().contains("7 issues"), "{screen}");
+    let second_epic = screen.lines().find(|line| line.contains("MYTASK-6")).unwrap();
+    assert!(second_epic.contains("▾ 2"), "{screen}");
+}
+
+#[test]
+fn wbs_detail_and_date_edit_target_the_selected_visible_row_after_a_fold() {
+    let (_temp, db, mut app) = folding_fixture(Lang::En);
+    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    assert!(selected_wbs_line(&render(&app)).contains("MYTASK-5"));
+
+    app.handle_key(Key::Enter).unwrap();
+    let detail = render(&app);
+    assert!(detail.contains("MYTASK-5 · Task Two"), "{detail}");
+    app.handle_key(Key::Char('h')).unwrap();
+    app.handle_key(Key::Char('d')).unwrap();
+    for character in "2026-12-03".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+
+    let issue = Store::open(&db).unwrap().issue("MYTASK-5", false, false).unwrap();
+    assert_eq!(issue.start.as_deref(), Some("2026-12-03"));
+    assert!(!render(&app).contains("Subtask One"));
+    assert_eq!(
+        Store::open(&db).unwrap().issue("MYTASK-3", false, false).unwrap().start.as_deref(),
+        Some("2026-11-25")
+    );
+}
+
+#[test]
+fn wbs_fold_state_survives_refresh_and_source_round_trip() {
+    let (_temp, _db, mut app) = folding_fixture(Lang::En);
+    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    assert!(!render(&app).contains("Task One"));
+
+    app.handle_key(Key::Char('r')).unwrap();
+    assert!(!render(&app).contains("Task One"));
+    app.handle_key(Key::Char('v')).unwrap();
+    let sprint = render(&app);
+    assert!(sprint.contains("WBS · Sprint: Fold Sprint"), "{sprint}");
+    assert!(!sprint.contains("Task One"), "{sprint}");
+    app.handle_key(Key::Char('x')).unwrap();
+    assert!(!render(&app).contains("Task One"));
+    app.handle_key(Key::Char('v')).unwrap();
+    assert!(!render(&app).contains("Task One"));
+}
+
+#[test]
+fn wbs_header_and_rows_align_columns_with_mixed_fold_markers() {
+    let (_temp, _db, mut app) = folding_fixture(Lang::Ja);
+    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    let screen = render(&app);
+    let header = screen
+        .lines()
+        .find(|line| line.contains("番号") && line.contains("キー"))
+        .unwrap_or_else(|| panic!("{screen}"));
+    let key_column = display_column(header, "キー");
+    let status_column = display_column(header, "ステータス");
+    let summary_column = display_column(header, "件名");
+    for (key, summary) in [
+        ("MYTASK-1", "Epic One"),
+        ("MYTASK-2", "Task One"),
+        ("MYTASK-5", "Task Two"),
+        ("MYTASK-6", "Epic Two"),
+        ("MYTASK-7", "Task Three"),
+    ] {
+        let row = screen.lines().find(|line| line.contains(key)).unwrap_or_else(|| panic!("{screen}"));
+        assert_eq!(display_column(row, key), key_column, "{row:?}");
+        assert_eq!(display_column(row, "To Do"), status_column, "{row:?}");
+        assert_eq!(display_column(row, summary), summary_column, "{row:?}");
+    }
+}
+
+#[test]
+fn wbs_footer_and_help_describe_fold_keys_in_both_languages() {
+    for (lang, footer, space, horizontal, all) in [
+        (Lang::Ja, "Space  折畳", "Space 折畳", "h/l 畳む・開く・親", "z/Z 全て畳む・開く"),
+        (Lang::En, "Space  fold", "Space fold", "h/l fold, open, or parent", "z/Z fold/open all"),
+    ] {
+        let (_temp, _db, mut app) = folding_fixture(lang);
+        app.handle_key(Key::Char('3')).unwrap();
+        let screen = render(&app);
+        assert!(screen.lines().last().unwrap().contains(footer), "{screen}");
+        app.handle_key(Key::Char('?')).unwrap();
+        let help = render(&app);
+        assert!(help.contains(space), "{help}");
+        assert!(help.contains(horizontal), "{help}");
+        assert!(help.contains(all), "{help}");
+    }
 }
