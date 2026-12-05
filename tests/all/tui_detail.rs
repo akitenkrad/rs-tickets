@@ -176,6 +176,67 @@ fn detail_formats_utc_timestamps_in_asia_tokyo() {
 }
 
 #[test]
+fn detail_shows_parent_summary_truncated_to_the_available_width() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    let parent_summary = "A parent summary that is much too long for the narrow detail panel";
+    let parent = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Epic".into(),
+                summary: parent_summary.into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let child = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Child".into(),
+                parent: Some(parent.key),
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    drop(store);
+    let mut app = App::open_with_editor(
+        &db,
+        Some(format!("key = {}", child.key)),
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    app.handle_key(Key::Right).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+
+    let screen = render(&app, 42, 30);
+    let parent_line = screen.lines().find(|line| line.contains("Parent:")).expect("parent detail line");
+    assert!(parent_line.contains("Parent: MYTASK-1 ·"), "{parent_line}");
+    assert!(parent_line.contains('…'), "{parent_line}");
+    assert!(!parent_line.contains(parent_summary), "{parent_line}");
+}
+
+#[test]
 fn japanese_modals_and_help_have_no_english_fixed_labels() {
     let (_temp, mut app) = detailed_app(Lang::Ja);
     app.handle_key(Key::Char('d')).unwrap();
@@ -187,6 +248,16 @@ fn japanese_modals_and_help_have_no_english_fixed_labels() {
     let status = render(&app, 110, 28);
     assert!(status.contains("ステータスの選択"), "{status}");
     assert_no_english_dialog_text(&status);
+    app.handle_key(Key::Esc).unwrap();
+    app.handle_key(Key::Char('p')).unwrap();
+    for _ in 0..5 {
+        app.handle_key(Key::Down).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+    let parent = render(&app, 110, 28);
+    assert!(parent.contains("親の選択") && parent.contains("絞り込み:"), "{parent}");
+    assert_no_english_dialog_text(&parent);
+    app.handle_key(Key::Esc).unwrap();
     app.handle_key(Key::Esc).unwrap();
     app.handle_key(Key::Char('?')).unwrap();
     let help = render(&app, 110, 28);
@@ -218,6 +289,8 @@ fn assert_no_english_dialog_text(screen: &str) {
         "Key help",
         "move or scroll",
         "Select status",
+        "Choose parent",
+        "Filter:",
     ] {
         assert!(!screen.contains(forbidden), "found {forbidden:?}: {screen}");
     }

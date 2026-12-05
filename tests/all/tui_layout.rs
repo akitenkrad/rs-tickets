@@ -709,6 +709,17 @@ fn every_modal_keeps_its_right_border_at_110_and_80_cells() {
         &[Key::Char('2'), Key::Char('D')],
         &[Key::Char('2'), Key::Char('m')],
         &[Key::Char('2'), Key::Char('C')],
+        &[
+            Key::Down,
+            Key::Enter,
+            Key::Char('p'),
+            Key::Down,
+            Key::Down,
+            Key::Down,
+            Key::Down,
+            Key::Down,
+            Key::Enter,
+        ],
     ];
     for (width, height) in [(110, 28), (80, 24)] {
         for keys in paths {

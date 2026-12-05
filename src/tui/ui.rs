@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use term_graphics::image_cache::{ImageRegions, place_image};
 
-use super::app::{App, CreateField, DateField, Modal, PropertyEditor, Row, Screen, SprintChoiceKind, SprintCreateField};
+use super::app::{App, CreateField, DateField, Modal, PropertyEditor, Row, Screen, SprintChoiceKind, SprintCreateField, parent_choice_indices};
 use super::editor::EditorCommandSource;
 
 const TREE_WIDTH: usize = 20;
@@ -695,6 +695,11 @@ fn category_style(category: &str) -> Style {
 fn draw_detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let Some(issue) = app.detail() else { return };
     let labels = i18n::issue_labels(app.lang);
+    let parent = app.detail_parent_label().unwrap_or_else(|| "-".to_owned());
+    let parent_width = usize::from(area.width)
+        .saturating_sub(unicode_width::UnicodeWidthStr::width(labels.parent))
+        .saturating_sub(4);
+    let parent = truncate_to_width(&parent, parent_width);
     let mut lines = vec![
         Line::styled(
             format!("{} · {}", issue.key, issue.summary),
@@ -711,7 +716,7 @@ fn draw_detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
             &issue.story_points.map_or_else(|| "-".to_owned(), |value| value.to_string()),
         ),
         field(labels.labels, &issue.labels.join(", ")),
-        field(labels.parent, issue.parent.as_deref().unwrap_or("-")),
+        field(labels.parent, &parent),
         field(labels.created, &display_time(&issue.created)),
         field(labels.updated, &display_time(&issue.updated)),
         field(labels.resolved, &issue.resolved.as_deref().map_or_else(|| "-".to_owned(), display_time)),
@@ -1107,6 +1112,60 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
         Modal::Properties {
             values, selected, editor, ..
         } => {
+            if let Some(PropertyEditor::Parent {
+                query,
+                candidates,
+                selected,
+                include_done,
+                allow_none,
+            }) = editor
+            {
+                let choices = parent_choice_indices(query, candidates, *allow_none, labels.no_parent);
+                let max_results = usize::from(frame.area().height.saturating_sub(5)).max(1);
+                let offset = selected.saturating_sub(max_results.saturating_sub(1));
+                let mut lines = vec![
+                    Line::raw(format!("{}: {query}", labels.parent_filter)),
+                    Line::styled(
+                        if *include_done {
+                            labels.parent_including_done
+                        } else {
+                            labels.parent_incomplete_only
+                        },
+                        Style::new().fg(Color::DarkGray),
+                    ),
+                ];
+                if choices.is_empty() {
+                    lines.push(Line::styled(labels.no_matches, Style::new().fg(Color::DarkGray)));
+                } else {
+                    lines.extend(choices.iter().enumerate().skip(offset).take(max_results).map(|(row, choice)| {
+                        let value = choice.map_or_else(
+                            || labels.no_parent.to_owned(),
+                            |index| {
+                                let candidate = &candidates[index];
+                                let marker = if candidate.current {
+                                    format!(" {}", labels.current_parent)
+                                } else {
+                                    String::new()
+                                };
+                                let fixed_width = unicode_width::UnicodeWidthStr::width(candidate.key.as_str())
+                                    + unicode_width::UnicodeWidthStr::width(marker.as_str())
+                                    + 4;
+                                let summary = truncate_to_width(&candidate.summary, 60_usize.saturating_sub(fixed_width));
+                                format!("{}  {summary}{marker}", candidate.key)
+                            },
+                        );
+                        let line = Line::raw(truncate_to_width(&format!("{} {value}", if row == *selected { ">" } else { " " }), 60));
+                        if row == *selected {
+                            line.style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+                        } else {
+                            line
+                        }
+                    }));
+                }
+                lines.push(Line::styled(labels.parent_choice_hint, Style::new().fg(Color::DarkGray)));
+                let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
+                return draw_modal_content(frame, labels.choose_parent, lines, 64, height);
+            }
             let issue_labels = i18n::issue_labels(lang);
             let mut displayed = [
                 values.summary.clone(),
@@ -1143,6 +1202,7 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                 None => labels.properties_hint,
                 Some(PropertyEditor::Text(_)) => labels.property_input_hint,
                 Some(PropertyEditor::Choice { .. }) => labels.property_choice_hint,
+                Some(PropertyEditor::Parent { .. }) => unreachable!("parent picker returned above"),
             };
             lines.push(Line::styled(hint, Style::new().fg(Color::DarkGray)));
             let height = lines.len() as u16 + 2;
@@ -1259,6 +1319,10 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
     } else {
         64
     };
+    draw_modal_content(frame, title, lines, width, height);
+}
+
+fn draw_modal_content(frame: &mut Frame<'_>, title: &str, lines: Vec<Line<'_>>, width: u16, height: u16) {
     let area = centered(frame.area(), width, height);
     frame.render_widget(Clear, area);
     // A full-width character just left of the window spills into its first column and would hide

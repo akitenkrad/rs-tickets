@@ -75,7 +75,10 @@ fn render(app: &App) -> String {
 }
 
 fn render_at_width(app: &App, width: u16) -> String {
-    let height = 30;
+    render_at_size(app, width, 30)
+}
+
+fn render_at_size(app: &App, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| ui::draw(frame, app)).unwrap();
     let buffer = terminal.backend().buffer();
@@ -96,6 +99,27 @@ fn render_at_width(app: &App, width: u16) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn open_parent_picker(app: &mut App) {
+    app.handle_key(Key::Char('p')).unwrap();
+    move_down(app, 5);
+    app.handle_key(Key::Enter).unwrap();
+}
+
+fn open_filtered_detail(db: &std::path::Path, key: &str, hierarchy: i64, lang: Lang) -> App {
+    let mut app = App::open_with_editor(db, Some(format!("key = {key}")), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap();
+    if hierarchy <= 0 {
+        app.handle_key(Key::Right).unwrap();
+        app.handle_key(Key::Down).unwrap();
+    }
+    if hierarchy < 0 {
+        app.handle_key(Key::Right).unwrap();
+        app.handle_key(Key::Down).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+    assert!(app.is_detail());
+    app
 }
 
 #[test]
@@ -216,14 +240,166 @@ fn labels_are_saved_as_additions_and_removals() {
 }
 
 #[test]
-fn parent_can_be_replaced_cleared_and_invalid_key_keeps_input_without_writing() {
+fn parent_can_be_filtered_by_summary_and_replaced_with_history_and_detail_summary() {
     let mut fixture = fixture(Lang::En);
-    fixture.app.handle_key(Key::Char('p')).unwrap();
-    move_down(&mut fixture.app, 5);
+    open_parent_picker(&mut fixture.app);
+    assert!(render(&fixture.app).contains("Choose parent"));
+    type_text(&mut fixture.app, "jk");
+    let no_matches = render(&fixture.app);
+    assert!(no_matches.contains("Filter: jk"), "{no_matches}");
+    assert!(no_matches.contains("No matches"), "{no_matches}");
     fixture.app.handle_key(Key::Enter).unwrap();
-    clear_input(&mut fixture.app);
-    type_text(&mut fixture.app, "MYTASK-2");
+    assert!(render(&fixture.app).contains("Choose parent"));
+    fixture.app.handle_key(Key::Backspace).unwrap();
+    fixture.app.handle_key(Key::Backspace).unwrap();
+    type_text(&mut fixture.app, "second");
+    let filtered = render(&fixture.app);
+    assert!(filtered.contains("MYTASK-2  Second epic"), "{filtered}");
+    assert!(!filtered.contains("MYTASK-1  First epic"), "{filtered}");
     fixture.app.handle_key(Key::Enter).unwrap();
+
+    let issue = Store::open(&fixture.db).unwrap().issue("MYTASK-3", false, true).unwrap();
+    assert_eq!(issue.parent.as_deref(), Some("MYTASK-2"));
+    assert!(
+        issue
+            .history
+            .unwrap()
+            .iter()
+            .any(|event| event.actor == "tui" && event.field.as_deref() == Some("parent"))
+    );
+    let screen = render(&fixture.app);
+    assert!(screen.contains("Properties"), "{screen}");
+    fixture.app.handle_key(Key::Esc).unwrap();
+    let detail = render(&fixture.app);
+    assert!(detail.contains("Parent: MYTASK-2 · Second epic"), "{detail}");
+}
+
+#[test]
+fn task_can_choose_no_parent() {
+    let mut fixture = fixture(Lang::En);
+    let mut store = Store::open(&fixture.db).unwrap();
+    let descendant = store
+        .create_issue(issue("Subtask", "Must not be a parent", Some("MYTASK-3".into()), None, None, &[]), "test")
+        .unwrap();
+    store.create_project("OTHER", "Other project", "test").unwrap();
+    store
+        .create_issue(
+            CreateIssueInput {
+                project: "OTHER".into(),
+                issue_type: "Epic".into(),
+                summary: "Wrong project".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    drop(store);
+    open_parent_picker(&mut fixture.app);
+    let picker = render(&fixture.app);
+    assert!(picker.contains("> No parent"), "{picker}");
+    assert!(!picker.contains("MYTASK-3  Property target"), "{picker}");
+    assert!(!picker.contains(&descendant.key), "{picker}");
+    assert!(!picker.contains("OTHER-1"), "{picker}");
+    fixture.app.handle_key(Key::Enter).unwrap();
+
+    assert_eq!(Store::open(&fixture.db).unwrap().issue("MYTASK-3", false, false).unwrap().parent, None);
+    assert!(render(&fixture.app).contains("Parent: None"));
+}
+
+#[test]
+fn subtask_candidates_are_tasks_and_bugs_without_no_parent() {
+    let mut fixture = fixture(Lang::En);
+    let bug = Store::open(&fixture.db)
+        .unwrap()
+        .create_issue(issue("Bug", "Bug parent", Some("MYTASK-1".into()), None, None, &[]), "test")
+        .unwrap();
+    let subtask = Store::open(&fixture.db)
+        .unwrap()
+        .create_issue(issue("Subtask", "Nested target", Some("MYTASK-3".into()), None, None, &[]), "test")
+        .unwrap();
+    fixture.app = open_filtered_detail(&fixture.db, &subtask.key, -1, Lang::En);
+
+    open_parent_picker(&mut fixture.app);
+    let picker = render(&fixture.app);
+    assert!(picker.contains("MYTASK-3  Property target"), "{picker}");
+    assert!(picker.contains(&format!("{}  Bug parent", bug.key)), "{picker}");
+    assert!(!picker.contains("No parent"), "{picker}");
+    assert!(!picker.contains("MYTASK-1  First epic"), "{picker}");
+}
+
+#[test]
+fn epic_parent_change_is_rejected_without_opening_picker() {
+    let fixture = fixture(Lang::Ja);
+    let mut app = open_filtered_detail(&fixture.db, "MYTASK-1", 1, Lang::Ja);
+    open_parent_picker(&mut app);
+
+    let screen = render(&app);
+    assert!(!screen.contains("親の選択"), "{screen}");
+    assert!(app.status_message().unwrap().contains("エピックには親を付けられません"));
+    assert!(screen.contains("プロパティ"), "{screen}");
+}
+
+#[test]
+fn done_candidates_are_toggled_and_done_current_parent_stays_first() {
+    let mut fixture = fixture(Lang::En);
+    let mut store = Store::open(&fixture.db).unwrap();
+    let open = store
+        .create_issue(issue("Epic", "Newest open epic", None, None, None, &[]), "test")
+        .unwrap();
+    for key in ["MYTASK-1", "MYTASK-2"] {
+        let version = store.issue(key, false, false).unwrap().version;
+        store.transition_issue(key, "Done", Some(version), "test").unwrap();
+    }
+    drop(store);
+
+    open_parent_picker(&mut fixture.app);
+    let default = render(&fixture.app);
+    assert!(default.contains("MYTASK-1  First epic (current)"), "{default}");
+    assert!(default.contains(&format!("{}  Newest open epic", open.key)), "{default}");
+    assert!(default.find("MYTASK-1").unwrap() < default.find(&open.key).unwrap(), "{default}");
+    assert!(!default.contains("MYTASK-2  Second epic"), "{default}");
+    fixture.app.handle_key(Key::Tab).unwrap();
+    let including_done = render(&fixture.app);
+    assert!(including_done.contains("Including completed"), "{including_done}");
+    assert!(including_done.contains("MYTASK-2  Second epic"), "{including_done}");
+}
+
+#[test]
+fn escape_from_parent_picker_returns_without_writing() {
+    let mut fixture = fixture(Lang::En);
+    let before = Store::open(&fixture.db).unwrap().issue("MYTASK-3", false, false).unwrap().version;
+    open_parent_picker(&mut fixture.app);
+    type_text(&mut fixture.app, "second");
+    fixture.app.handle_key(Key::Esc).unwrap();
+
+    let unchanged = Store::open(&fixture.db).unwrap().issue("MYTASK-3", false, false).unwrap();
+    assert_eq!(unchanged.parent.as_deref(), Some("MYTASK-1"));
+    assert_eq!(unchanged.version, before);
+    let screen = render(&fixture.app);
+    assert!(screen.contains("Properties"), "{screen}");
+    assert!(!screen.contains("Choose parent"), "{screen}");
+}
+
+#[test]
+fn issue_hidden_in_folded_list_can_change_parent_from_wbs_detail() {
+    let mut fixture = fixture(Lang::En);
+    fixture.app.handle_key(Key::Esc).unwrap();
+    fixture.app.handle_key(Key::Char('z')).unwrap();
+    fixture.app.handle_key(Key::Char('3')).unwrap();
+    fixture.app.handle_key(Key::Down).unwrap();
+    fixture.app.handle_key(Key::Enter).unwrap();
+    assert!(fixture.app.is_detail());
+
+    open_parent_picker(&mut fixture.app);
+    type_text(&mut fixture.app, "second");
+    fixture.app.handle_key(Key::Enter).unwrap();
+
     assert_eq!(
         Store::open(&fixture.db)
             .unwrap()
@@ -233,22 +409,23 @@ fn parent_can_be_replaced_cleared_and_invalid_key_keeps_input_without_writing() 
             .as_deref(),
         Some("MYTASK-2")
     );
+}
 
-    fixture.app.handle_key(Key::Enter).unwrap();
-    clear_input(&mut fixture.app);
-    fixture.app.handle_key(Key::Enter).unwrap();
-    let detached = Store::open(&fixture.db).unwrap().issue("MYTASK-3", false, false).unwrap();
-    assert_eq!(detached.parent, None);
-    let version = detached.version;
+#[test]
+fn parent_picker_scrolls_to_keep_a_selection_visible_with_many_candidates() {
+    let mut fixture = fixture(Lang::En);
+    let mut store = Store::open(&fixture.db).unwrap();
+    for index in 0..40 {
+        store
+            .create_issue(issue("Epic", &format!("Candidate {index:02}"), None, None, None, &[]), "test")
+            .unwrap();
+    }
+    drop(store);
+    open_parent_picker(&mut fixture.app);
+    move_down(&mut fixture.app, 42);
 
-    fixture.app.handle_key(Key::Enter).unwrap();
-    type_text(&mut fixture.app, "MYTASK-404");
-    fixture.app.handle_key(Key::Enter).unwrap();
-    assert!(fixture.app.status_message().unwrap().contains("not found"));
-    assert!(render(&fixture.app).contains("MYTASK-404"));
-    let unchanged = Store::open(&fixture.db).unwrap().issue("MYTASK-3", false, false).unwrap();
-    assert_eq!(unchanged.parent, None);
-    assert_eq!(unchanged.version, version);
+    let screen = render_at_size(&fixture.app, 80, 16);
+    assert!(screen.contains("> MYTASK-2  Second epic"), "{screen}");
 }
 
 #[test]

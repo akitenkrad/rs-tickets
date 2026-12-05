@@ -156,7 +156,24 @@ impl PropertyValues {
 
 pub(crate) enum PropertyEditor {
     Text(String),
-    Choice { options: Vec<Option<String>>, selected: usize },
+    Choice {
+        options: Vec<Option<String>>,
+        selected: usize,
+    },
+    Parent {
+        query: String,
+        candidates: Vec<ParentCandidate>,
+        selected: usize,
+        include_done: bool,
+        allow_none: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ParentCandidate {
+    pub key: String,
+    pub summary: String,
+    pub current: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -238,6 +255,8 @@ pub(crate) enum Modal {
     },
     Properties {
         key: String,
+        project: String,
+        hierarchy: i64,
         version: i64,
         issue_types: Vec<String>,
         values: PropertyValues,
@@ -618,6 +637,12 @@ impl App {
         self.detail.as_ref()
     }
 
+    pub(crate) fn detail_parent_label(&self) -> Option<String> {
+        let parent = self.detail.as_ref()?.parent.as_ref()?;
+        let summary = self.store.issue_summary(parent).ok();
+        Some(summary.map_or_else(|| parent.clone(), |summary| format!("{parent} · {summary}")))
+    }
+
     pub(crate) fn selected_sprint(&self) -> Option<&SprintData> {
         self.selected_sprint_id.and_then(|id| self.sprints.iter().find(|sprint| sprint.id == id))
     }
@@ -873,6 +898,14 @@ impl App {
     fn handle_modal(&mut self, key: Key) -> AppResult<()> {
         let Some(mut modal) = self.modal.take() else { return Ok(()) };
         if key == Key::Esc {
+            if let Modal::Properties {
+                editor: editor @ Some(PropertyEditor::Parent { .. }),
+                ..
+            } = &mut modal
+            {
+                *editor = None;
+                self.modal = Some(modal);
+            }
             return Ok(());
         }
         let keep = match &mut modal {
@@ -938,6 +971,8 @@ impl App {
             },
             Modal::Properties {
                 key: issue_key,
+                project,
+                hierarchy,
                 version,
                 issue_types,
                 values,
@@ -956,7 +991,15 @@ impl App {
                             true
                         }
                         Key::Enter => {
-                            *editor = Some(property_editor(field, values, issue_types));
+                            if field == PropertyField::Parent {
+                                if *hierarchy == 1 {
+                                    self.status = Some(i18n::tui_labels(self.lang).epic_parent_reason.to_owned());
+                                } else {
+                                    *editor = Some(self.parent_editor(project, *hierarchy, values.parent.as_deref(), false)?);
+                                }
+                            } else {
+                                *editor = Some(property_editor(field, values, issue_types));
+                            }
                             true
                         }
                         _ => true,
@@ -988,6 +1031,50 @@ impl App {
                         Key::Enter if !options.is_empty() => {
                             let outcome = self.save_property_choice(issue_key, *version, field, options[*selected].clone())?;
                             update_properties_after_save(outcome, &self.detail, version, values, editor)
+                        }
+                        _ => true,
+                    },
+                    Some(PropertyEditor::Parent {
+                        query,
+                        candidates,
+                        selected,
+                        include_done,
+                        allow_none,
+                    }) => match key {
+                        Key::Backspace => {
+                            query.pop();
+                            *selected = 0;
+                            true
+                        }
+                        Key::Char(character) => {
+                            query.push(character);
+                            *selected = 0;
+                            true
+                        }
+                        Key::Up => {
+                            *selected = selected.saturating_sub(1);
+                            true
+                        }
+                        Key::Down => {
+                            let count = parent_choice_indices(query, candidates, *allow_none, i18n::tui_labels(self.lang).no_parent).len();
+                            *selected = (*selected + 1).min(count.saturating_sub(1));
+                            true
+                        }
+                        Key::Tab => {
+                            *include_done = !*include_done;
+                            *candidates = self.parent_candidates(project, *hierarchy, values.parent.as_deref(), *include_done)?;
+                            *selected = 0;
+                            true
+                        }
+                        Key::Enter => {
+                            let choices = parent_choice_indices(query, candidates, *allow_none, i18n::tui_labels(self.lang).no_parent);
+                            if let Some(choice) = choices.get(*selected).copied() {
+                                let parent = choice.map(|index| candidates[index].key.clone());
+                                let outcome = self.save_parent_choice(issue_key, *version, parent)?;
+                                update_properties_after_save(outcome, &self.detail, version, values, editor)
+                            } else {
+                                true
+                            }
                         }
                         _ => true,
                     },
@@ -1672,6 +1759,8 @@ impl App {
             .collect();
         self.modal = Some(Modal::Properties {
             key: issue.key.clone(),
+            project: issue.project.clone(),
+            hierarchy: issue.hierarchy,
             version: issue.version,
             issue_types,
             values: PropertyValues::from_issue(issue),
@@ -1679,6 +1768,52 @@ impl App {
             editor: None,
         });
         Ok(())
+    }
+
+    fn parent_editor(&self, project: &str, hierarchy: i64, current: Option<&str>, include_done: bool) -> AppResult<PropertyEditor> {
+        Ok(PropertyEditor::Parent {
+            query: String::new(),
+            candidates: self.parent_candidates(project, hierarchy, current, include_done)?,
+            selected: 0,
+            include_done,
+            allow_none: hierarchy == 0,
+        })
+    }
+
+    fn parent_candidates(&self, project: &str, hierarchy: i64, current: Option<&str>, include_done: bool) -> AppResult<Vec<ParentCandidate>> {
+        let candidate_hierarchy = match hierarchy {
+            0 => 1,
+            -1 => 0,
+            _ => return Ok(Vec::new()),
+        };
+        let mut candidates = self
+            .store
+            .parent_candidates(project, candidate_hierarchy, include_done)?
+            .into_iter()
+            .map(|(key, summary, _done)| ParentCandidate {
+                current: current == Some(key.as_str()),
+                key,
+                summary,
+            })
+            .collect::<Vec<_>>();
+        if let Some(current) = current {
+            let current_candidate = candidates
+                .iter()
+                .position(|candidate| candidate.key == current)
+                .map(|index| candidates.remove(index))
+                .or_else(|| {
+                    self.store.issue(current, false, false).ok().map(|issue| ParentCandidate {
+                        key: issue.key,
+                        summary: issue.summary,
+                        current: true,
+                    })
+                });
+            if let Some(mut candidate) = current_candidate {
+                candidate.current = true;
+                candidates.insert(0, candidate);
+            }
+        }
+        Ok(candidates)
     }
 
     fn save_property_text(
@@ -1723,12 +1858,20 @@ impl App {
                 input.add_labels = new.difference(&old).cloned().collect();
                 input.remove_labels = old.difference(&new).cloned().collect();
             }
-            PropertyField::Parent => {
-                input.parent = Some((!value.trim().is_empty()).then(|| value.trim().to_owned()));
-            }
-            PropertyField::IssueType | PropertyField::Priority => return Ok(PropertyWriteOutcome::Rejected),
+            PropertyField::IssueType | PropertyField::Priority | PropertyField::Parent => return Ok(PropertyWriteOutcome::Rejected),
         }
         self.write_property(key, input)
+    }
+
+    fn save_parent_choice(&mut self, key: &str, version: i64, parent: Option<String>) -> AppResult<PropertyWriteOutcome> {
+        self.write_property(
+            key,
+            EditIssueInput {
+                parent: Some(parent),
+                if_version: Some(version),
+                ..EditIssueInput::default()
+            },
+        )
     }
 
     fn save_property_choice(&mut self, key: &str, version: i64, field: PropertyField, value: Option<String>) -> AppResult<PropertyWriteOutcome> {
@@ -2265,8 +2408,21 @@ fn property_editor(field: PropertyField, values: &PropertyValues, issue_types: &
         }
         PropertyField::Points => PropertyEditor::Text(values.points.map_or_else(String::new, |points| points.to_string())),
         PropertyField::Labels => PropertyEditor::Text(values.labels.join(" ")),
-        PropertyField::Parent => PropertyEditor::Text(values.parent.clone().unwrap_or_default()),
+        PropertyField::Parent => unreachable!("parent uses the candidate picker"),
     }
+}
+
+pub(crate) fn parent_choice_indices(query: &str, candidates: &[ParentCandidate], allow_none: bool, no_parent: &str) -> Vec<Option<usize>> {
+    let needle = query.to_lowercase();
+    let mut choices = Vec::new();
+    if allow_none && (needle.is_empty() || no_parent.to_lowercase().contains(&needle)) {
+        choices.push(None);
+    }
+    choices.extend(candidates.iter().enumerate().filter_map(|(index, candidate)| {
+        let matches = needle.is_empty() || candidate.key.to_lowercase().contains(&needle) || candidate.summary.to_lowercase().contains(&needle);
+        matches.then_some(Some(index))
+    }));
+    choices
 }
 
 fn update_properties_after_save(

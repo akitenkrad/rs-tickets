@@ -144,6 +144,28 @@ struct TreeItem {
 }
 
 impl Store {
+    pub(crate) fn issue_summary(&self, key: &str) -> AppResult<String> {
+        Ok(self
+            .connection()
+            .query_row("SELECT summary FROM issues WHERE key = ?1", [key], |row| row.get(0))?)
+    }
+
+    pub(crate) fn parent_candidates(&self, project: &str, hierarchy: i64, include_done: bool) -> AppResult<Vec<(String, String, bool)>> {
+        let mut statement = self.connection().prepare(
+            "SELECT i.key, i.summary, s.category = 'done'
+             FROM issues i
+             JOIN issue_types it ON it.project_key = i.project_key AND it.name = i.issue_type
+             JOIN statuses s ON s.project_key = i.project_key AND s.name = i.status
+             WHERE i.project_key = ?1 AND it.hierarchy = ?2 AND (?3 OR s.category != 'done')
+             ORDER BY i.seq DESC",
+        )?;
+        Ok(statement
+            .query_map(params![project, hierarchy, include_done], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0))
+            })?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub(crate) fn descendant_category_counts(&self, parent_keys: &[String]) -> AppResult<HashMap<String, DescendantCategoryCounts>> {
         if parent_keys.is_empty() {
             return Ok(HashMap::new());
