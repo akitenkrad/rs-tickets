@@ -1,3 +1,5 @@
+**English** | [日本語](projects.ja.md)
+
 # Projects, keys, and issue types
 
 ## Rename a project

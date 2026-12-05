@@ -1,3 +1,5 @@
+**English** | [日本語](import.ja.md)
+
 # Jira import, export, and backup
 
 ## Jira credentials
@@ -48,7 +50,7 @@ Optional mirrors are read from `config.toml` beside the selected database:
 
 ```toml
 [backup]
-mirrors = ["/Volumes/data/rs-tickets-backups"]
+mirrors = ["/Volumes/backup/rs-tickets"]
 ```
 
 If a mirror's parent is absent, the local backup succeeds and the JSON report lists the mirror in `skipped_mirrors`.

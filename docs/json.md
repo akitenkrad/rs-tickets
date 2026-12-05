@@ -1,3 +1,5 @@
+**English** | [日本語](json.ja.md)
+
 # JSON output contract
 
 This document is the normative contract for `--json` output. **The first table is read by `tests/all/json_contract.rs`.** Keep its header and three-column Markdown format unchanged. Keys are comma-separated and written in serialization order; a trailing `?` means that the key is conditional. A test verifies that required keys are present and that no undocumented key is emitted.
@@ -27,7 +29,7 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
 | `rs-tickets.sprint-membership/v1` | `schema`, `removed` | `sprint remove` |
 
-The first 18 rows are the P5 schemas. The final three rows document additional schemas already emitted by P1–P4 commands.
+The first 17 rows are the P5 schemas. The final three rows document additional schemas already emitted by P1–P4 commands.
 
 ## Shared nested objects
 
@@ -48,7 +50,7 @@ The first 18 rows are the P5 schemas. The final three rows document additional s
 | Key | Type | Nullable | Notes or example |
 |---|---|:---:|---|
 | `schema` | string | no | `rs-tickets.issue/v1` |
-| `key`, `project`, `type`, `summary`, `status`, `category` | string | no | `MYTASK-1`, `Task`, `To Do`, `new` |
+| `key`, `project`, `type`, `summary`, `status`, `category` | string | no | `DEMO-1`, `Task`, `To Do`, `new` |
 | `seq`, `hierarchy`, `version` | integer | no | `1`, `0`, `1` |
 | `parent`, `priority`, `start`, `due`, `resolved`, `archived` | string | yes | dates use `YYYY-MM-DD`; timestamps use RFC 3339 |
 | `description` | string | no | Markdown; omitted only from list and snapshot issue shapes |
@@ -62,7 +64,7 @@ The first 18 rows are the P5 schemas. The final three rows document additional s
 | `comments` | object[] | key optional | `{id,body,created,updated,source}`, oldest first |
 | `history` | object[] | key optional | `{at,actor,kind,field,old,new}`, oldest first; the last three values may be null |
 
-Example: `{"schema":"rs-tickets.issue/v1","key":"MYTASK-1","project":"MYTASK","seq":1,"type":"Task","hierarchy":0,"parent":null,"summary":"Example","description":"","note_links":[],"status":"To Do","category":"new","pinned":false,"priority":null,"start":null,"due":null,"story_points":null,"labels":[],"links":[],"sprint":null,"closed_sprints":[],"created":"2026-12-02T03:04:05.678Z","updated":"2026-12-02T03:04:05.678Z","resolved":null,"archived":null,"version":1}`
+Example: `{"schema":"rs-tickets.issue/v1","key":"DEMO-1","project":"DEMO","seq":1,"type":"Task","hierarchy":0,"parent":null,"summary":"Example","description":"","note_links":[],"status":"To Do","category":"new","pinned":false,"priority":null,"start":null,"due":null,"story_points":null,"labels":[],"links":[],"sprint":null,"closed_sprints":[],"created":"2026-12-02T03:04:05.678Z","updated":"2026-12-02T03:04:05.678Z","resolved":null,"archived":null,"version":1}`
 
 ### Query result schemas
 
@@ -88,14 +90,14 @@ Tree task objects are `{issue,extra,subtasks,subtask_progress}`. `subtask_progre
 | Key | Type | Nullable | Notes or example |
 |---|---|:---:|---|
 | `schema` | string | no | `rs-tickets.project/v1` |
-| `key`, `name` | string | no | `MYTASK`, `My tasks` |
+| `key`, `name` | string | no | `DEMO`, `Demo` |
 | `next_seq` | integer | no | next issue sequence |
 | `issue_types` | object[] | no | `{name,hierarchy,aliases}` |
 | `statuses` | object[] | no | `{name,category,position,pinned}` |
 | `transitions` | object[] | no | `{from,to,name}`; `from` and `name` may be null |
 | `required_fields` | object[] | no | `{type,field}` |
 
-Example: `{"schema":"rs-tickets.project/v1","key":"MYTASK","name":"My tasks","next_seq":1,"issue_types":[],"statuses":[],"transitions":[],"required_fields":[]}`.
+Example: `{"schema":"rs-tickets.project/v1","key":"DEMO","name":"Demo","next_seq":1,"issue_types":[],"statuses":[],"transitions":[],"required_fields":[]}`.
 
 `rs-tickets.project-renamed/v1` reports the former and current keys, the resulting project name, and the affected issue, sprint, comment, label, link, and event counts. Its keys are emitted in the order listed in the contract table.
 
@@ -138,7 +140,7 @@ Example: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05
 | `export/v1` | `schema_version: integer`, `tables: object<string,integer>` | no | deterministic table row counts; current exports use version 2, and restore accepts versions 1 and 2 |
 | `doctor/v1` | `db: string`, `schema_version: integer`, `integrity: string`, `foreign_key_violations: integer` | no | database health; a current database reports schema version 2 |
 
-Example: `{"schema":"rs-tickets.import-verify/v1","project":"MYTASK","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`.
+Example: `{"schema":"rs-tickets.import-verify/v1","project":"DEMO","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`.
 
 ### `rs-tickets.error/v1`
 

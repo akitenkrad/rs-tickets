@@ -1,3 +1,5 @@
+[English](import.md) | **日本語**
+
 # Jira の取り込み・書き出し・バックアップ
 
 ## Jira の認証情報
@@ -48,7 +50,7 @@ DB と同じディレクトリの `config.toml` で，任意の写し先を指�
 
 ```toml
 [backup]
-mirrors = ["/Volumes/data/rs-tickets-backups"]
+mirrors = ["/Volumes/backup/rs-tickets"]
 ```
 
 写し先の親ディレクトリが無い場合，手元のバックアップは成功し，JSON 報告の `skipped_mirrors` に写し先が入ります．

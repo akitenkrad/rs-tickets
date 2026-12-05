@@ -1,3 +1,5 @@
+**English** | [日本語](development.ja.md)
+
 # Development
 
 ## Build and test
@@ -94,7 +96,7 @@ All P2 integration tests inspect JSON CLI output except the localized human-outp
 
 All P4 integration tests inspect JSON CLI output from a temporary database with a fixed local date.
 
-| Plan §6.4 file | Covered behavior | Integration tests |
+| Test file | Covered behavior | Integration tests |
 |---|---|---|
 | `sprint_create.rs` | Defaults across ISO week years and existing open sprint end dates; malformed and reversed dates | `sprint_create_defaults_follow_local_iso_weeks_and_existing_open_end_dates`, `sprint_create_rejects_invalid_or_reversed_dates_without_writing` |
 | `sprint_lifecycle.rs` | Start conditions, active-sprint precheck, missing start date, closed edit rejection, clamped `days_left`, list ordering, and state filters | `sprint_start_prechecks_active_conflicts_and_fills_a_missing_start`, `sprint_days_left_is_clamped_and_closed_sprints_cannot_be_edited`, `sprint_list_orders_states_and_dates_and_filters_repeated_state_options` |
@@ -116,7 +118,7 @@ All P4 integration tests inspect JSON CLI output from a temporary database with 
 
 The automatic snapshot hook is selected once by `commands::writes_database`; successful write commands then call the public `snapshot::write_configured` entry point. Read commands and failed commands do not reach that call.
 
-| Plan §7.4 file | Covered behavior | Integration tests |
+| Test file | Covered behavior | Integration tests |
 |---|---|---|
 | `config.rs` | Database-adjacent lookup, absent-file defaults, snapshot and backup values, and comment/unknown-section preservation on write | `config_is_loaded_beside_the_selected_database_and_missing_config_uses_defaults`, `config_write_preserves_comments_and_unknown_sections` |
 | `snapshot.rs` | Automatic writes after create/edit/transition/sprint changes, no writes after reads or failures, revision growth, compact content without description bodies, note/comment metadata, deterministic bytes, warning-only write failure, temporary-file cleanup, missing-path validation, and centralized command classification | `automatic_snapshot_follows_successful_writes_but_not_reads_or_failures`, `snapshot_content_is_complete_compact_and_byte_deterministic`, `snapshot_write_failure_warns_keeps_json_valid_and_removes_the_temporary_file`, `snapshot_without_an_output_or_configured_path_is_invalid`, `write_command_classification_is_centralized_and_covers_every_command_family` |
@@ -128,7 +130,7 @@ Automatic snapshots follow successful `project create/require/unrequire`, `creat
 
 TUI integration tests construct `App` over temporary databases, send its terminal-independent `Key` values, and render through `ratatui::backend::TestBackend`. They do not open a real terminal. Editor tests replace `HOME`, capture `EDITOR` from a temporary script, and inject a no-op terminal-mode switch.
 
-| Plan §8.4 file | Covered behavior | Integration tests |
+| Test file | Covered behavior | Integration tests |
 |---|---|---|
 | `tui_list.rs` | Tree indentation and markers, due and pinned marks, display-width truncation, default/configured/explicit queries, completed toggle, fold/open all, JQL and text search, errors, navigation, help, empty lists, and quit | `list_draws_tree_markers_due_markers_pinned_marker_and_width_safe_summary`, `navigation_open_close_detail_parent_and_all_fold_keys_work`, `default_query_done_toggle_search_jql_text_and_error_are_visible`, `empty_list_and_movement_boundaries_do_not_panic_and_help_closes_with_escape`, `configured_default_query_is_used_and_explicit_query_wins` |
 | `tui_detail.rs` | Fields, minimally styled Markdown, comments, history, scrolling, Japanese labels, and return-to-list behavior | `detail_draws_fields_markdown_comments_and_history_in_english`, `detail_uses_japanese_labels_scrolls_and_q_returns_to_list` |
@@ -139,7 +141,7 @@ TUI integration tests construct `App` over temporary databases, send its termina
 
 All terminal integration tests use the text fallback through `TestBackend`. Pixel tests inspect deterministic `tiny-skia` pixels, while PNG tests write only beneath temporary directories.
 
-| Plan §9.5 file | Covered behavior | Integration tests |
+| Test file | Covered behavior | Integration tests |
 |---|---|---|
 | `viz_geometry.rs` | All 29 `wbs.test.mjs` cases, with percentage positions expressed as fractional days | `parse_day_reads_a_calendar_day_and_rejects_invalid_input` through `span_days_counts_both_ends` |
 | `viz_pixels.rs` | Fractional day edges, exact cell-height rows, today/weekend/week lines, overdue color, burndown ideal/actual marks, image-cache reuse, version/today invalidation, and graphics-off behavior | `gantt_pixels_keep_fractional_day_edges_and_row_cell_height`, `gantt_pixels_draw_today_weekends_week_boundaries_and_overdue`, `gantt_rows_use_exactly_one_cell_height_each`, `burndown_pixels_include_ideal_endpoints_and_actual_points`, `image_cache_key_reuses_unchanged_issues_and_changes_for_version_or_today`, `graphics_off_never_builds_an_image` |

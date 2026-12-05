@@ -1,0 +1,493 @@
+**English** | [日本語](cli.ja.md)
+
+# Command reference
+
+This page describes every command listed by `rs-tickets --help`. Output schemas for `--json` are defined in the [JSON output contract](json.md) and are not repeated here. Queries passed to `--jql` use the language described in [Query language](query.md).
+
+The examples use a project with the key `DEMO`. They omit `--db`, so they act on the default database; add `--db PATH` to work on another file.
+
+## Contents
+
+- [Global options](#global-options)
+- [Exit statuses and errors](#exit-statuses-and-errors)
+- [Concepts](#concepts)
+- Projects: [`project`](#project), [`status`](#status), [`workflow`](#workflow)
+- Issues: [`create`](#create), [`show`](#show), [`edit`](#edit), [`transitions`](#transitions), [`transition`](#transition), [`comment`](#comment), [`link` and `unlink`](#link-and-unlink)
+- Queries: [`list`](#list), [`stats`](#stats), [`pick`](#pick)
+- Sprints: [`sprint`](#sprint)
+- Data: [`export`](#export), [`restore`](#restore), [`backup`](#backup), [`import`](#import), [`snapshot`](#snapshot), [`doctor`](#doctor)
+- Interactive and charts: [`tui`](#tui), [`render`](#render)
+
+## Global options
+
+Global options may be written before or after the command name.
+
+| Option | Meaning |
+|---|---|
+| `--db <DB>` | SQLite database path. Overrides `RS_TICKETS_DB`. Without either, `$HOME/.local/share/rs-tickets/tickets.db` is used. The file and its parent directory are created if missing. |
+| `--json` | Print one compact JSON object on standard output instead of human-readable text. Errors become JSON on standard error. |
+| `--lang <LANG>` | Language of human-readable output and error messages: `en` (default) or `ja`. |
+| `--actor <ACTOR>` | Name recorded in the history of write operations. Default `cli`. The TUI always records `tui`. |
+| `-h`, `--help` | Print help for the command. |
+| `-V`, `--version` | Print the version. |
+
+The database path also decides where `config.toml` is read: it is the file next to the database. See [Configuration](configuration.md).
+
+After every successful command that changes the database, `rs-tickets` writes the configured dashboard snapshot, if `[snapshot] path` is set. A snapshot failure is printed as a warning on standard error and does not undo the change or alter the exit status.
+
+## Exit statuses and errors
+
+| Status | Meaning | JSON `code` values |
+|---:|---|---|
+| 0 | Success | — |
+| 1 | Invalid input, unknown key, missing required field, hierarchy violation, workflow rejection, or query error | `invalid`, `not_found`, `missing_fields`, `hierarchy`, `workflow`, `query` |
+| 2 | Optimistic-lock conflict (`--if-version` did not match) | `conflict` |
+| 3 | Internal, I/O, or database error | `internal` |
+
+With `--json`, an error is written to standard error as an `rs-tickets.error/v1` object and standard output stays empty:
+
+```console
+$ rs-tickets --json create --project DEMO --type Task --summary "Write the FAQ"
+{"code":"missing_fields","details":{"fields":["due_date","priority"]},"message":"missing required fields: due_date, priority","schema":"rs-tickets.error/v1"}
+```
+
+## Concepts
+
+**Projects and keys.** A project key consists of uppercase ASCII letters and digits and starts with a letter (`DEMO`, `WEB2`). Issues are numbered per project: `DEMO-1`, `DEMO-2`, and so on. A number is never reused.
+
+**Issue types and hierarchy.** Each issue type has a hierarchy level:
+
+| Level | Default types | Parent rule |
+|---:|---|---|
+| `1` | `Epic` | Cannot have a parent. |
+| `0` | `Task`, `Bug` | Optional parent of level 1 in the same project. |
+| `-1` | `Subtask` | Requires a parent of level 0 in the same project. |
+
+`project create` also registers the aliases `エピック`, `タスク`, `バグ`, `サブタスク`, and `Sub-task`. Type names and aliases are matched case-insensitively. Only level-0 issues can be put into sprints; a subtask follows its parent's sprint.
+
+**Statuses and categories.** Every status belongs to one of three categories: `new`, `indeterminate`, or `done`. A new project has `To Do` (`new`), `In Progress` (`indeterminate`), and `Done` (`done`). New issues start in the first `new` status. Moving into a `done` status sets the resolution time; moving out of it clears the resolution time.
+
+**Priorities.** `Highest`, `High`, `Medium`, `Low`, `Lowest`, or none. The spelling is exact.
+
+**Dates.** Start, due, and sprint dates use `YYYY-MM-DD`. A start date may not be after the due date. "Today" is the local calendar date of the machine.
+
+**Labels.** A label is a non-empty word without whitespace or commas.
+
+**Versions and optimistic locking.** Each issue has a `version` that increases on every change. `edit` and `transition` accept `--if-version N`. If the issue's current version is not `N`, nothing is written and the command exits with status 2:
+
+```console
+$ rs-tickets edit DEMO-4 --priority Low --if-version 1
+version conflict for DEMO-4: expected 1, found 2
+$ echo $?
+2
+```
+
+Read the current version from `show --json` (`version`) and retry with it.
+
+**Required fields.** A project can require fields per issue type. The field names are `due_date`, `start_date`, `priority`, `story_points`, and `description`. A new project requires nothing. When a field is required, `create` refuses an issue without it, and `edit` refuses to clear it; `edit` does not reject an issue that was already missing the field before the edit. Missing fields are reported with the `missing_fields` code in the order listed above. The current settings appear as `required_fields` in `project show --json`, for example `[{"type":"Task","field":"due_date"}]`.
+
+**Aliases after a rename.** `project rename` keeps the former project key and every former issue key as aliases. Commands that take a project or issue key accept them, and so do the `project`, `key`, and `parent` query fields. Output always shows the current key. See [Projects, keys, and issue types](projects.md).
+
+**Text arguments from files.** `--description-file` and `--body-file` read a file; the value `-` reads standard input.
+
+## project
+
+Manage projects and their configuration.
+
+```text
+rs-tickets project create <KEY> --name <NAME>
+rs-tickets project show <KEY>
+rs-tickets project list
+rs-tickets project rename <OLD> <NEW> [--name <NAME>] [--yes]
+rs-tickets project type add <PROJECT> <NAME> --hierarchy <-1|0|1> [--position <N>]
+rs-tickets project type rename <PROJECT> <OLD> <NEW>
+rs-tickets project require <KEY> --type <ISSUE_TYPE> --field <FIELD>...
+rs-tickets project unrequire <KEY> --type <ISSUE_TYPE> --field <FIELD>...
+```
+
+- `create` installs the default issue types, aliases, and statuses described in [Concepts](#concepts). It fails if the key is already a project or a former project key.
+- `show` prints issue types, statuses, transitions, and required fields. `list` prints every project with its next sequence number.
+- `rename` without `--yes` only prints the number of affected issues, sprints, comments, labels, links, and events, exits with status 1, and changes nothing. With `--yes` it renames `DEMO-n` to `SITE-n` without changing the numbers and keeps the old keys as aliases. `--name` also changes the display name.
+- `type add` adds an issue type. Without `--position` it is placed after the existing types. `type rename` keeps the former name as an alias, so `--type Task` keeps working after `Task` is renamed to `TASK`.
+- `require` and `unrequire` change required fields. `--field` may be repeated or given several values.
+
+```sh
+rs-tickets project create DEMO --name "Demo project"
+rs-tickets project require DEMO --type Task --field due_date --field priority
+rs-tickets project unrequire DEMO --type Task --field priority
+rs-tickets project type add DEMO THEME --hierarchy 1
+rs-tickets project rename DEMO SITE
+rs-tickets project rename DEMO SITE --name "Website" --yes
+```
+
+More detail, including how the TUI chooses a type for new child issues, is in [Projects, keys, and issue types](projects.md).
+
+## status
+
+Add statuses and change their pinned flag.
+
+```text
+rs-tickets status add <KEY> <NAME> --category <new|indeterminate|done> [--pinned] [--position <N>]
+rs-tickets status pin <KEY> <NAME>
+rs-tickets status unpin <KEY> <NAME>
+```
+
+`<KEY>` is the project key. Without `--position`, the status is placed after the existing ones; `--position` sets the sort position directly and does not renumber other statuses. A pinned status is marked with `▶` in the TUI, sorts first on the sprint screen, and is counted by `stats` as `pinned_open`.
+
+```sh
+rs-tickets status add DEMO "In Review" --category indeterminate
+rs-tickets status add DEMO Today --category indeterminate --pinned
+rs-tickets status unpin DEMO Today
+```
+
+## workflow
+
+Restrict which status changes are allowed.
+
+```text
+rs-tickets workflow allow <KEY> --to <STATUS> [--from <STATUS>] [--name <NAME>]
+rs-tickets workflow clear <KEY>
+```
+
+While a project has no rules, any status can move to any other status. As soon as one rule exists, only listed moves are allowed. A rule without `--from` allows the move from every status. `--name` labels the transition in `transitions`. `clear` deletes every rule and returns to the unrestricted state.
+
+```sh
+rs-tickets workflow allow DEMO --to "In Progress"
+rs-tickets workflow allow DEMO --from "In Progress" --to "In Review" --name "Request review"
+rs-tickets workflow allow DEMO --from "In Review" --to Done
+rs-tickets workflow clear DEMO
+```
+
+A rejected move exits with status 1 and code `workflow`:
+
+```console
+$ rs-tickets transition DEMO-5 Done
+workflow rejected the operation: DEMO-5 cannot transition from To Do to Done
+```
+
+## create
+
+Add an issue.
+
+```text
+rs-tickets create --project <PROJECT> --type <ISSUE_TYPE> --summary <SUMMARY>
+                  [--parent <KEY>] [--priority <PRIORITY>] [--start <DATE>] [--due <DATE>]
+                  [--points <N>] [--label <LABEL>]... [--description <TEXT> | --description-file <PATH>]
+```
+
+The type may be a name or an alias. The parent must satisfy the hierarchy rules in [Concepts](#concepts). The issue starts in the first status of category `new`. Required fields are checked before a number is allocated, so a rejected `create` does not consume a key.
+
+```sh
+rs-tickets create --project DEMO --type Epic --summary "Launch the website"
+rs-tickets create --project DEMO --type Task --summary "Write the landing page" \
+  --parent DEMO-1 --priority High --due 2026-12-20 --label web
+rs-tickets create --project DEMO --type Subtask --summary "Draft the hero copy" --parent DEMO-2
+```
+
+## show
+
+Show one issue.
+
+```text
+rs-tickets show <KEY> [--comments] [--history]
+```
+
+`--comments` adds comments, oldest first. `--history` adds the change history with time, actor, kind, field, and old and new values.
+
+```sh
+rs-tickets show DEMO-4 --comments --history
+rs-tickets --json show DEMO-4
+```
+
+## edit
+
+Change issue fields. Only the options given are changed.
+
+```text
+rs-tickets edit <KEY> [--summary <TEXT>] [--type <ISSUE_TYPE>]
+                [--parent <KEY> | --no-parent] [--priority <P> | --clear-priority]
+                [--start <DATE> | --clear-start] [--due <DATE> | --clear-due]
+                [--points <N> | --clear-points] [--add-label <L>]... [--remove-label <L>]...
+                [--description <TEXT> | --description-file <PATH>] [--if-version <N>]
+```
+
+- `--type` may only change to another type of the same hierarchy level, for example from `Epic` to `THEME`.
+- The resulting start and due dates are validated together.
+- An edit that changes nothing prints `No changes` and does not increase the version.
+- `--if-version` enables optimistic locking (exit status 2 on conflict).
+
+```sh
+rs-tickets edit DEMO-4 --summary "Set up hosting and DNS" --add-label infra --clear-points
+rs-tickets edit DEMO-4 --priority Low --if-version 2
+rs-tickets edit DEMO-4 --description-file note.md
+```
+
+## transitions
+
+List the statuses an issue can move to, with their categories and transition names.
+
+```text
+rs-tickets transitions <KEY>
+```
+
+```console
+$ rs-tickets transitions DEMO-2
+DEMO-2  In Progress
+Transitions:
+Statuses | Category | Name
+To Do    | new      | -
+Done     | done     | -
+```
+
+## transition
+
+Move an issue to another status.
+
+```text
+rs-tickets transition <KEY> <STATUS> [--if-version <N>]
+```
+
+The workflow rules of the project apply. Moving to the current status prints `No changes`.
+
+**Completing descendants.** When the issue moves from a non-`done` status into a status of category `done`, every unfinished descendant (children, grandchildren, and so on, whose status is not in category `done`) is moved to the same status in the same transaction. If any of those moves is rejected, nothing is changed. The completed keys are listed on standard error; standard output, including the `--json` object for the issue itself, is unchanged. `--if-version` applies to the named issue only.
+
+```console
+$ rs-tickets transition DEMO-1 Done
+completed 3 unfinished child issues of DEMO-1 (DEMO-2, DEMO-3, DEMO-4)
+DEMO-1: To Do → Done
+```
+
+Reopening an issue does not reopen its descendants.
+
+## comment
+
+Add a comment. One of `--body` and `--body-file` is required.
+
+```text
+rs-tickets comment <KEY> (--body <TEXT> | --body-file <PATH>)
+```
+
+```sh
+rs-tickets comment DEMO-4 --body "DNS records are ready."
+printf 'Checked with the registrar.\n' | rs-tickets comment DEMO-4 --body-file -
+```
+
+## link and unlink
+
+Add or remove a link between two issues. Exactly one link type is required.
+
+```text
+rs-tickets link   (--relates | --blocks | --duplicates | --clones) <KEY> <OTHER>
+rs-tickets unlink (--relates | --blocks | --duplicates | --clones) <KEY> <OTHER>
+```
+
+The link reads "`KEY` blocks `OTHER`"; `OTHER` shows the inward form ("is blocked by"). An issue cannot link to itself. Adding an existing link or removing a missing one changes nothing.
+
+```sh
+rs-tickets link DEMO-4 --blocks DEMO-2
+rs-tickets unlink DEMO-4 --blocks DEMO-2
+```
+
+## list
+
+List issues that match a query.
+
+```text
+rs-tickets list [--jql <QUERY>] [--tree] [--limit <N>] [--include-archived]
+```
+
+- Without `--jql`, every issue is listed in key order.
+- `--tree` groups the result by top-level issue: epic, then tasks, then subtasks. Parents that are needed to place a matching issue but do not match the query themselves are shown for context and not counted.
+- `--limit` caps the number of issues; the JSON `total` still counts every match.
+- Archived issues are excluded unless `--include-archived` is given. Issues become archived only through the Jira import.
+
+```sh
+rs-tickets list --jql "project = DEMO AND statusCategory != Done ORDER BY due"
+rs-tickets list --tree --jql "sprint in openSprints()"
+rs-tickets --json list --jql "type = Task" --limit 1
+```
+
+## stats
+
+Count issues that match a query.
+
+```text
+rs-tickets stats [--jql <QUERY>]
+```
+
+Prints the number of matching issues per status category (`by_category`). Two further counts consider only unfinished issues below hierarchy level 1 (tasks, bugs, subtasks): `pinned_open` counts those in a pinned status, and `due_open` counts those that are overdue or due today.
+
+```sh
+rs-tickets stats --jql "project = DEMO"
+```
+
+## pick
+
+Find issues quickly by key prefix or summary text.
+
+```text
+rs-tickets pick <TEXT> [--limit <N>]
+```
+
+Matches issues whose key (or a former key) starts with `TEXT`, or whose summary contains it, case-insensitively. Unfinished issues come first, then the most recently updated. The default limit is 20. Archived issues are excluded.
+
+```sh
+rs-tickets pick DEMO-
+rs-tickets pick host --limit 5
+```
+
+## sprint
+
+Manage sprints. Sprint IDs are numbers shared by all projects.
+
+```text
+rs-tickets sprint list --project <PROJECT> [--state <future|active|closed>]...
+rs-tickets sprint show <ID> [--issues]
+rs-tickets sprint create --project <PROJECT> [--name <NAME>] [--start <DATE>] [--end <DATE>] [--goal <TEXT>]
+rs-tickets sprint edit <ID> [--name <NAME>] [--start <DATE> | --clear-start] [--end <DATE> | --clear-end] [--goal <TEXT>]
+rs-tickets sprint start <ID>
+rs-tickets sprint complete <ID> --carry-over <backlog|SPRINT_ID>
+rs-tickets sprint delete <ID> [--yes]
+rs-tickets sprint add <ID> <KEY>...
+rs-tickets sprint remove <KEY>...
+rs-tickets sprint burndown <ID>
+```
+
+A sprint is `future`, `active`, or `closed`. A project has at most one active sprint. Issues that are in no future or active sprint are in the backlog.
+
+- **list** shows active sprints first, then future sprints by start date, then closed sprints, newest first. `--state` may be repeated.
+- **show** prints the sprint; `--issues` adds its level-0 issues. `days_left` is reported for the active sprint only.
+- **create** creates a `future` sprint. Defaults: the start is today, or the day after the latest end date of the project's future and active sprints if that is later; the end is six days after the start; the name is `Week-<ISO week of the start>`.
+- **edit** changes a `future` or `active` sprint. Closed sprints cannot be edited.
+- **start** makes a `future` sprint `active`. It fails while the project already has an active sprint. A sprint without a start date gets today.
+- **complete** closes the `active` sprint. Issues that are not in category `done` leave it: `--carry-over backlog` returns them to the backlog, and `--carry-over <ID>` moves them to another `future` sprint of the same project. Finished issues stay recorded in the closed sprint (see `closed_sprints` in issue JSON). Everything happens in one transaction; an invalid target changes nothing. The TUI can additionally create the next sprint during completion (see the [TUI guide](tui.md#sprint-screen)); the CLI cannot.
+- **delete** removes a `future` or `active` sprint and returns its issues to the backlog. Without `--yes` it only reports how many issues would return and exits with status 1. Closed sprints cannot be deleted.
+- **add** puts level-0 issues of the sprint's project into a `future` or `active` sprint, moving them out of another open sprint if needed. Epics and subtasks are rejected with the `hierarchy` code.
+- **remove** returns level-0 issues from their open sprint to the backlog.
+- **burndown** reconstructs, for each day of the sprint up to today, the total, done, and remaining counts and the issues added and removed. The sprint needs a start date.
+
+```sh
+rs-tickets sprint create --project DEMO
+rs-tickets sprint create --project DEMO --name "Polish" --start 2026-12-14 --end 2026-12-20 --goal "Fix rough edges"
+rs-tickets sprint add 1 DEMO-5 DEMO-6 DEMO-7
+rs-tickets sprint start 1
+rs-tickets sprint show 1 --issues
+rs-tickets sprint complete 1 --carry-over 2
+rs-tickets sprint remove DEMO-7
+rs-tickets sprint delete 2 --yes
+```
+
+## export
+
+Write every table as JSON Lines, one file per table plus `manifest.json`.
+
+```text
+rs-tickets export --format jsonl --out <DIR>
+```
+
+The output is deterministic: the same database always produces the same bytes.
+
+```sh
+rs-tickets export --format jsonl --out export
+```
+
+## restore
+
+Load an export into an empty database.
+
+```text
+rs-tickets restore <DIRECTORY>
+```
+
+The target database must contain no user data; otherwise the command fails with `restore requires an empty database`.
+
+```sh
+rs-tickets --db restored.db restore export
+```
+
+## backup
+
+Write a dated online backup and a JSON Lines export, then apply retention.
+
+```text
+rs-tickets backup [--dir <DIR>]
+```
+
+Each run writes `tickets-YYYYMMDD.db` and `jsonl-YYYYMMDD/` into the directory, replacing the files of the same day. Without `--dir` the directory is `$HOME/.local/share/rs-tickets/backups`, whichever database is selected. Retention keeps the 14 most recent dates and the earliest date of each of the 12 most recent months, and deletes only files with these names. Mirrors configured in `config.toml` receive a copy; see [Configuration](configuration.md#backup).
+
+```sh
+rs-tickets --json backup --dir backups
+```
+
+## import
+
+Fetch issues from Jira Cloud and convert them, or compare counts with Jira.
+
+```text
+rs-tickets import jira --site <SITE> --project <PROJECT> [--phase <fetch|convert|all>] [--since <RFC3339>]
+                       [--start-field <ID>] [--sprint-field <ID>] [--points-field <ID>] [--dry-run]
+rs-tickets import verify --site <SITE> --project <PROJECT>
+```
+
+Credentials, the fetch/convert phases, conflict handling, and verification are described in [Jira import, export, and backup](import.md). These commands need network access and Jira credentials (except `--phase convert`), and the fetch phase requires the `jira-import` feature, which is enabled by default.
+
+## snapshot
+
+Write the dashboard snapshot (`rs-tickets.snapshot/v1`).
+
+```text
+rs-tickets snapshot [--out <PATH>]
+```
+
+Without `--out`, the path comes from `[snapshot] path` in `config.toml`; if neither is set, the command fails. The file is written to a temporary file in the same directory and renamed into place. The directory must already exist.
+
+```sh
+rs-tickets snapshot --out snap.json
+```
+
+## doctor
+
+Check the schema version, SQLite integrity, and foreign keys.
+
+```text
+rs-tickets doctor
+```
+
+```console
+$ rs-tickets doctor
+database: demo.db
+schema version: 2
+integrity: ok
+foreign key violations: 0
+```
+
+Opening a database whose schema is older than the program migrates it, after writing a copy to `backups/pre-migrate-v<N>-<time>.db` next to the database. A database with a newer schema is refused.
+
+## tui
+
+Open the interactive browser.
+
+```text
+rs-tickets tui [--jql <QUERY>] [--graphics <auto|kitty|sixel|iterm2|off>]
+```
+
+See the [TUI guide](tui.md).
+
+## render
+
+Write a chart as a PNG file without opening the TUI.
+
+```text
+rs-tickets render wbs --out <PATH> [--jql <QUERY>] [--from <DATE> --to <DATE> | --all] [--width <PX>]
+rs-tickets render burndown <SPRINT_ID> --out <PATH> [--width <PX>]
+```
+
+- `render wbs` draws a Gantt chart of the issues that match the query, numbered like the WBS screen. The window is `--from`/`--to` (both required together), the full dated range with seven days of margin for `--all`, or 90 days before and after today by default. Default width 1200.
+- `render burndown` draws the burndown of one sprint. Default width 960.
+- The text font comes from `[render] font` (see [Configuration](configuration.md#render)). If the font cannot be read, a warning is printed and the PNG is written without text.
+- These commands print a plain message even with `--json`.
+
+```sh
+rs-tickets render wbs --out charts/wbs.png --jql "project = DEMO" --all --width 1200
+rs-tickets render burndown 1 --out charts/burndown.png
+```

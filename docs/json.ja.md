@@ -1,3 +1,5 @@
+[English](json.md) | **日本語**
+
 # JSON 出力契約
 
 この文書は `--json` 出力の正本です．**先頭の表は `tests/all/json_contract.rs` が読みます．** 見出しと3列の Markdown 形式を変えないでください．キーは直列化順にカンマで区切ります．末尾の `?` は，条件に応じて現れるキーです．テストは，必須キーが存在し，文書にないキーが出力されないことを検査します．
@@ -27,7 +29,7 @@
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
 | `rs-tickets.sprint-membership/v1` | `schema`, `removed` | `sprint remove` |
 
-先頭18行が P5 のスキーマです．末尾3行は，P1〜P4 のコマンドがすでに出力している追加スキーマです．
+先頭17行が P5 のスキーマです．末尾3行は，P1〜P4 のコマンドがすでに出力している追加スキーマです．
 
 ## 共通の入れ子オブジェクト
 
@@ -48,7 +50,7 @@
 | キー | 型 | NULL | 説明・例 |
 |---|---|:---:|---|
 | `schema` | string | 不可 | `rs-tickets.issue/v1` |
-| `key`，`project`，`type`，`summary`，`status`，`category` | string | 不可 | `MYTASK-1`，`Task`，`To Do`，`new` |
+| `key`，`project`，`type`，`summary`，`status`，`category` | string | 不可 | `DEMO-1`，`Task`，`To Do`，`new` |
 | `seq`，`hierarchy`，`version` | integer | 不可 | `1`，`0`，`1` |
 | `parent`，`priority`，`start`，`due`，`resolved`，`archived` | string | 可 | 日付は `YYYY-MM-DD`，時刻は RFC 3339 |
 | `description` | string | 不可 | Markdown．一覧とスナップショットでは省く |
@@ -62,7 +64,7 @@
 | `comments` | object[] | キーを省略可能 | `{id,body,created,updated,source}`，古い順 |
 | `history` | object[] | キーを省略可能 | `{at,actor,kind,field,old,new}`，古い順．末尾3値は NULL 可 |
 
-例: `{"schema":"rs-tickets.issue/v1","key":"MYTASK-1","project":"MYTASK","seq":1,"type":"Task","hierarchy":0,"parent":null,"summary":"Example","description":"","note_links":[],"status":"To Do","category":"new","pinned":false,"priority":null,"start":null,"due":null,"story_points":null,"labels":[],"links":[],"sprint":null,"closed_sprints":[],"created":"2026-12-02T03:04:05.678Z","updated":"2026-12-02T03:04:05.678Z","resolved":null,"archived":null,"version":1}`
+例: `{"schema":"rs-tickets.issue/v1","key":"DEMO-1","project":"DEMO","seq":1,"type":"Task","hierarchy":0,"parent":null,"summary":"Example","description":"","note_links":[],"status":"To Do","category":"new","pinned":false,"priority":null,"start":null,"due":null,"story_points":null,"labels":[],"links":[],"sprint":null,"closed_sprints":[],"created":"2026-12-02T03:04:05.678Z","updated":"2026-12-02T03:04:05.678Z","resolved":null,"archived":null,"version":1}`
 
 ### クエリ結果のスキーマ
 
@@ -88,14 +90,14 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | キー | 型 | NULL | 説明・例 |
 |---|---|:---:|---|
 | `schema` | string | 不可 | `rs-tickets.project/v1` |
-| `key`，`name` | string | 不可 | `MYTASK`，`My tasks` |
+| `key`，`name` | string | 不可 | `DEMO`，`Demo` |
 | `next_seq` | integer | 不可 | 次の課題連番 |
 | `issue_types` | object[] | 不可 | `{name,hierarchy,aliases}` |
 | `statuses` | object[] | 不可 | `{name,category,position,pinned}` |
 | `transitions` | object[] | 不可 | `{from,to,name}`．`from` と `name` は NULL 可 |
 | `required_fields` | object[] | 不可 | `{type,field}` |
 
-例: `{"schema":"rs-tickets.project/v1","key":"MYTASK","name":"My tasks","next_seq":1,"issue_types":[],"statuses":[],"transitions":[],"required_fields":[]}`．
+例: `{"schema":"rs-tickets.project/v1","key":"DEMO","name":"Demo","next_seq":1,"issue_types":[],"statuses":[],"transitions":[],"required_fields":[]}`．
 
 `rs-tickets.project-renamed/v1` は以前のキー，現在のキー，変更後のプロジェクト名，対象になった課題・スプリント・コメント・ラベル・リンク・イベントの件数を返します．キーは契約表に記した順序で出力します．
 
@@ -138,7 +140,7 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `export/v1` | `schema_version: integer`，`tables: object<string,integer>` | 不可 | 決定的なテーブル行数．現在の書き出しは版2，復元は版1と2に対応 |
 | `doctor/v1` | `db: string`，`schema_version: integer`，`integrity: string`，`foreign_key_violations: integer` | 不可 | DB の検査結果．現在の DB はスキーマ版2 |
 
-例: `{"schema":"rs-tickets.import-verify/v1","project":"MYTASK","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`．
+例: `{"schema":"rs-tickets.import-verify/v1","project":"DEMO","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`．
 
 ### `rs-tickets.error/v1`
 

@@ -1,3 +1,5 @@
+[English](development.md) | **日本語**
+
 # 開発
 
 ## ビルドとテスト
@@ -94,7 +96,7 @@ P2 の結合テストは，ローカライズした人向け出力のテスト�
 
 P4 の結合テストはすべて，一時 DB と固定したローカル日付を使い，CLI の JSON 出力を検査します．
 
-| 計画書 §6.4 のファイル | 観点 | 結合テスト |
+| テストファイル | 観点 | 結合テスト |
 |---|---|---|
 | `sprint_create.rs` | ISO 週の年またぎと既存の開いたスプリント終了日に基づく既定値，不正日付と逆転日付 | `sprint_create_defaults_follow_local_iso_weeks_and_existing_open_end_dates`，`sprint_create_rejects_invalid_or_reversed_dates_without_writing` |
 | `sprint_lifecycle.rs` | 開始条件，active の事前検査，開始日の補完，closed の編集拒否，0 未満にならない `days_left`，一覧順，状態の絞り込み | `sprint_start_prechecks_active_conflicts_and_fills_a_missing_start`，`sprint_days_left_is_clamped_and_closed_sprints_cannot_be_edited`，`sprint_list_orders_states_and_dates_and_filters_repeated_state_options` |
@@ -116,7 +118,7 @@ P4 の結合テストはすべて，一時 DB と固定したローカル日付�
 
 自動スナップショットの発火条件は `commands::writes_database` で一度だけ判定します．書き込みコマンドが成功した後，共通の公開入口 `snapshot::write_configured` を呼びます．読み取りコマンドと失敗したコマンドは，この呼び出しへ到達しません．
 
-| 計画書 §7.4 のファイル | 観点 | 結合テスト |
+| テストファイル | 観点 | 結合テスト |
 |---|---|---|
 | `config.rs` | DB と同じディレクトリからの読み込み，ファイルが無い場合の既定値，snapshot と backup の値，書き戻し時のコメントと未知セクションの保持 | `config_is_loaded_beside_the_selected_database_and_missing_config_uses_defaults`，`config_write_preserves_comments_and_unknown_sections` |
 | `snapshot.rs` | create・edit・transition・sprint 変更後の自動出力，読み取り・失敗後の非出力，revision の増加，説明本文を除いた小さい内容，ノート・コメント情報，決定的なバイト列，書き出し失敗を警告だけにすること，一時ファイルの除去，出力先が無い場合の検査，コマンド分類の一元化 | `automatic_snapshot_follows_successful_writes_but_not_reads_or_failures`，`snapshot_content_is_complete_compact_and_byte_deterministic`，`snapshot_write_failure_warns_keeps_json_valid_and_removes_the_temporary_file`，`snapshot_without_an_output_or_configured_path_is_invalid`，`write_command_classification_is_centralized_and_covers_every_command_family` |
@@ -128,7 +130,7 @@ P4 の結合テストはすべて，一時 DB と固定したローカル日付�
 
 TUI の結合テストは，一時 DB 上で `App` を作り，端末に依存しない `Key` を送り，`ratatui::backend::TestBackend` へ描画します．実端末は開きません．エディタのテストでは `HOME` を一時ディレクトリへ差し替え，`EDITOR` から一時スクリプトを取り込み，端末切り替えを何もしない実装へ差し替えます．
 
-| 計画書 §8.4 のファイル | 観点 | 結合テスト |
+| テストファイル | 観点 | 結合テスト |
 |---|---|---|
 | `tui_list.rs` | 木の字下げと印，期限・固定表示の印，表示幅による切り詰め，既定・設定・明示 JQL，完了切り替え，全て畳む・開く，JQL・文字列検索，エラー，移動，ヘルプ，空一覧，終了 | `list_draws_tree_markers_due_markers_pinned_marker_and_width_safe_summary`，`navigation_open_close_detail_parent_and_all_fold_keys_work`，`default_query_done_toggle_search_jql_text_and_error_are_visible`，`empty_list_and_movement_boundaries_do_not_panic_and_help_closes_with_escape`，`configured_default_query_is_used_and_explicit_query_wins` |
 | `tui_detail.rs` | 項目，Markdown の最低限の装飾，コメント，履歴，スクロール，日本語ラベル，一覧への復帰 | `detail_draws_fields_markdown_comments_and_history_in_english`，`detail_uses_japanese_labels_scrolls_and_q_returns_to_list` |
@@ -139,7 +141,7 @@ TUI の結合テストは，一時 DB 上で `App` を作り，端末に依存�
 
 端末の結合テストはすべて，`TestBackend` で文字版を描きます．画素テストは決定的な `tiny-skia` の画素を調べ，PNG のテストは一時ディレクトリの下だけへ書きます．
 
-| 計画書 §9.5 のファイル | 観点 | 結合テスト |
+| テストファイル | 観点 | 結合テスト |
 |---|---|---|
 | `viz_geometry.rs` | `wbs.test.mjs` の29ケース全て．% の位置は窓左端からの小数の日数に置換 | `parse_day_reads_a_calendar_day_and_rejects_invalid_input` から `span_days_counts_both_ends` |
 | `viz_pixels.rs` | 小数の日境界，セル高と一致する行，今日・週末・週境界，期限切れ色，バーンダウンの理想線・実績点，画像キャッシュの再利用，version・今日による無効化，画像無効時の非構築 | `gantt_pixels_keep_fractional_day_edges_and_row_cell_height`，`gantt_pixels_draw_today_weekends_week_boundaries_and_overdue`，`gantt_rows_use_exactly_one_cell_height_each`，`burndown_pixels_include_ideal_endpoints_and_actual_points`，`image_cache_key_reuses_unchanged_issues_and_changes_for_version_or_today`，`graphics_off_never_builds_an_image` |

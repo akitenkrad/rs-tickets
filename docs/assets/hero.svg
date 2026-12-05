@@ -1,0 +1,207 @@
+<!--
+  Repository hero for rs-tickets.
+  Self-contained SVG for GitHub README rendering in light and dark themes.
+-->
+<svg width="100%" viewBox="0 0 1220 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="hero-title hero-desc">
+  <title id="hero-title">rs-tickets — Local-first issue tracking in your terminal</title>
+  <desc id="hero-desc">A terminal shows a JQL-like query, a hierarchical issue tree, a sprint board, and a WBS timeline, all stored in one SQLite database.</desc>
+
+  <style>
+    .eyebrow,
+    .title,
+    .subtitle,
+    .label,
+    .body,
+    .small,
+    .chip-text,
+    .db-text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    }
+    .mono,
+    .query,
+    .tree-key,
+    .tree-text,
+    .wbs-label {
+      font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    }
+
+    .eyebrow { fill: #534AB7; font-size: 12px; font-weight: 700; letter-spacing: 2.2px; }
+    .title { fill: #2C2C2A; font-size: 48px; font-weight: 700; letter-spacing: -1.2px; }
+    .subtitle { fill: #5F5E5A; font-size: 16px; }
+    .label { fill: #5F5E5A; font-size: 10px; font-weight: 700; letter-spacing: 1.4px; }
+    .body { fill: #2C2C2A; font-size: 11px; font-weight: 600; }
+    .small { fill: #888780; font-size: 9px; }
+    .mono { fill: #5F5E5A; font-size: 9px; }
+    .query { fill: #534AB7; font-size: 11px; font-weight: 600; }
+    .tree-key { fill: #534AB7; font-size: 9px; font-weight: 700; }
+    .tree-text { fill: #2C2C2A; font-size: 9.5px; }
+    .wbs-label { fill: #5F5E5A; font-size: 8.5px; }
+    .chip-text { font-size: 7.5px; font-weight: 700; letter-spacing: 0.35px; }
+    .chip-text.purple { fill: #534AB7; }
+    .chip-text.teal { fill: #0F6E56; }
+    .chip-text.gray { fill: #5F5E5A; }
+    .db-text { fill: #0F6E56; font-size: 10px; font-weight: 700; text-anchor: middle; }
+
+    .terminal { fill: #FBFAF7; stroke: #5F5E5A; stroke-width: 1.2; }
+    .terminal-bar { fill: #F1EFE8; }
+    .panel { fill: #F7F6F2; stroke: #C7C5BD; stroke-width: 0.8; }
+    .query-box { fill: #EEEDFE; stroke: #534AB7; stroke-width: 0.8; }
+    .divider { stroke: #C7C5BD; stroke-width: 0.8; }
+    .tree-line { stroke: #B4B2A9; stroke-width: 0.8; fill: none; }
+    .window-dot { fill: #B4B2A9; }
+
+    .purple-fill { fill: #EEEDFE; stroke: #534AB7; stroke-width: 0.8; }
+    .teal-fill { fill: #E1F5EE; stroke: #0F6E56; stroke-width: 0.8; }
+    .gray-fill { fill: #F1EFE8; stroke: #5F5E5A; stroke-width: 0.8; }
+    .sprint-card { fill: #FBFAF7; stroke: #C7C5BD; stroke-width: 0.7; }
+    .wbs-grid { stroke: #D8D5CC; stroke-width: 0.6; }
+    .wbs-purple { fill: #534AB7; }
+    .wbs-teal { fill: #0F6E56; }
+    .wbs-gray { fill: #5F5E5A; }
+
+    .db-body { fill: #E1F5EE; stroke: #0F6E56; stroke-width: 1.2; }
+    .db-top { fill: #F0FAF7; stroke: #0F6E56; stroke-width: 1.2; }
+    .db-rim { fill: none; stroke: #0F6E56; stroke-width: 1.2; }
+    .storage-line { fill: none; stroke: #0F6E56; stroke-width: 1.4; stroke-linecap: round; stroke-dasharray: 3 4; }
+
+    @media (prefers-color-scheme: dark) {
+      .eyebrow { fill: #AFA9EC; }
+      .title { fill: #E5E5E2; }
+      .subtitle { fill: #B4B2A9; }
+      .label { fill: #B4B2A9; }
+      .body { fill: #E5E5E2; }
+      .small { fill: #8C8B85; }
+      .mono { fill: #B4B2A9; }
+      .query { fill: #AFA9EC; }
+      .tree-key { fill: #AFA9EC; }
+      .tree-text { fill: #E5E5E2; }
+      .wbs-label { fill: #B4B2A9; }
+      .chip-text.purple { fill: #CECBF6; }
+      .chip-text.teal { fill: #9FE1CB; }
+      .chip-text.gray { fill: #D0CEC7; }
+      .db-text { fill: #9FE1CB; }
+
+      .terminal { fill: #252522; stroke: #B4B2A9; }
+      .terminal-bar { fill: #353532; }
+      .panel { fill: #302F2C; stroke: #5F5E5A; }
+      .query-box { fill: #3C3489; stroke: #AFA9EC; }
+      .divider { stroke: #5F5E5A; }
+      .tree-line { stroke: #77766F; }
+      .window-dot { fill: #77766F; }
+
+      .purple-fill { fill: #3C3489; stroke: #AFA9EC; }
+      .teal-fill { fill: #085041; stroke: #5DCAA5; }
+      .gray-fill { fill: #444441; stroke: #B4B2A9; }
+      .sprint-card { fill: #252522; stroke: #5F5E5A; }
+      .wbs-grid { stroke: #4C4B47; }
+      .wbs-purple { fill: #AFA9EC; }
+      .wbs-teal { fill: #5DCAA5; }
+      .wbs-gray { fill: #B4B2A9; }
+
+      .db-body { fill: #085041; stroke: #5DCAA5; }
+      .db-top { fill: #0B5D4B; stroke: #5DCAA5; }
+      .db-rim { stroke: #5DCAA5; }
+      .storage-line { stroke: #5DCAA5; }
+    }
+  </style>
+
+  <!-- Project title -->
+  <g aria-label="Project title">
+    <text class="eyebrow" x="56" y="128">ISSUES · SPRINTS · WBS</text>
+    <text class="title" x="52" y="188">rs-tickets</text>
+    <text class="subtitle" x="56" y="224">Local-first issue tracking</text>
+    <text class="subtitle" x="56" y="248">in your terminal</text>
+    <g transform="translate(56 282)">
+      <rect class="teal-fill" x="0" y="0" width="116" height="24" rx="12"/>
+      <circle class="wbs-teal" cx="14" cy="12" r="3"/>
+      <text class="chip-text teal" x="23" y="15">ONE SQLITE FILE</text>
+    </g>
+  </g>
+
+  <!-- Single database behind every terminal view -->
+  <g aria-label="SQLite database">
+    <path class="storage-line" d="M1038 155 C1090 164 1098 200 1098 236"/>
+    <path class="storage-line" d="M1038 235 C1080 238 1090 255 1098 270"/>
+    <path class="storage-line" d="M1038 314 C1070 310 1084 302 1098 296"/>
+    <path class="db-body" d="M1098 257 L1098 324 C1098 335 1122 344 1152 344 C1182 344 1206 335 1206 324 L1206 257 Z"/>
+    <ellipse class="db-top" cx="1152" cy="257" rx="54" ry="17"/>
+    <path class="db-rim" d="M1098 291 C1098 302 1122 311 1152 311 C1182 311 1206 302 1206 291"/>
+    <text class="db-text" x="1152" y="286">SQLite</text>
+    <text class="small" x="1152" y="330" text-anchor="middle">one local file</text>
+  </g>
+
+  <!-- Terminal window -->
+  <g aria-label="Terminal issue tracker">
+    <rect class="terminal" x="390" y="42" width="680" height="316" rx="14"/>
+    <path class="terminal-bar" d="M404 42 H1056 A14 14 0 0 1 1070 56 V76 H390 V56 A14 14 0 0 1 404 42 Z"/>
+    <circle class="window-dot" cx="412" cy="59" r="4"/>
+    <circle class="window-dot" cx="428" cy="59" r="4"/>
+    <circle class="window-dot" cx="444" cy="59" r="4"/>
+    <text class="mono" x="730" y="63" text-anchor="middle">rs-tickets</text>
+
+    <!-- JQL-like query -->
+    <rect class="query-box" x="414" y="88" width="632" height="34" rx="7"/>
+    <text class="mono" x="430" y="109">›</text>
+    <text class="query" x="447" y="109">project = TASK AND statusCategory != Done</text>
+    <rect class="purple-fill" x="962" y="96" width="68" height="18" rx="9"/>
+    <text class="chip-text purple" x="996" y="108" text-anchor="middle">3 MATCHES</text>
+
+    <!-- Main panels -->
+    <rect class="panel" x="414" y="136" width="390" height="128" rx="8"/>
+    <rect class="panel" x="816" y="136" width="230" height="128" rx="8"/>
+    <text class="label" x="430" y="154">ISSUE TREE</text>
+    <text class="label" x="832" y="154">SPRINT 12 · IN PROGRESS</text>
+    <line class="divider" x1="430" y1="162" x2="788" y2="162"/>
+    <line class="divider" x1="832" y1="162" x2="1030" y2="162"/>
+
+    <!-- Tree connectors are drawn before the rows -->
+    <path class="tree-line" d="M420 180 H424 V229 M424 205 H450 M424 229 H450 M446 229 V249 H473"/>
+
+    <!-- THEME / EPIC row -->
+    <text class="tree-key" x="430" y="184">THEME / EPIC</text>
+    <text class="tree-text" x="522" y="184">Terminal planning</text>
+    <rect class="purple-fill" x="696" y="172" width="82" height="18" rx="9"/>
+    <text class="chip-text purple" x="737" y="184" text-anchor="middle">IN PROGRESS</text>
+
+    <!-- TASK row -->
+    <text class="tree-key" x="458" y="208">TASK</text>
+    <text class="tree-text" x="504" y="208">Sprint queries</text>
+    <rect class="gray-fill" x="724" y="196" width="54" height="18" rx="9"/>
+    <text class="chip-text gray" x="751" y="208" text-anchor="middle">TO DO</text>
+
+    <!-- TASK and SUBTASK rows -->
+    <text class="tree-key" x="458" y="232">TASK</text>
+    <text class="tree-text" x="504" y="232">WBS timeline</text>
+    <rect class="teal-fill" x="724" y="220" width="54" height="18" rx="9"/>
+    <text class="chip-text teal" x="751" y="232" text-anchor="middle">TODAY</text>
+    <text class="tree-key" x="481" y="252">SUBTASK</text>
+    <text class="tree-text" x="546" y="252">SQLite persistence</text>
+    <rect class="teal-fill" x="724" y="240" width="54" height="18" rx="9"/>
+    <text class="chip-text teal" x="751" y="252" text-anchor="middle">DONE</text>
+
+    <!-- Sprint board column -->
+    <rect class="sprint-card" x="832" y="172" width="198" height="34" rx="6"/>
+    <rect class="wbs-purple" x="832" y="172" width="4" height="34" rx="2"/>
+    <text class="body" x="846" y="187">TASK-14 · Query parser</text>
+    <text class="small" x="846" y="198">CLI · 3 points</text>
+    <rect class="sprint-card" x="832" y="214" width="198" height="34" rx="6"/>
+    <rect class="wbs-teal" x="832" y="214" width="4" height="34" rx="2"/>
+    <text class="body" x="846" y="229">TASK-21 · Sprint TUI</text>
+    <text class="small" x="846" y="240">Terminal UI · 5 points</text>
+
+    <!-- WBS / Gantt strip -->
+    <rect class="panel" x="414" y="276" width="632" height="62" rx="8"/>
+    <text class="label" x="430" y="294">WBS / GANTT</text>
+    <text class="small" x="978" y="294">MON</text>
+    <text class="small" x="1010" y="294">FRI</text>
+    <line class="divider" x1="430" y1="301" x2="1030" y2="301"/>
+    <line class="wbs-grid" x1="928" y1="302" x2="928" y2="330"/>
+    <line class="wbs-grid" x1="962" y1="302" x2="962" y2="330"/>
+    <line class="wbs-grid" x1="996" y1="302" x2="996" y2="330"/>
+    <text class="wbs-label" x="430" y="314">Query engine</text>
+    <rect class="wbs-purple" x="514" y="306" width="230" height="9" rx="4.5"/>
+    <text class="wbs-label" x="430" y="328">Terminal UI</text>
+    <rect class="wbs-teal" x="650" y="320" width="278" height="9" rx="4.5"/>
+    <rect class="wbs-gray" x="938" y="320" width="72" height="9" rx="4.5" opacity="0.55"/>
+  </g>
+</svg>

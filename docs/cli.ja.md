@@ -1,0 +1,493 @@
+[English](cli.md) | **日本語**
+
+# コマンドリファレンス
+
+このページでは，`rs-tickets --help` に並ぶすべてのコマンドを説明します．`--json` の出力スキーマは [JSON 出力契約](json.ja.md)で定めており，ここでは繰り返しません．`--jql` に渡す検索条件は[検索言語](query.ja.md)で説明します．
+
+例ではプロジェクトキー `DEMO` を使います．例では `--db` を省いているため，既定の DB を操作します．別のファイルを操作するときは `--db PATH` を付けてください．
+
+## 目次
+
+- [共通オプション](#共通オプション)
+- [終了コードとエラー](#終了コードとエラー)
+- [基本となる考え方](#基本となる考え方)
+- プロジェクト: [`project`](#project)，[`status`](#status)，[`workflow`](#workflow)
+- 課題: [`create`](#create)，[`show`](#show)，[`edit`](#edit)，[`transitions`](#transitions)，[`transition`](#transition)，[`comment`](#comment)，[`link` と `unlink`](#link-と-unlink)
+- 検索: [`list`](#list)，[`stats`](#stats)，[`pick`](#pick)
+- スプリント: [`sprint`](#sprint)
+- データ: [`export`](#export)，[`restore`](#restore)，[`backup`](#backup)，[`import`](#import)，[`snapshot`](#snapshot)，[`doctor`](#doctor)
+- 対話画面と図: [`tui`](#tui)，[`render`](#render)
+
+## 共通オプション
+
+共通オプションは，コマンド名の前にも後にも書けます．
+
+| オプション | 意味 |
+|---|---|
+| `--db <DB>` | SQLite DB のパス．`RS_TICKETS_DB` より優先します．どちらも無い場合は `$HOME/.local/share/rs-tickets/tickets.db` を使います．ファイルと親ディレクトリが無ければ作ります． |
+| `--json` | 人向けの文章の代わりに，コンパクトな JSON オブジェクトを1個，標準出力へ書きます．エラーは標準エラー出力へ JSON で書きます． |
+| `--lang <LANG>` | 人向けの出力とエラーメッセージの言語．`en`（既定）または `ja`． |
+| `--actor <ACTOR>` | 書き込み操作の履歴に記録する名前．既定は `cli`．TUI は常に `tui` を記録します． |
+| `-h`，`--help` | コマンドのヘルプを表示します． |
+| `-V`，`--version` | バージョンを表示します． |
+
+DB のパスは，`config.toml` を読む場所も決めます．DB と同じディレクトリにある `config.toml` を読みます．[設定](configuration.ja.md)を参照してください．
+
+DB を変更するコマンドが成功するたびに，`[snapshot] path` が設定されていれば，ダッシュボード用スナップショットを書き出します．スナップショットの失敗は標準エラー出力への警告になるだけで，変更を取り消さず，終了コードも変えません．
+
+## 終了コードとエラー
+
+| 終了コード | 意味 | JSON の `code` |
+|---:|---|---|
+| 0 | 成功 | — |
+| 1 | 不正な入力，存在しないキー，必須項目の不足，階層の違反，ワークフローによる拒否，検索条件の誤り | `invalid`，`not_found`，`missing_fields`，`hierarchy`，`workflow`，`query` |
+| 2 | 楽観的ロックの競合（`--if-version` が一致しない） | `conflict` |
+| 3 | 内部エラー，I/O エラー，DB のエラー | `internal` |
+
+`--json` を付けると，エラーは `rs-tickets.error/v1` オブジェクトとして標準エラー出力に書かれ，標準出力は空のままです．
+
+```console
+$ rs-tickets --json create --project DEMO --type Task --summary "Write the FAQ"
+{"code":"missing_fields","details":{"fields":["due_date","priority"]},"message":"missing required fields: due_date, priority","schema":"rs-tickets.error/v1"}
+```
+
+## 基本となる考え方
+
+**プロジェクトとキー．** プロジェクトキーは ASCII の大文字と数字からなり，英字で始まります（`DEMO`，`WEB2`）．課題はプロジェクトごとに `DEMO-1`，`DEMO-2` のように番号が振られます．番号は再利用されません．
+
+**課題の種類と階層．** 課題の種類にはそれぞれ階層レベルがあります．
+
+| レベル | 既定の種類 | 親の規則 |
+|---:|---|---|
+| `1` | `Epic` | 親を持てません． |
+| `0` | `Task`，`Bug` | 同じプロジェクトのレベル1の課題を親にできます（任意）． |
+| `-1` | `Subtask` | 同じプロジェクトのレベル0の課題を親に持つ必要があります． |
+
+`project create` は別名 `エピック`，`タスク`，`バグ`，`サブタスク`，`Sub-task` も登録します．種類の名前と別名は大文字小文字を区別せずに照合します．スプリントに入れられるのはレベル0の課題だけで，サブタスクは親のスプリントに従います．
+
+**ステータスとカテゴリ．** ステータスは `new`，`indeterminate`，`done` の3つのカテゴリのどれかに属します．新しいプロジェクトには `To Do`（`new`），`In Progress`（`indeterminate`），`Done`（`done`）があります．新しい課題は，カテゴリ `new` の最初のステータスから始まります．`done` のステータスへ移すと解決日時を記録し，`done` から外すと解決日時を消します．
+
+**優先度．** `Highest`，`High`，`Medium`，`Low`，`Lowest`，または無し．綴りは完全に一致させます．
+
+**日付．** 開始日・期限・スプリントの日付は `YYYY-MM-DD` で書きます．開始日を期限より後にはできません．「今日」はそのマシンのローカル日付です．
+
+**ラベル．** ラベルは，空白とカンマを含まない空でない語です．
+
+**version と楽観的ロック．** 課題は `version` を持ち，変更のたびに増えます．`edit` と `transition` は `--if-version N` を受け取ります．課題の現在の version が `N` でなければ何も書かず，終了コード2で終わります．
+
+```console
+$ rs-tickets edit DEMO-4 --priority Low --if-version 1
+version conflict for DEMO-4: expected 1, found 2
+$ echo $?
+2
+```
+
+現在の version は `show --json` の `version` で読み，その値で再実行します．
+
+**必須項目．** プロジェクトでは，課題の種類ごとに必須項目を決められます．項目名は `due_date`，`start_date`，`priority`，`story_points`，`description` です．新しいプロジェクトには必須項目がありません．必須にした項目は，`create` では欠けていると拒否され，`edit` では消そうとすると拒否されます．`edit` は，編集前から欠けていた課題までは拒否しません．不足した項目はコード `missing_fields` で，上に挙げた順に報告されます．現在の設定は `project show --json` の `required_fields` に，たとえば `[{"type":"Task","field":"due_date"}]` のように現れます．
+
+**改名後の別名．** `project rename` は，旧プロジェクトキーと旧課題キーをすべて別名として残します．プロジェクトキーや課題キーを受け取るコマンドは別名も受け付け，検索条件の `project`，`key`，`parent` も同様です．出力には常に現在のキーを使います．[プロジェクト，キー，課題の種類](projects.ja.md)を参照してください．
+
+**ファイルからの文章．** `--description-file` と `--body-file` はファイルを読みます．値に `-` を渡すと標準入力を読みます．
+
+## project
+
+プロジェクトとその設定を管理します．
+
+```text
+rs-tickets project create <KEY> --name <NAME>
+rs-tickets project show <KEY>
+rs-tickets project list
+rs-tickets project rename <OLD> <NEW> [--name <NAME>] [--yes]
+rs-tickets project type add <PROJECT> <NAME> --hierarchy <-1|0|1> [--position <N>]
+rs-tickets project type rename <PROJECT> <OLD> <NEW>
+rs-tickets project require <KEY> --type <ISSUE_TYPE> --field <FIELD>...
+rs-tickets project unrequire <KEY> --type <ISSUE_TYPE> --field <FIELD>...
+```
+
+- `create` は，[基本となる考え方](#基本となる考え方)で述べた既定の種類・別名・ステータスを用意します．キーが既存のプロジェクトや旧プロジェクトキーと重なる場合は失敗します．
+- `show` は種類・ステータス・遷移・必須項目を表示します．`list` は全プロジェクトを次の番号とともに表示します．
+- `rename` は，`--yes` が無ければ，影響を受ける課題・スプリント・コメント・ラベル・リンク・イベントの件数を表示して終了コード1で終わり，何も変更しません．`--yes` を付けると，番号を変えずに `DEMO-n` を `SITE-n` に改め，旧キーを別名として残します．`--name` で表示名も変えます．
+- `type add` は課題の種類を追加します．`--position` を省くと既存の種類の後に置きます．`type rename` は旧名を別名として残すため，`Task` を `TASK` に改めた後も `--type Task` が使えます．
+- `require` と `unrequire` は必須項目を変えます．`--field` は繰り返しても，複数の値を並べても指定できます．
+
+```sh
+rs-tickets project create DEMO --name "Demo project"
+rs-tickets project require DEMO --type Task --field due_date --field priority
+rs-tickets project unrequire DEMO --type Task --field priority
+rs-tickets project type add DEMO THEME --hierarchy 1
+rs-tickets project rename DEMO SITE
+rs-tickets project rename DEMO SITE --name "Website" --yes
+```
+
+TUI が子課題の種類をどう選ぶかを含む詳細は，[プロジェクト，キー，課題の種類](projects.ja.md)にあります．
+
+## status
+
+ステータスを追加し，固定表示を切り替えます．
+
+```text
+rs-tickets status add <KEY> <NAME> --category <new|indeterminate|done> [--pinned] [--position <N>]
+rs-tickets status pin <KEY> <NAME>
+rs-tickets status unpin <KEY> <NAME>
+```
+
+`<KEY>` はプロジェクトキーです．`--position` を省くと既存のステータスの後に置きます．`--position` は並び位置を直接設定し，他のステータスの位置は振り直しません．固定表示のステータスは TUI で `▶` が付き，スプリント画面で先頭に並び，`stats` の `pinned_open` で数えられます．
+
+```sh
+rs-tickets status add DEMO "In Review" --category indeterminate
+rs-tickets status add DEMO Today --category indeterminate --pinned
+rs-tickets status unpin DEMO Today
+```
+
+## workflow
+
+許可するステータスの変更を制限します．
+
+```text
+rs-tickets workflow allow <KEY> --to <STATUS> [--from <STATUS>] [--name <NAME>]
+rs-tickets workflow clear <KEY>
+```
+
+規則が1件も無いプロジェクトでは，どのステータスからどのステータスへも移せます．規則が1件でもあれば，登録した移動だけが許されます．`--from` の無い規則は，すべてのステータスからの移動を許します．`--name` は `transitions` に表示する遷移名です．`clear` はすべての規則を消し，制限の無い状態に戻します．
+
+```sh
+rs-tickets workflow allow DEMO --to "In Progress"
+rs-tickets workflow allow DEMO --from "In Progress" --to "In Review" --name "Request review"
+rs-tickets workflow allow DEMO --from "In Review" --to Done
+rs-tickets workflow clear DEMO
+```
+
+拒否された移動は，コード `workflow` と終了コード1で終わります．
+
+```console
+$ rs-tickets transition DEMO-5 Done
+workflow rejected the operation: DEMO-5 cannot transition from To Do to Done
+```
+
+## create
+
+課題を追加します．
+
+```text
+rs-tickets create --project <PROJECT> --type <ISSUE_TYPE> --summary <SUMMARY>
+                  [--parent <KEY>] [--priority <PRIORITY>] [--start <DATE>] [--due <DATE>]
+                  [--points <N>] [--label <LABEL>]... [--description <TEXT> | --description-file <PATH>]
+```
+
+種類には名前も別名も使えます．親は[基本となる考え方](#基本となる考え方)の階層の規則を満たす必要があります．課題はカテゴリ `new` の最初のステータスから始まります．必須項目は番号を割り当てる前に検査するため，拒否された `create` はキーを消費しません．
+
+```sh
+rs-tickets create --project DEMO --type Epic --summary "Launch the website"
+rs-tickets create --project DEMO --type Task --summary "Write the landing page" \
+  --parent DEMO-1 --priority High --due 2026-12-20 --label web
+rs-tickets create --project DEMO --type Subtask --summary "Draft the hero copy" --parent DEMO-2
+```
+
+## show
+
+課題を1件表示します．
+
+```text
+rs-tickets show <KEY> [--comments] [--history]
+```
+
+`--comments` はコメントを古い順に加えます．`--history` は，時刻・actor・種類・項目・変更前後の値からなる変更履歴を加えます．
+
+```sh
+rs-tickets show DEMO-4 --comments --history
+rs-tickets --json show DEMO-4
+```
+
+## edit
+
+課題の項目を変更します．指定したオプションの項目だけが変わります．
+
+```text
+rs-tickets edit <KEY> [--summary <TEXT>] [--type <ISSUE_TYPE>]
+                [--parent <KEY> | --no-parent] [--priority <P> | --clear-priority]
+                [--start <DATE> | --clear-start] [--due <DATE> | --clear-due]
+                [--points <N> | --clear-points] [--add-label <L>]... [--remove-label <L>]...
+                [--description <TEXT> | --description-file <PATH>] [--if-version <N>]
+```
+
+- `--type` で変えられるのは，`Epic` から `THEME` のように，同じ階層レベルの種類だけです．
+- 変更後の開始日と期限は，組として検査します．
+- 何も変わらない編集は `No changes` と表示し，version を増やしません．
+- `--if-version` で楽観的ロックを使います（競合時は終了コード2）．
+
+```sh
+rs-tickets edit DEMO-4 --summary "Set up hosting and DNS" --add-label infra --clear-points
+rs-tickets edit DEMO-4 --priority Low --if-version 2
+rs-tickets edit DEMO-4 --description-file note.md
+```
+
+## transitions
+
+課題が移れるステータスを，カテゴリと遷移名とともに表示します．
+
+```text
+rs-tickets transitions <KEY>
+```
+
+```console
+$ rs-tickets transitions DEMO-2
+DEMO-2  In Progress
+Transitions:
+Statuses | Category | Name
+To Do    | new      | -
+Done     | done     | -
+```
+
+## transition
+
+課題を別のステータスへ移します．
+
+```text
+rs-tickets transition <KEY> <STATUS> [--if-version <N>]
+```
+
+プロジェクトのワークフローの規則に従います．現在と同じステータスを指定すると `No changes` と表示します．
+
+**子孫課題の一括完了．** 課題を `done` 以外のステータスからカテゴリ `done` のステータスへ移すとき，未完了の子孫課題（子・孫と続く課題のうち，ステータスがカテゴリ `done` でないもの）をすべて，同じトランザクションで同じステータスへ移します．そのどれか1件でも拒否されれば，何も変更しません．完了にしたキーは標準エラー出力に並べます．標準出力は，`--json` の場合に指定した課題自身の JSON を書くことも含めて，変わりません．`--if-version` は指定した課題だけに適用します．
+
+```console
+$ rs-tickets transition DEMO-1 Done
+completed 3 unfinished child issues of DEMO-1 (DEMO-2, DEMO-3, DEMO-4)
+DEMO-1: To Do → Done
+```
+
+課題を未完了に戻しても，子孫課題は戻りません．
+
+## comment
+
+コメントを追加します．`--body` と `--body-file` のどちらか一方が必要です．
+
+```text
+rs-tickets comment <KEY> (--body <TEXT> | --body-file <PATH>)
+```
+
+```sh
+rs-tickets comment DEMO-4 --body "DNS records are ready."
+printf 'Checked with the registrar.\n' | rs-tickets comment DEMO-4 --body-file -
+```
+
+## link と unlink
+
+2件の課題の間のリンクを追加・削除します．リンクの種類をちょうど1つ指定します．
+
+```text
+rs-tickets link   (--relates | --blocks | --duplicates | --clones) <KEY> <OTHER>
+rs-tickets unlink (--relates | --blocks | --duplicates | --clones) <KEY> <OTHER>
+```
+
+リンクは「`KEY` blocks `OTHER`」と読みます．`OTHER` 側には逆向きの表現（「is blocked by」）が表示されます．課題を自分自身にリンクすることはできません．既にあるリンクの追加や，無いリンクの削除は何も変えません．
+
+```sh
+rs-tickets link DEMO-4 --blocks DEMO-2
+rs-tickets unlink DEMO-4 --blocks DEMO-2
+```
+
+## list
+
+検索条件に合う課題を一覧します．
+
+```text
+rs-tickets list [--jql <QUERY>] [--tree] [--limit <N>] [--include-archived]
+```
+
+- `--jql` を省くと，すべての課題をキー順に一覧します．
+- `--tree` は結果を最上位の課題ごとにまとめ，エピック・タスク・サブタスクの順に並べます．合致した課題を配置するために必要でも，自身は条件に合わない親は，文脈として表示しますが数えません．
+- `--limit` は課題の件数の上限です．JSON の `total` は上限に関係なく合致した件数を数えます．
+- アーカイブ済みの課題は，`--include-archived` を付けない限り除外します．課題がアーカイブ済みになるのは Jira の取り込みによってだけです．
+
+```sh
+rs-tickets list --jql "project = DEMO AND statusCategory != Done ORDER BY due"
+rs-tickets list --tree --jql "sprint in openSprints()"
+rs-tickets --json list --jql "type = Task" --limit 1
+```
+
+## stats
+
+検索条件に合う課題を数えます．
+
+```text
+rs-tickets stats [--jql <QUERY>]
+```
+
+合致した課題の件数をステータスのカテゴリごとに表示します（`by_category`）．残りの2つの件数は，階層レベル1より下（タスク・バグ・サブタスク）の未完了の課題だけを対象にします．`pinned_open` は固定表示のステータスにあるもの，`due_open` は期限切れか今日が期限のものを数えます．
+
+```sh
+rs-tickets stats --jql "project = DEMO"
+```
+
+## pick
+
+キーの先頭部分や件名の文字列で，課題をすばやく探します．
+
+```text
+rs-tickets pick <TEXT> [--limit <N>]
+```
+
+キー（または旧キー）が `TEXT` で始まる課題と，件名に `TEXT` を含む課題を，大文字小文字を区別せずに探します．未完了の課題を先に，次に更新の新しい順に並べます．既定の上限は20件です．アーカイブ済みの課題は除外します．
+
+```sh
+rs-tickets pick DEMO-
+rs-tickets pick host --limit 5
+```
+
+## sprint
+
+スプリントを管理します．スプリントの ID は，すべてのプロジェクトで共通の番号です．
+
+```text
+rs-tickets sprint list --project <PROJECT> [--state <future|active|closed>]...
+rs-tickets sprint show <ID> [--issues]
+rs-tickets sprint create --project <PROJECT> [--name <NAME>] [--start <DATE>] [--end <DATE>] [--goal <TEXT>]
+rs-tickets sprint edit <ID> [--name <NAME>] [--start <DATE> | --clear-start] [--end <DATE> | --clear-end] [--goal <TEXT>]
+rs-tickets sprint start <ID>
+rs-tickets sprint complete <ID> --carry-over <backlog|SPRINT_ID>
+rs-tickets sprint delete <ID> [--yes]
+rs-tickets sprint add <ID> <KEY>...
+rs-tickets sprint remove <KEY>...
+rs-tickets sprint burndown <ID>
+```
+
+スプリントの状態は `future`，`active`，`closed` のどれかです．1つのプロジェクトで `active` にできるスプリントは1つまでです．`future` にも `active` にもどのスプリントにも入っていない課題は，バックログにあります．
+
+- **list** は，進行中のスプリント，開始日順の予定のスプリント，新しい順の終了したスプリントの順に表示します．`--state` は繰り返せます．
+- **show** はスプリントを表示します．`--issues` でそのレベル0の課題を加えます．`days_left` は進行中のスプリントにだけ出ます．
+- **create** は `future` のスプリントを作ります．既定値は次のとおりです．開始日は今日，またはプロジェクトの予定・進行中のスプリントで最も遅い終了日の翌日のうち遅いほう．終了日は開始日の6日後．名前は `Week-<開始日の ISO 週番号>`．
+- **edit** は `future` または `active` のスプリントを変更します．終了したスプリントは編集できません．
+- **start** は `future` のスプリントを `active` にします．プロジェクトに既に `active` のスプリントがあると失敗します．開始日の無いスプリントには今日を設定します．
+- **complete** は `active` のスプリントを終了します．カテゴリ `done` でない課題はスプリントから出ます．`--carry-over backlog` はそれらをバックログに戻し，`--carry-over <ID>` は同じプロジェクトの別の `future` のスプリントへ移します．完了した課題は終了したスプリントに記録されたまま残ります（課題の JSON の `closed_sprints` を参照）．すべて1つのトランザクションで行い，移し先が不正なら何も変更しません．TUI では終了と同時に次のスプリントを作ることもできます（[TUI ガイド](tui.ja.md#スプリント画面)を参照）が，CLI ではできません．
+- **delete** は `future` または `active` のスプリントを削除し，その課題をバックログに戻します．`--yes` が無ければ，戻る課題の件数を表示して終了コード1で終わります．終了したスプリントは削除できません．
+- **add** は，スプリントと同じプロジェクトのレベル0の課題を，`future` または `active` のスプリントに入れます．必要なら別の開いたスプリントから移します．エピックとサブタスクはコード `hierarchy` で拒否します．
+- **remove** はレベル0の課題を，開いたスプリントからバックログへ戻します．
+- **burndown** は，スプリントの各日（今日まで）について，全体・完了・残りの件数と，追加・除外された件数を復元します．スプリントには開始日が必要です．
+
+```sh
+rs-tickets sprint create --project DEMO
+rs-tickets sprint create --project DEMO --name "Polish" --start 2026-12-14 --end 2026-12-20 --goal "Fix rough edges"
+rs-tickets sprint add 1 DEMO-5 DEMO-6 DEMO-7
+rs-tickets sprint start 1
+rs-tickets sprint show 1 --issues
+rs-tickets sprint complete 1 --carry-over 2
+rs-tickets sprint remove DEMO-7
+rs-tickets sprint delete 2 --yes
+```
+
+## export
+
+すべての表を JSON Lines で書き出します．表ごとに1ファイルと，`manifest.json` を作ります．
+
+```text
+rs-tickets export --format jsonl --out <DIR>
+```
+
+出力は決定的です．同じ DB からは常に同じバイト列が得られます．
+
+```sh
+rs-tickets export --format jsonl --out export
+```
+
+## restore
+
+書き出したデータを空の DB へ読み込みます．
+
+```text
+rs-tickets restore <DIRECTORY>
+```
+
+読み込み先の DB に利用者のデータがあってはいけません．あれば `restore requires an empty database` で失敗します．
+
+```sh
+rs-tickets --db restored.db restore export
+```
+
+## backup
+
+日付付きのオンラインバックアップと JSON Lines の書き出しを作り，世代を整理します．
+
+```text
+rs-tickets backup [--dir <DIR>]
+```
+
+実行するたびに `tickets-YYYYMMDD.db` と `jsonl-YYYYMMDD/` をディレクトリに書き，同じ日のものは置き換えます．`--dir` を省くと，どの DB を選んでいても `$HOME/.local/share/rs-tickets/backups` を使います．世代の整理では，直近14日分の日付と，直近12か月それぞれの最初の日付を残し，これらの名前のファイルだけを削除します．`config.toml` に設定したミラーにも写しを置きます．[設定](configuration.ja.md#backup)を参照してください．
+
+```sh
+rs-tickets --json backup --dir backups
+```
+
+## import
+
+Jira Cloud から課題を取得して変換する，または Jira と件数を比べます．
+
+```text
+rs-tickets import jira --site <SITE> --project <PROJECT> [--phase <fetch|convert|all>] [--since <RFC3339>]
+                       [--start-field <ID>] [--sprint-field <ID>] [--points-field <ID>] [--dry-run]
+rs-tickets import verify --site <SITE> --project <PROJECT>
+```
+
+認証情報，取得と変換の段階，競合の扱い，検証は [Jira の取り込み・書き出し・バックアップ](import.ja.md)で説明します．これらのコマンドは（`--phase convert` を除き）ネットワーク接続と Jira の認証情報を必要とし，取得の段階には既定で有効な `jira-import` フィーチャーが要ります．
+
+## snapshot
+
+ダッシュボード用スナップショット（`rs-tickets.snapshot/v1`）を書き出します．
+
+```text
+rs-tickets snapshot [--out <PATH>]
+```
+
+`--out` を省くと，`config.toml` の `[snapshot] path` を使います．どちらも無ければ失敗します．同じディレクトリの一時ファイルへ書いてから名前を付け替えます．ディレクトリは既に存在している必要があります．
+
+```sh
+rs-tickets snapshot --out snap.json
+```
+
+## doctor
+
+スキーマのバージョン，SQLite の整合性，外部キーを検査します．
+
+```text
+rs-tickets doctor
+```
+
+```console
+$ rs-tickets doctor
+database: demo.db
+schema version: 2
+integrity: ok
+foreign key violations: 0
+```
+
+プログラムより古いスキーマの DB を開くと，DB と同じディレクトリの `backups/pre-migrate-v<N>-<時刻>.db` に写しを書いてから移行します．新しいスキーマの DB は開きません．
+
+## tui
+
+対話的な画面を開きます．
+
+```text
+rs-tickets tui [--jql <QUERY>] [--graphics <auto|kitty|sixel|iterm2|off>]
+```
+
+[TUI ガイド](tui.ja.md)を参照してください．
+
+## render
+
+TUI を開かずに，図を PNG ファイルへ書き出します．
+
+```text
+rs-tickets render wbs --out <PATH> [--jql <QUERY>] [--from <DATE> --to <DATE> | --all] [--width <PX>]
+rs-tickets render burndown <SPRINT_ID> --out <PATH> [--width <PX>]
+```
+
+- `render wbs` は，検索条件に合う課題のガントチャートを，WBS 画面と同じ番号を付けて描きます．期間は `--from` と `--to`（両方とも必要），`--all` なら日付を持つ全範囲に前後7日の余白を付けたもの，既定では今日の前後90日です．既定の幅は1200．
+- `render burndown` は1つのスプリントのバーンダウンを描きます．既定の幅は960．
+- 文字のフォントは `[render] font` から読みます（[設定](configuration.ja.md#render)を参照）．フォントを読めない場合は警告を出し，文字の無い PNG を書きます．
+- これらのコマンドは，`--json` を付けても普通の文章を出力します．
+
+```sh
+rs-tickets render wbs --out charts/wbs.png --jql "project = DEMO" --all --width 1200
+rs-tickets render burndown 1 --out charts/burndown.png
+```

@@ -1,30 +1,52 @@
+<p align="center"><img src="docs/assets/hero.svg" width="100%"></p>
+
+**English** | [日本語](README.ja.md)
+
 # rs-tickets
 
-`rs-tickets` is a local-first issue tracker for the terminal. It stores issues and workflow data in a SQLite database owned by the user.
+`rs-tickets` is a local-first issue tracker for the terminal. Projects, issues, sprints, and their full history live in a single SQLite file that you own; there is no server and no account. You work with it through a scriptable command-line interface with stable JSON output, a JQL-like query language, and an interactive terminal UI with an issue tree, a sprint board, and a WBS Gantt chart.
 
-## Build
+## Features
+
+- Epics, tasks, bugs, and subtasks in a three-level hierarchy, with configurable issue types, statuses, workflows, and required fields
+- A JQL-like query language for listing, counting, and sorting issues
+- A terminal UI with issue list, detail, sprint, WBS, and settings screens, including filters, sorting, and terminal-image charts
+- Sprints with start, completion, carry-over, and burndown
+- Optimistic locking (`--if-version`) and a change history for every issue
+- Stable JSON output (`--json`) and exit statuses for scripts
+- Online backups with retention and mirrors, deterministic JSON Lines export and restore, and dashboard snapshots
+- English and Japanese output (`--lang ja`) and optional Jira Cloud import
+
+## Install
+
+Requires a Rust toolchain.
 
 ```sh
 cargo install --locked --path .
 ```
 
-See [Development](docs/development.md) for test commands and the source layout.
+## Quick start
 
-See the [JSON output contract](docs/json.md) for stable schemas, keys, types, and exit statuses.
-
-See the [TUI guide](docs/tui.md) for interactive browsing and editing.
-
-## Project commands
+The database is created on first use at `~/.local/share/rs-tickets/tickets.db`. Pass `--db PATH` to use another file.
 
 ```sh
 rs-tickets project create DEMO --name "Demo"
-rs-tickets project show DEMO
-rs-tickets project rename DEMO TODO --yes
-rs-tickets project type add TODO THEME --hierarchy 1
-rs-tickets project type rename TODO Task TASK
+rs-tickets create --project DEMO --type Task --summary "Write the README" --due 2026-12-20
+rs-tickets list --jql "project = DEMO AND statusCategory != Done"
+rs-tickets transition DEMO-1 "In Progress"
+rs-tickets tui
 ```
 
-`project rename` preserves the old project and issue keys as aliases. Without `--yes`, it only reports the affected row counts and does not change the database. See [Projects and issue types](docs/projects.md) for details.
+## Documentation
+
+- [Command reference](docs/cli.md)
+- [Query language](docs/query.md)
+- [Terminal UI](docs/tui.md)
+- [Configuration](docs/configuration.md)
+- [Projects, keys, and issue types](docs/projects.md)
+- [Jira import, export, and backup](docs/import.md)
+- [JSON output contract](docs/json.md)
+- [Development](docs/development.md)
 
 ## License
 

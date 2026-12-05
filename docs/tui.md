@@ -1,77 +1,216 @@
+**English** | [日本語](tui.ja.md)
+
 # Terminal UI
 
-Start the interactive issue browser with an explicit database just as you would for another command:
+Start the interactive browser like any other command. It uses the same database selection (`--db`, `RS_TICKETS_DB`, or the default path):
 
 ```sh
-rs-tickets --db /path/to/tickets.db tui
-rs-tickets --db /path/to/tickets.db --lang ja tui --jql 'project = MYTASK'
-rs-tickets --db /path/to/tickets.db tui --graphics off
+rs-tickets tui
+rs-tickets --db ./tickets.db --lang ja tui --jql 'project = DEMO'
+rs-tickets tui --graphics off
 ```
 
-`--graphics` accepts `auto`, `kitty`, `sixel`, `iterm2`, and `off`. WBS Gantt bars, sprint burndown charts, and epic progress use terminal images when the terminal reports an image protocol and cell size. Headings and issue text stay as terminal text. `off`, an unavailable protocol, and `TestBackend` use the text versions (`▕█▏`, `◆`, `•`, `·`, and `█▓░`).
+`--graphics` accepts `auto` (default), `kitty`, `sixel`, `iterm2`, and `off`. WBS Gantt bars, sprint burndown charts, and epic progress are drawn as terminal images when the terminal reports an image protocol and its cell size. Headings and issue text always stay text. With `off`, or when no protocol is available, text versions are drawn instead (`▕█▏`, `◆`, `•`, `·`, and `█▓░`).
+
+The TUI has four screens (Issues, Sprint, WBS, and Settings) and an issue detail view that opens from the first three.
 
 ## Initial query
 
-The query is selected in this order:
+The Issues screen shows the result of a query, chosen in this order:
 
 1. `tui --jql QUERY`.
-2. `[tui] default_jql` in the `config.toml` beside the selected database.
-3. The first project's open issues, ordered by due date, priority, and creation time.
+2. `[tui] default_jql` in the `config.toml` next to the database (see [Configuration](configuration.md#tui)).
+3. `project = <first project> AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC`.
 
 ```toml
 [tui]
-default_jql = "project = MYTASK AND statusCategory != Done ORDER BY due ASC"
+default_jql = "project = DEMO AND statusCategory != Done ORDER BY due ASC"
 ```
 
-Entering `/` accepts JQL. Text that is not JQL becomes a case-insensitive summary search. `x` removes or restores the `statusCategory != Done` clause.
+The query language is described in [Query language](query.md).
 
-Press `f` on the issue list to filter by top-level item, status, priority, label, due date, or a key/summary substring. The Type field offers only the project's hierarchy-1 types. Selecting one keeps top-level issues of that type and every issue below them; issues belonging to another top-level type and issues without a top-level ancestor are excluded. These filters are kept separately from the query, so changing the query or toggling Backlog and completed issues does not clear them. In the filter window, `Tab` or `←`/`→` changes fields, `↑`/`↓` changes choices, `Space` toggles a choice, `c` clears all choices, `Enter` applies, and `Esc` cancels. Typing in the label field narrows its candidates; typing in the text field edits the substring, including the letter `c`.
+## Global keys
 
-Press `o` to choose the primary ordering and `Tab` or `r` to reverse it. Selecting the active field again also reverses it. Due date, priority, and creation time remain tie-breakers, and sorting is applied independently among siblings at every tree level. “Reset to default” restores the `ORDER BY` from the query; without one, the normal key tie-break applies.
+These work on the Issues, Sprint, WBS, and Settings screens when no dialog is open.
 
-## Screens and keys
+| Key | Action |
+|---|---|
+| `1` `2` `3` `4` | Show Issues, Sprint, WBS, or Settings |
+| `Tab` | Next screen (Issues → Sprint → WBS → Settings → Issues) |
+| `?` | Show key help; `Esc` or `q` closes it |
+| `r` | Reload now (not on Settings) |
+| `q` | Quit |
 
-`1`, `2`, and `3` select the issue list, sprint, and WBS screens. `Tab` cycles through them.
+On the detail view, `Tab` does nothing and `q` goes back instead of quitting. In every dialog, `Esc` cancels.
 
-| Key | List | Detail |
-|---|---|---|
-| `↑` `↓`, `k` `j` | Move | Scroll |
-| `→`, `l`, `Enter` | Open a branch or show details | — |
-| `←`, `h` | Fold or select the parent | Return to the list |
-| `Esc` | Close a dialog | Return to the list |
-| `s` | Select an available transition | Select an available transition |
-| `d` | Edit start and due dates | Edit start and due dates |
-| `e` | — | Edit the description in `$EDITOR` |
-| `c` | — | Write a comment in `$EDITOR` |
-| `n` | Create an issue, defaulting the parent from the selection | — |
-| `/` | Enter JQL or summary text | — |
-| `f` | Filter the list | — |
-| `o` | Sort siblings in the list tree | — |
-| `x` | Toggle completed issues | — |
-| `z`, `Z` | Fold all or open all | — |
-| `r` | Reload | Reload |
-| `?` | Show key help | Show key help |
-| `q` | Quit | Return to the list |
+## Issues screen
 
-Dialogs use `Tab` to move between fields, `Enter` to apply, and `Esc` to cancel.
-Selecting a done-category status for an issue with unfinished descendants opens a confirmation dialog showing their count and up to three keys. Cancelling leaves every issue unchanged; confirming atomically moves the selected issue and every unfinished descendant to that status.
+The list shows the query result as a tree: epics, then their tasks, then subtasks. Issues without an epic are grouped last.
 
-For `n`, the initial child type comes from hierarchy rather than a type name: hierarchy `0` beneath hierarchy `1`, and hierarchy `-1` beneath hierarchy `0`. If several types share that hierarchy, the type with the smallest configured position is selected. Renaming `Task` or `Subtask` therefore does not change this behavior.
+| Key | Action |
+|---|---|
+| `↑` `↓`, `k` `j` | Move the selection |
+| `→`, `l` | Open the selected branch |
+| `←`, `h` | Fold the selected branch, or select its parent |
+| `Space` | Fold or open the selected branch |
+| `Enter` | Open a folded branch; on an open branch or a leaf, show the details |
+| `z` / `Z` | Fold all / open all |
+| `/` | Enter a query or search text |
+| `f` | Filter the list |
+| `o` | Choose the sort order |
+| `x` | Show or hide completed issues |
+| `b` | Toggle the backlog view |
+| `s` | Change the status |
+| `d` | Edit start and due dates |
+| `n` | Create an issue |
+| `m` | Move the issue to a sprint or the backlog |
 
-The sprint screen uses `[` and `]` to switch sprints, `N` to create one, `S` to start it, `C` to complete it and choose a carry-over target, `s` to change the selected issue's status, `m` to move the selected issue to another open sprint or the backlog, and `o` to cycle issue sorting. Pinned issues sort first.
+**Search (`/`).** Type a query and press `Enter`. Text that does not parse as a query becomes a case-insensitive summary search (`summary ~ "text"`). If the query cannot run, the list stays as it was and the error is shown.
 
-The WBS screen uses `←` and `→` to move the calendar window by seven days, `+` and `-` to select the 30, 60, 90, 180, or 365-day scale, `a` for the full dated range with seven-day margins, and `t` to return to today. `s` changes the selected issue's status, `d` edits its dates, and `Enter` opens its details.
+**Completed issues (`x`).** Removes or restores the `statusCategory != Done` clause of the current query.
+
+**Backlog (`b`).** Replaces the query with `project = <project> AND sprint is EMPTY AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC`, using the project of the selected issue. Pressing `b` again restores the previous query.
+
+**Filter (`f`).** Narrows the list without changing the query. The fields are:
+
+- **Type**: offers only the project's hierarchy-1 types (for example `Epic`, or also `THEME` if you added it). Selecting one keeps the top-level issues of that type and everything under them. Issues under another top-level type, and issues without a top-level ancestor, are excluded.
+- **Status**, **Priority** (including "None"), and **Labels**: keep issues with any of the selected values.
+- **Due**: All, Overdue (and not done), Within 7 days, or No due date.
+- **Text**: a substring of the key or the summary.
+
+| Key in the filter dialog | Action |
+|---|---|
+| `Tab`, `→` / `←` | Next / previous field |
+| `↑` `↓`, `k` `j` | Move between choices; past the first or last choice, move to the previous or next field |
+| `Space` | Toggle the choice |
+| `c` | Clear all fields |
+| `Enter` | Apply |
+| `Esc` | Cancel |
+
+In the Labels field, typing narrows the candidates; `↓` moves from the typed text to the candidates and `↑` on the first candidate moves back. In the Text field, typed characters, including `c` and space, are added to the text. In both fields `j` and `k` still act as movement keys and cannot be typed.
+
+Filters are kept separately from the query, so changing the query or toggling the backlog or completed issues does not clear them. When a filter is applied, branches are opened so that the matching issues are visible.
+
+**Sort (`o`).** Choose Due, Start, Priority, Status, Type, Updated, Created, Key, or Summary, or "Reset to default". `↑` `↓` select, `Tab` or `r` reverses the direction, and `Enter` applies; choosing the active field again reverses it. Sorting applies separately among siblings at every level of the tree, with due date, priority, and creation time as tie-breakers. "Reset to default" returns to the `ORDER BY` of the query, or to key order when there is none.
+
+**Status (`s`).** Lists the statuses the workflow allows. `↑` `↓` select and `Enter` applies. When you choose a status of category `done` for an issue that has unfinished descendants, a confirmation dialog shows how many there are and up to three of their keys. Press `y` to move the issue and every unfinished descendant to that status in one transaction, or `n` or `Esc` to change nothing.
+
+**Dates (`d`).** Edit the start and due dates as `YYYY-MM-DD`. `Tab` switches between them, `Backspace` deletes a character, an empty field clears the date, and `Enter` saves. An invalid date, or a start date after the due date, is rejected.
+
+**Create (`n`).** The dialog has Summary, Type, Parent, Start, and Due fields; `Tab` moves between them and `Enter` creates the issue in the project of the selected issue. The parent and the type are prefilled from the selection: under a hierarchy-1 issue the new issue gets a hierarchy-0 type, and under a hierarchy-0 issue a hierarchy −1 type. If several types share that level, the one with the smallest configured position is used, so renaming `Task` or `Subtask` does not change the choice. Without a suitable selection, a top-level hierarchy-0 issue is prepared.
+
+**Sprint (`m`).** Available for hierarchy-0 issues. Choose an active or future sprint of the project, or "Move to backlog" when the issue is already in a sprint. Epics cannot be put into sprints; for a subtask, move its parent.
+
+## Detail view
+
+`Enter` on the Issues, Sprint, or WBS screen opens the details of an issue: fields, links, the Markdown description, comments, and history.
+
+| Key | Action |
+|---|---|
+| `↑` `↓`, `k` `j` | Scroll |
+| `←`, `h`, `Esc`, `q` | Return to the screen the view was opened from |
+| `e` | Edit the description in the editor |
+| `c` | Write a comment in the editor |
+| `p` | Open the properties window |
+| `s` | Change the status (with the same completion confirmation as on the Issues screen) |
+| `d` | Edit start and due dates |
+| `m` | Move the issue to a sprint or the backlog |
+| `r` | Reload |
+| `?` | Key help |
+
+**Editor (`e`, `c`).** The TUI leaves the alternate screen, runs the editor on a temporary Markdown file, and restores the screen afterwards. Unchanged content, or an empty comment, is not written. How the editor command is chosen is described in [Configuration](configuration.md#editor).
+
+**Properties (`p`).** A window with six fields:
+
+| Field | How it is edited |
+|---|---|
+| Summary | Text; must not be empty |
+| Type | Choice among the project's types; only a type at the same hierarchy level is accepted |
+| Priority | Choice: Highest, High, Medium, Low, Lowest, or None |
+| Points | A number of zero or more; empty clears it |
+| Labels | Space-separated labels |
+| Parent | Picker of candidate parents (not available for epics) |
+
+`↑` `↓` (or `k` `j`) select a field and `Enter` opens its editor. In a text field, type and press `Enter` to save; in a choice, use `↑` `↓` and `Enter`. The parent picker filters the candidates by key or summary as you type, `Tab` switches between unfinished candidates only and candidates including completed ones, `Enter` saves, and `Esc` returns to the field list. "No parent" is offered where the hierarchy allows it. `Esc` on the field list closes the window. Each save is a separate write with optimistic locking; if the issue was changed elsewhere, the window closes and the issue is reloaded.
+
+## Sprint screen
+
+The Sprint screen shows one sprint of the project of the selected issue: its name, period, goal, remaining days, a burndown chart, and its hierarchy-0 issues. `[` and `]` step through the active and future sprints. Closed sprints are reached through `/`.
+
+| Key | Action |
+|---|---|
+| `↑` `↓`, `k` `j` | Move the selection in the issue table |
+| `[` / `]` | Previous / next active or future sprint |
+| `/` | Search all sprints of the project, including closed ones |
+| `Enter` | Show the selected issue's details |
+| `s` | Change the selected issue's status |
+| `m` | Move the selected issue to the backlog or to an active or future sprint |
+| `x` | Show or hide completed issues of this sprint |
+| `o` | Cycle the sort: key, summary, due date, status |
+| `N` | Create a sprint |
+| `E` | Edit the sprint |
+| `S` | Start the sprint |
+| `C` | Complete the sprint |
+| `D` | Delete the sprint |
+
+Issues in a pinned status always come first.
+
+- **Search (`/`).** Type part of a name or a date, select with `↑` `↓`, and press `Enter` to show that sprint. A sprint opened this way is marked "Viewed from search".
+- **Create (`N`).** Fields: Name, Start, End, and Goal; `Tab` moves between them. They are prefilled with `Sprint-<ISO week of today>`, today, and today plus seven days. `Enter` creates a future sprint and shows it.
+- **Edit (`E`).** The same fields for the shown sprint. Only future and active sprints can be edited. If a value is rejected, the dialog stays open and shows the error.
+- **Start (`S`).** Makes the shown future sprint active. A project can have only one active sprint.
+- **Complete (`C`).** Choose where the unfinished issues go:
+  - a new sprint, created in the same transaction: named `Sprint-<ISO week of its start>`, starting the day after the completed sprint ends (today if it has no end) and lasting seven days;
+  - the backlog;
+  - any other future sprint of the project.
+
+  Finished issues stay recorded in the closed sprint.
+- **Delete (`D`).** Asks for confirmation and shows how many issues will return to the backlog; `y` deletes, `n` or `Esc` cancels. Only future and active sprints can be deleted.
+
+## WBS screen
+
+The WBS screen shows issues as a numbered work breakdown (1, 1.1, 1.1.1) next to a Gantt chart.
+
+| Key | Action |
+|---|---|
+| `↑` `↓`, `k` `j` | Move the selection |
+| `Space` | Fold or open the selected branch |
+| `l` | Open the selected branch |
+| `h` | Fold the selected branch, or select its parent |
+| `z` / `Z` | Fold all / open all |
+| `←` / `→` | Move the calendar window seven days back / forward |
+| `+` / `-` | Zoom in / out through 14, 30, 60, 90, 180 (initial), and 365 days, centered on today |
+| `a` | Show the full dated range with seven days of margin |
+| `t` | Center on today |
+| `v` | Switch the source between the issue query and the sprint selected on the Sprint screen |
+| `x` | With the sprint source, show or hide completed issues |
+| `s` | Change the selected issue's status |
+| `d` | Edit the selected issue's dates |
+| `Enter` | Show the selected issue's details |
+
+With the issue-query source, the WBS uses the query of the Issues screen without its filter and sort settings. With the sprint source, it shows the issues of the selected sprint and aligns the calendar window with the sprint's dates.
+
+## Settings screen
+
+| Key | Action |
+|---|---|
+| `↑` `↓`, `k` `j` | Select a setting |
+| `Enter`, `e` | Change the selected setting |
+| `?` | Key help |
+| `q` | Quit |
+
+The only setting is the editor command, stored as `[tui] editor` in `config.toml`. Type the command and press `Enter`. A program that is neither an existing path nor on `PATH` is refused; an empty value removes the setting, so that `VISUAL`, `EDITOR`, or `vi` is used. See [Configuration](configuration.md#editor).
 
 ## PNG export
 
 Charts can also be written without opening the TUI:
 
 ```sh
-rs-tickets --db tickets.db render wbs --out wbs.png --jql 'project = MYTASK' --all --width 1200
-rs-tickets --db tickets.db render burndown 42 --out burndown.png --width 960
+rs-tickets render wbs --out wbs.png --jql 'project = DEMO' --all --width 1200
+rs-tickets render burndown 1 --out burndown.png --width 960
 ```
 
-`render wbs` also accepts a paired `--from YYYY-MM-DD --to YYYY-MM-DD`. The renderer reads `[render] font` from the database-adjacent configuration. Without it, macOS tries `/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc`, face 0. An unreadable font produces a warning and a successful PNG without text. Output is written to a same-directory temporary file and renamed into place.
+`render wbs` also accepts a paired `--from YYYY-MM-DD --to YYYY-MM-DD`. The renderer reads `[render] font` from the configuration next to the database. Without it, `/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc` (face 0) is tried. An unreadable font produces a warning and a successful PNG without text. Output is written to a temporary file in the same directory and renamed into place. See also [`render`](cli.md#render).
 
 ```toml
 [render]
@@ -80,10 +219,8 @@ font = "/path/to/font.ttc"
 
 ## Marks and refresh
 
-`!` marks an overdue issue, `*` marks an issue due today, and `▶` beside a status marks a pinned status. These marks remain meaningful without color. Branch rows use `▶` and `▼`; leaf rows use `·`.
+`!` marks an overdue issue, `*` an issue due today, and `▶` beside a status a pinned status. These marks remain meaningful without color. Branch rows use `▶` and `▼`; leaf rows use `·`.
 
-The TUI checks only the maximum event id every two seconds. It reloads the tree only after that id changes and preserves the selected issue and open branches. `r` forces a reload.
+Every two seconds, the TUI checks only the maximum event id in the database. It reloads after that id changes, for example after a CLI command in another terminal, and keeps the selected issue and the open branches. `r` reloads immediately.
 
-All writes use the same `Store` operations as the CLI, record actor `tui`, and pass the displayed issue version. A conflict reports that the issue changed elsewhere and reloads it. A successful write also attempts the configured snapshot; snapshot failures appear as a warning without undoing the database write.
-
-`$EDITOR` defaults to `vi`. A value such as `code -w` is split on whitespace into the program and arguments. The TUI leaves raw mode and the alternate screen while the editor runs, then restores them. Unchanged editor content is not written, and the temporary file is removed.
+All writes use the same operations as the CLI, record the actor `tui`, and pass the displayed issue version. If the issue changed elsewhere in the meantime, the TUI reports it and reloads the issue instead of writing. A successful write also writes the configured snapshot; a snapshot failure appears as a warning and does not undo the change.
