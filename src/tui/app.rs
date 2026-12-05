@@ -108,6 +108,58 @@ pub(crate) enum CreateField {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PropertyField {
+    Summary,
+    IssueType,
+    Priority,
+    Points,
+    Labels,
+    Parent,
+}
+
+impl PropertyField {
+    const COUNT: usize = 6;
+
+    fn from_index(index: usize) -> Self {
+        match index {
+            0 => Self::Summary,
+            1 => Self::IssueType,
+            2 => Self::Priority,
+            3 => Self::Points,
+            4 => Self::Labels,
+            _ => Self::Parent,
+        }
+    }
+}
+
+pub(crate) struct PropertyValues {
+    pub summary: String,
+    pub issue_type: String,
+    pub priority: Option<String>,
+    pub points: Option<f64>,
+    pub labels: Vec<String>,
+    pub parent: Option<String>,
+}
+
+impl PropertyValues {
+    fn from_issue(issue: &IssueView) -> Self {
+        Self {
+            summary: issue.summary.clone(),
+            issue_type: issue.issue_type.clone(),
+            priority: issue.priority.clone(),
+            points: issue.story_points,
+            labels: issue.labels.clone(),
+            parent: issue.parent.clone(),
+        }
+    }
+}
+
+pub(crate) enum PropertyEditor {
+    Text(String),
+    Choice { options: Vec<Option<String>>, selected: usize },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SprintChoiceKind {
     Complete(i64),
     Move,
@@ -183,6 +235,14 @@ pub(crate) enum Modal {
         start: String,
         due: String,
         field: DateField,
+    },
+    Properties {
+        key: String,
+        version: i64,
+        issue_types: Vec<String>,
+        values: PropertyValues,
+        selected: usize,
+        editor: Option<PropertyEditor>,
     },
     Search {
         value: String,
@@ -632,6 +692,7 @@ impl App {
             Key::Left | Key::Char('h') | Key::Esc | Key::Char('q') => self.close_detail(),
             Key::Char('s') => self.open_status()?,
             Key::Char('d') => self.open_dates()?,
+            Key::Char('p') => self.open_properties()?,
             Key::Char('e') => self.edit_description()?,
             Key::Char('c') => self.add_comment()?,
             Key::Char('r') => {
@@ -826,6 +887,63 @@ impl App {
                 }
                 _ => true,
             },
+            Modal::Properties {
+                key: issue_key,
+                version,
+                issue_types,
+                values,
+                selected,
+                editor,
+            } => {
+                let field = PropertyField::from_index(*selected);
+                match editor {
+                    None => match key {
+                        Key::Up | Key::Char('k') => {
+                            *selected = selected.saturating_sub(1);
+                            true
+                        }
+                        Key::Down | Key::Char('j') => {
+                            *selected = (*selected + 1).min(PropertyField::COUNT - 1);
+                            true
+                        }
+                        Key::Enter => {
+                            *editor = Some(property_editor(field, values, issue_types));
+                            true
+                        }
+                        _ => true,
+                    },
+                    Some(PropertyEditor::Text(value)) => match key {
+                        Key::Backspace => {
+                            value.pop();
+                            true
+                        }
+                        Key::Char(character) => {
+                            value.push(character);
+                            true
+                        }
+                        Key::Enter => {
+                            let outcome = self.save_property_text(issue_key, *version, field, value, values)?;
+                            update_properties_after_save(outcome, &self.detail, version, values, editor)
+                        }
+                        _ => true,
+                    },
+                    Some(PropertyEditor::Choice { options, selected }) => match key {
+                        Key::Up | Key::Char('k') => {
+                            *selected = selected.saturating_sub(1);
+                            true
+                        }
+                        Key::Down | Key::Char('j') => {
+                            *selected = (*selected + 1).min(options.len().saturating_sub(1));
+                            true
+                        }
+                        Key::Enter if !options.is_empty() => {
+                            let outcome = self.save_property_choice(issue_key, *version, field, options[*selected].clone())?;
+                            update_properties_after_save(outcome, &self.detail, version, values, editor)
+                        }
+                        _ => true,
+                    },
+                }
+            }
             Modal::Search { value } => match key {
                 Key::Backspace => {
                     value.pop();
@@ -1273,6 +1391,109 @@ impl App {
         Ok(())
     }
 
+    fn open_properties(&mut self) -> AppResult<()> {
+        let Some(issue) = self.detail.as_ref() else { return Ok(()) };
+        let issue_types = self
+            .store
+            .project(&issue.project)?
+            .issue_types
+            .into_iter()
+            .map(|issue_type| issue_type.name)
+            .collect();
+        self.modal = Some(Modal::Properties {
+            key: issue.key.clone(),
+            version: issue.version,
+            issue_types,
+            values: PropertyValues::from_issue(issue),
+            selected: 0,
+            editor: None,
+        });
+        Ok(())
+    }
+
+    fn save_property_text(
+        &mut self,
+        key: &str,
+        version: i64,
+        field: PropertyField,
+        value: &str,
+        values: &PropertyValues,
+    ) -> AppResult<PropertyWriteOutcome> {
+        let labels = i18n::tui_labels(self.lang);
+        let mut input = EditIssueInput {
+            if_version: Some(version),
+            ..EditIssueInput::default()
+        };
+        match field {
+            PropertyField::Summary => {
+                if value.trim().is_empty() {
+                    self.status = Some(labels.summary_empty.to_owned());
+                    return Ok(PropertyWriteOutcome::Rejected);
+                }
+                input.summary = Some(value.to_owned());
+            }
+            PropertyField::Points => {
+                input.points = if value.trim().is_empty() {
+                    Some(None)
+                } else {
+                    let Ok(points) = value.trim().parse::<f64>() else {
+                        self.status = Some(labels.points_invalid.to_owned());
+                        return Ok(PropertyWriteOutcome::Rejected);
+                    };
+                    if !points.is_finite() || points < 0.0 {
+                        self.status = Some(labels.points_invalid.to_owned());
+                        return Ok(PropertyWriteOutcome::Rejected);
+                    }
+                    Some(Some(points))
+                };
+            }
+            PropertyField::Labels => {
+                let old = values.labels.iter().cloned().collect::<BTreeSet<_>>();
+                let new = value.split_whitespace().map(str::to_owned).collect::<BTreeSet<_>>();
+                input.add_labels = new.difference(&old).cloned().collect();
+                input.remove_labels = old.difference(&new).cloned().collect();
+            }
+            PropertyField::Parent => {
+                input.parent = Some((!value.trim().is_empty()).then(|| value.trim().to_owned()));
+            }
+            PropertyField::IssueType | PropertyField::Priority => return Ok(PropertyWriteOutcome::Rejected),
+        }
+        self.write_property(key, input)
+    }
+
+    fn save_property_choice(&mut self, key: &str, version: i64, field: PropertyField, value: Option<String>) -> AppResult<PropertyWriteOutcome> {
+        let mut input = EditIssueInput {
+            if_version: Some(version),
+            ..EditIssueInput::default()
+        };
+        match field {
+            PropertyField::IssueType => input.issue_type = value,
+            PropertyField::Priority => input.priority = Some(value),
+            PropertyField::Summary | PropertyField::Points | PropertyField::Labels | PropertyField::Parent => {
+                return Ok(PropertyWriteOutcome::Rejected);
+            }
+        }
+        self.write_property(key, input)
+    }
+
+    fn write_property(&mut self, key: &str, input: EditIssueInput) -> AppResult<PropertyWriteOutcome> {
+        let result = self.store.edit_issue(key, input, "tui");
+        let outcome = match &result {
+            Ok(_) => PropertyWriteOutcome::Saved,
+            Err(AppError::Conflict { .. }) => PropertyWriteOutcome::Conflict,
+            Err(_) => PropertyWriteOutcome::Rejected,
+        };
+        let rendered_error = match &result {
+            Err(error) if !matches!(error, AppError::Conflict { .. }) => Some(error.render(false, self.lang)),
+            _ => None,
+        };
+        self.finish_write(result.map(|_| ()))?;
+        if let Some(error) = rendered_error {
+            self.status = Some(error);
+        }
+        Ok(outcome)
+    }
+
     fn open_create(&mut self) -> AppResult<()> {
         let selected = self.selected_row().cloned();
         let project = match selected.as_ref() {
@@ -1410,6 +1631,9 @@ impl App {
 
     fn reload(&mut self) -> AppResult<()> {
         let selected = self.selected.clone();
+        let detail_key = (self.screen == Screen::Detail)
+            .then(|| self.detail.as_ref().map(|issue| issue.key.clone()))
+            .flatten();
         self.tree = self.store.issue_tree(&self.query, None, false)?;
         self.rebuild_rows()?;
         self.reload_wbs_tree()?;
@@ -1419,7 +1643,7 @@ impl App {
             self.selected = selected;
         }
         if self.screen == Screen::Detail {
-            self.detail = self.selected.as_deref().map(|key| self.store.issue(key, true, true)).transpose()?;
+            self.detail = detail_key.as_deref().map(|key| self.store.issue(key, true, true)).transpose()?;
             if self.detail.is_none() {
                 self.close_detail();
             }
@@ -1716,6 +1940,60 @@ impl App {
             Screen::List => self.selected_row().map(|row| (row.key.clone(), row.version)),
             Screen::Settings => None,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PropertyWriteOutcome {
+    Saved,
+    Rejected,
+    Conflict,
+}
+
+fn property_editor(field: PropertyField, values: &PropertyValues, issue_types: &[String]) -> PropertyEditor {
+    match field {
+        PropertyField::Summary => PropertyEditor::Text(values.summary.clone()),
+        PropertyField::IssueType => {
+            let options = issue_types.iter().cloned().map(Some).collect::<Vec<_>>();
+            let selected = options
+                .iter()
+                .position(|option| option.as_deref() == Some(&values.issue_type))
+                .unwrap_or_default();
+            PropertyEditor::Choice { options, selected }
+        }
+        PropertyField::Priority => {
+            let options = ["Highest", "High", "Medium", "Low", "Lowest"]
+                .into_iter()
+                .map(|priority| Some(priority.to_owned()))
+                .chain(std::iter::once(None))
+                .collect::<Vec<_>>();
+            let selected = options.iter().position(|option| option == &values.priority).unwrap_or(options.len() - 1);
+            PropertyEditor::Choice { options, selected }
+        }
+        PropertyField::Points => PropertyEditor::Text(values.points.map_or_else(String::new, |points| points.to_string())),
+        PropertyField::Labels => PropertyEditor::Text(values.labels.join(" ")),
+        PropertyField::Parent => PropertyEditor::Text(values.parent.clone().unwrap_or_default()),
+    }
+}
+
+fn update_properties_after_save(
+    outcome: PropertyWriteOutcome,
+    detail: &Option<IssueView>,
+    version: &mut i64,
+    values: &mut PropertyValues,
+    editor: &mut Option<PropertyEditor>,
+) -> bool {
+    match outcome {
+        PropertyWriteOutcome::Saved => {
+            if let Some(issue) = detail {
+                *version = issue.version;
+                *values = PropertyValues::from_issue(issue);
+            }
+            *editor = None;
+            true
+        }
+        PropertyWriteOutcome::Rejected => true,
+        PropertyWriteOutcome::Conflict => false,
     }
 }
 

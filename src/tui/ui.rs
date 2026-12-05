@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use term_graphics::image_cache::{ImageRegions, place_image};
 
-use super::app::{App, CreateField, DateField, Modal, Row, Screen, SprintChoiceKind, SprintCreateField};
+use super::app::{App, CreateField, DateField, Modal, PropertyEditor, Row, Screen, SprintChoiceKind, SprintCreateField};
 use super::editor::EditorCommandSource;
 
 const TREE_WIDTH: usize = 20;
@@ -822,7 +822,7 @@ fn key_help_pair_width((key, description): (&str, &str)) -> usize {
 fn draw_modal(frame: &mut Frame<'_>, lang: Lang, modal: &Modal) {
     let labels = i18n::tui_labels(lang);
     let (title, lines, height) = match modal {
-        Modal::Help => (labels.key_help, labels.help_body.lines().map(Line::raw).collect::<Vec<_>>(), 15),
+        Modal::Help => (labels.key_help, labels.help_body.lines().map(Line::raw).collect::<Vec<_>>(), 16),
         Modal::Status { options, selected, .. } => (
             labels.status,
             options
@@ -849,6 +849,50 @@ fn draw_modal(frame: &mut Frame<'_>, lang: Lang, modal: &Modal) {
             ],
             5,
         ),
+        Modal::Properties {
+            values, selected, editor, ..
+        } => {
+            let issue_labels = i18n::issue_labels(lang);
+            let mut displayed = [
+                values.summary.clone(),
+                values.issue_type.clone(),
+                values.priority.clone().unwrap_or_else(|| labels.none.to_owned()),
+                values.points.map_or_else(|| labels.none.to_owned(), |points| points.to_string()),
+                values.labels.join(" "),
+                values.parent.clone().unwrap_or_else(|| labels.none.to_owned()),
+            ];
+            if let Some(PropertyEditor::Text(value)) = editor {
+                displayed[*selected] = value.clone();
+            }
+            let field_labels = [
+                labels.summary,
+                issue_labels.issue_type,
+                issue_labels.priority,
+                issue_labels.points,
+                issue_labels.labels,
+                issue_labels.parent,
+            ];
+            let mut lines = field_labels
+                .into_iter()
+                .zip(displayed)
+                .enumerate()
+                .map(|(index, (label, value))| modal_field(label, &value, index == *selected))
+                .collect::<Vec<_>>();
+            if let Some(PropertyEditor::Choice { options, selected }) = editor {
+                lines.extend(options.iter().enumerate().map(|(index, option)| {
+                    let option = option.as_deref().unwrap_or(labels.none);
+                    Line::raw(format!("  {} {option}", if index == *selected { ">" } else { " " }))
+                }));
+            }
+            let hint = match editor {
+                None => labels.properties_hint,
+                Some(PropertyEditor::Text(_)) => labels.property_input_hint,
+                Some(PropertyEditor::Choice { .. }) => labels.property_choice_hint,
+            };
+            lines.push(Line::styled(hint, Style::new().fg(Color::DarkGray)));
+            let height = lines.len() as u16 + 2;
+            (labels.properties, lines, height)
+        }
         Modal::Search { value } => (
             labels.search,
             vec![Line::raw(value), Line::styled(labels.search_hint, Style::new().fg(Color::DarkGray))],
@@ -922,7 +966,7 @@ fn draw_modal(frame: &mut Frame<'_>, lang: Lang, modal: &Modal) {
     );
 }
 
-fn modal_field<'a>(label: &'a str, value: &'a str, active: bool) -> Line<'a> {
+fn modal_field(label: &str, value: &str, active: bool) -> Line<'static> {
     Line::raw(format!("{} {label}: {value}", if active { ">" } else { " " }))
 }
 
