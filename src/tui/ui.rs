@@ -21,7 +21,9 @@ const DUE_WIDTH: usize = 11;
 const PROGRESS_IMAGE_COLUMNS: u16 = 10;
 
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
-    let [header, content, footer] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(2)]).areas(frame.area());
+    let footer_height = if frame.area().height < 20 { 2 } else { 3 };
+    let [header, content, footer] =
+        Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(footer_height)]).areas(frame.area());
     draw_header(frame, app, header);
     match app.screen() {
         Screen::List => draw_list(frame, app, content),
@@ -781,54 +783,256 @@ fn markdown_line(line: &str) -> Line<'static> {
 
 fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let labels = i18n::tui_labels(app.lang);
-    let help = match app.screen() {
+    let help = screen_help_groups(app, &labels);
+    let status = app.status_message().unwrap_or("");
+    let mut lines = vec![Line::styled(
+        truncate_to_width(status, usize::from(area.width)),
+        Style::new().fg(Color::Yellow),
+    )];
+    if area.height < 3 {
+        lines.push(compact_key_help_line(help, usize::from(area.width)));
+    } else {
+        lines.extend(grouped_key_help_lines(help, usize::from(area.width)));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn screen_help_groups(app: &App, labels: &i18n::TuiLabels) -> &'static [i18n::KeyHelpGroup] {
+    match app.screen() {
         Screen::List => labels.list_help,
         Screen::Detail => labels.detail_help,
         Screen::Sprint => labels.sprint_help,
         Screen::Wbs if app.wbs_uses_sprint() => labels.wbs_sprint_help,
         Screen::Wbs => labels.wbs_help,
         Screen::Settings => labels.settings_help,
-    };
-    let status = app.status_message().unwrap_or("");
-    frame.render_widget(
-        Paragraph::new(vec![
-            Line::styled(truncate_to_width(status, usize::from(area.width)), Style::new().fg(Color::Yellow)),
-            key_help_line(help, usize::from(area.width)),
-        ]),
-        area,
-    );
+    }
 }
 
-fn key_help_line(help: &'static [(&'static str, &'static str)], width: usize) -> Line<'static> {
-    let Some((last, optional)) = help.split_last() else {
+fn compact_key_help_line(groups: &'static [i18n::KeyHelpGroup], width: usize) -> Line<'static> {
+    let pairs = groups.iter().flat_map(|(_, pairs)| pairs.iter().copied()).collect::<Vec<_>>();
+    let Some(help) = pairs.iter().copied().find(|(key, _)| *key == "?") else {
         return Line::default();
     };
-    let last_width = key_help_pair_width(*last);
+    let optional = pairs.into_iter().filter(|pair| *pair != help);
+    let help_width = key_help_pair_width(help);
     let mut prefix_width = 0;
     let mut visible = Vec::new();
     for pair in optional {
-        let pair_width = key_help_pair_width(*pair);
-        let candidate = prefix_width + usize::from(!visible.is_empty()) * 2 + pair_width + 2 + last_width;
+        let pair_width = key_help_pair_width(pair);
+        let candidate = prefix_width + usize::from(!visible.is_empty()) * 2 + pair_width + 2 + help_width;
         if candidate > width {
             break;
         }
         prefix_width += usize::from(!visible.is_empty()) * 2 + pair_width;
-        visible.push(*pair);
+        visible.push(pair);
     }
-    visible.push(*last);
+    visible.push(help);
 
     let mut spans = Vec::new();
-    for (index, (key, description)) in visible.into_iter().enumerate() {
+    for (index, pair) in visible.into_iter().enumerate() {
         if index > 0 {
             spans.push(Span::raw("  "));
         }
-        spans.push(Span::styled(
-            format!(" {key} "),
-            Style::new().fg(Color::Gray).add_modifier(Modifier::REVERSED | Modifier::BOLD),
-        ));
-        spans.push(Span::styled(format!(" {description}"), Style::new().fg(Color::Gray)));
+        spans.extend(key_help_pair_spans(pair));
     }
     Line::from(spans)
+}
+
+#[derive(Clone, Copy)]
+struct VisibleHelpGroup {
+    heading: &'static str,
+    pairs: &'static [i18n::KeyHelpPair],
+    visible: usize,
+    omitted: bool,
+    dropped: bool,
+}
+
+impl VisibleHelpGroup {
+    const EMPTY: Self = Self {
+        heading: "",
+        pairs: &[],
+        visible: 0,
+        omitted: false,
+        dropped: false,
+    };
+
+    fn has_content(self) -> bool {
+        !self.heading.is_empty() || !self.pairs.is_empty()
+    }
+
+    fn pair_indices(self) -> Vec<usize> {
+        if self.dropped {
+            return Vec::new();
+        }
+        let mut indices = (0..self.visible).collect::<Vec<_>>();
+        if let Some(help) = self.pairs.iter().position(|(key, _)| *key == "?")
+            && !indices.contains(&help)
+        {
+            indices.push(help);
+        }
+        indices
+    }
+
+    fn width(self) -> usize {
+        if self.dropped {
+            return 0;
+        }
+        let indices = self.pair_indices();
+        unicode_width::UnicodeWidthStr::width(self.heading)
+            + indices
+                .iter()
+                .enumerate()
+                .map(|(position, index)| usize::from(position > 0) * 2 + key_help_pair_width(self.pairs[*index]))
+                .sum::<usize>()
+    }
+}
+
+fn grouped_key_help_lines(groups: &'static [i18n::KeyHelpGroup], width: usize) -> [Line<'static>; 2] {
+    let mut visible = [VisibleHelpGroup::EMPTY; 4];
+    for (slot, (heading, pairs)) in visible.iter_mut().zip(groups.iter().copied()) {
+        *slot = VisibleHelpGroup {
+            heading,
+            pairs,
+            visible: pairs.len(),
+            omitted: false,
+            dropped: false,
+        };
+    }
+
+    while footer_max_width(&visible) > width {
+        let current = footer_max_width(&visible);
+        let mut best: Option<(usize, usize)> = None;
+        for index in 0..visible.len() {
+            if visible[index].dropped || visible[index].visible <= 1 {
+                continue;
+            }
+            let before = visible[index].pair_indices();
+            let mut candidate = visible;
+            candidate[index].visible -= 1;
+            candidate[index].omitted = true;
+            if candidate[index].pair_indices() == before {
+                continue;
+            }
+            let candidate_width = footer_max_width(&candidate);
+            if best.is_none_or(|(_, best_width)| candidate_width < best_width) {
+                best = Some((index, candidate_width));
+            }
+        }
+        if let Some((index, candidate_width)) = best
+            && candidate_width <= current
+        {
+            visible[index].visible -= 1;
+            visible[index].omitted = true;
+            continue;
+        }
+        if visible[3].has_content() && !visible[3].dropped {
+            visible[3].dropped = true;
+            visible[3].omitted = true;
+            continue;
+        }
+        if visible[1].has_content() && !visible[1].dropped {
+            visible[1].dropped = true;
+            visible[1].omitted = true;
+            continue;
+        }
+        break;
+    }
+
+    [render_grouped_help_row(&visible, 0), render_grouped_help_row(&visible, 1)]
+}
+
+fn footer_max_width(groups: &[VisibleHelpGroup; 4]) -> usize {
+    let left_width = left_column_width(groups);
+    (0..2)
+        .map(|row| {
+            let left = groups[row * 2];
+            let right = groups[row * 2 + 1];
+            let relocated_help = relocated_help(groups, row);
+            let left_content_width = left.width() + relocated_help.map_or(0, |pair| usize::from(left.width() > 0) * 2 + key_help_pair_width(pair));
+            let content_width = if right.has_content() && !right.dropped {
+                left_width + 4 + right.width()
+            } else {
+                left_content_width
+            };
+            content_width + usize::from(left.omitted || right.omitted) * 3
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+fn left_column_width(groups: &[VisibleHelpGroup; 4]) -> usize {
+    (0..2)
+        .map(|row| {
+            let left = groups[row * 2];
+            left.width() + relocated_help(groups, row).map_or(0, |pair| usize::from(left.width() > 0) * 2 + key_help_pair_width(pair))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+fn relocated_help(groups: &[VisibleHelpGroup; 4], row: usize) -> Option<i18n::KeyHelpPair> {
+    let right = groups[row * 2 + 1];
+    right.dropped.then(|| right.pairs.iter().copied().find(|(key, _)| *key == "?")).flatten()
+}
+
+fn render_grouped_help_row(groups: &[VisibleHelpGroup; 4], row: usize) -> Line<'static> {
+    let left = groups[row * 2];
+    let right = groups[row * 2 + 1];
+    let mut spans = group_spans(left);
+    if let Some(pair) = relocated_help(groups, row) {
+        if !spans.is_empty() {
+            spans.push(Span::raw("  "));
+        }
+        spans.extend(key_help_pair_spans(pair));
+    }
+    if right.has_content() && !right.dropped {
+        let padding = left_column_width(groups).saturating_sub(spans_width(&spans));
+        if padding > 0 {
+            spans.push(Span::raw(pad_to_width("", padding)));
+        }
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled("│", Style::new().fg(Color::DarkGray)));
+        spans.push(Span::raw(" "));
+        spans.extend(group_spans(right));
+    }
+    if left.omitted || right.omitted {
+        spans.push(Span::styled("  …", Style::new().fg(Color::DarkGray)));
+    }
+    Line::from(spans)
+}
+
+fn group_spans(group: VisibleHelpGroup) -> Vec<Span<'static>> {
+    if group.dropped {
+        return Vec::new();
+    }
+    let mut spans = Vec::new();
+    if !group.heading.is_empty() {
+        spans.push(Span::styled(group.heading, Style::new().fg(Color::DarkGray).add_modifier(Modifier::BOLD)));
+    }
+    for (position, index) in group.pair_indices().into_iter().enumerate() {
+        if position > 0 {
+            spans.push(Span::raw("  "));
+        }
+        spans.extend(key_help_pair_spans(group.pairs[index]));
+    }
+    spans
+}
+
+fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans
+        .iter()
+        .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()))
+        .sum()
+}
+
+fn key_help_pair_spans((key, description): i18n::KeyHelpPair) -> [Span<'static>; 2] {
+    [
+        Span::styled(
+            format!(" {key} "),
+            Style::new().fg(Color::Gray).add_modifier(Modifier::REVERSED | Modifier::BOLD),
+        ),
+        Span::styled(format!(" {description}"), Style::new().fg(Color::Gray)),
+    ]
 }
 
 fn key_help_pair_width((key, description): (&str, &str)) -> usize {
@@ -839,7 +1043,11 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
     let lang = app.lang;
     let labels = i18n::tui_labels(lang);
     let (title, lines, height) = match modal {
-        Modal::Help => (labels.key_help, labels.help_body.lines().map(Line::raw).collect::<Vec<_>>(), 17),
+        Modal::Help => {
+            let lines = help_modal_lines(screen_help_groups(app, &labels), labels.help_body);
+            let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
+            (labels.key_help, lines, height)
+        }
         Modal::Status { options, selected, .. } => (
             labels.status,
             options
@@ -1009,6 +1217,28 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             .alignment(Alignment::Left),
         area,
     );
+}
+
+fn help_modal_lines(groups: &'static [i18n::KeyHelpGroup], help_body: &'static str) -> Vec<Line<'static>> {
+    let mut lines = groups
+        .iter()
+        .filter(|(heading, pairs)| !heading.is_empty() || !pairs.is_empty())
+        .map(|(heading, pairs)| {
+            let mut spans = vec![Span::styled(*heading, Style::new().fg(Color::DarkGray).add_modifier(Modifier::BOLD))];
+            for (key, description) in *pairs {
+                spans.push(Span::raw("  "));
+                spans.push(Span::styled(
+                    *key,
+                    Style::new().fg(Color::Gray).add_modifier(Modifier::REVERSED | Modifier::BOLD),
+                ));
+                spans.push(Span::raw(format!(" {description}")));
+            }
+            Line::from(spans)
+        })
+        .collect::<Vec<_>>();
+    lines.push(Line::default());
+    lines.extend(help_body.lines().map(Line::raw));
+    lines
 }
 
 fn modal_field(label: &str, value: &str, active: bool) -> Line<'static> {

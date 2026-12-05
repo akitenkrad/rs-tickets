@@ -182,6 +182,36 @@ fn screen_text(buffer: &Buffer, width: u16, height: u16) -> String {
     (0..height).map(|y| line_text(buffer, width, y)).collect::<Vec<_>>().join("\n")
 }
 
+fn footer_text(buffer: &Buffer, width: u16, height: u16) -> String {
+    [height - 2, height - 1]
+        .into_iter()
+        .map(|y| line_text(buffer, width, y))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn assert_styled_heading(buffer: &Buffer, width: u16, height: u16, heading: &str) {
+    let (column, row) = [height - 2, height - 1]
+        .into_iter()
+        .flat_map(|row| (0..width).map(move |column| (column, row)))
+        .find(|&(column, row)| {
+            let style = &buffer[(column, row)];
+            if style.fg != Color::DarkGray || !style.modifier.contains(Modifier::BOLD) {
+                return false;
+            }
+            let mut current = column;
+            heading.chars().all(|character| {
+                let matches = current < width && buffer[(current, row)].symbol() == character.to_string();
+                current += u16::try_from(unicode_width::UnicodeWidthChar::width(character).unwrap_or(0)).unwrap();
+                matches
+            })
+        })
+        .unwrap_or_else(|| panic!("missing footer heading {heading:?}:\n{}", footer_text(buffer, width, height)));
+    let style = &buffer[(column, row)];
+    assert_eq!(style.fg, Color::DarkGray, "footer heading {heading:?}");
+    assert!(style.modifier.contains(Modifier::BOLD), "footer heading {heading:?}");
+}
+
 fn assert_header_tabs(buffer: &Buffer, width: u16, lang: Lang, active: usize) {
     let tabs = match lang {
         Lang::En => ["1 Issues", "2 Sprint", "3 WBS", "4 Settings"],
@@ -301,7 +331,7 @@ fn footer_styles_keys_and_descriptions_separately() {
     let width = 110;
     let height = 28;
     let buffer = draw(&app, width, height);
-    let footer = height - 1;
+    let footer = height - 2;
     let key = find_text(&buffer, width, footer, "↑↓/jk").expect("movement key");
     // Reversed so the key text takes the terminal background colour; a fixed
     // Black on DarkGray was invisible in themes where the two are close.
@@ -323,6 +353,252 @@ fn narrow_footer_omits_whole_pairs_and_keeps_help() {
 }
 
 #[test]
+fn wide_sprint_footer_uses_two_aligned_grouped_rows_with_all_pairs() {
+    let (_temp, mut app) = fixture();
+    app.handle_key(Key::Char('2')).unwrap();
+    let width = 160;
+    let height = 28;
+    let buffer = draw(&app, width, height);
+    let first = line_text(&buffer, width, height - 2);
+    let second = line_text(&buffer, width, height - 1);
+
+    for heading in ["移動", "課題", "スプリント", "全体"] {
+        assert_styled_heading(&buffer, width, height, heading);
+    }
+    for expected in [
+        "↑↓",
+        "行",
+        "[]",
+        "スプリント",
+        "/",
+        "検索",
+        "Enter",
+        "詳細",
+        "m",
+        "出し入れ",
+        "x",
+        "完了済み",
+        "o",
+        "並べ替え",
+    ] {
+        assert!(first.contains(expected), "missing {expected:?}: {first:?}");
+    }
+    for expected in ["N", "作成", "S", "開始", "C", "終了", "r", "再読込", "?", "ヘルプ", "q", "終了"] {
+        assert!(second.contains(expected), "missing {expected:?}: {second:?}");
+    }
+    assert_eq!(
+        find_symbol(&buffer, width, height - 2, "│"),
+        find_symbol(&buffer, width, height - 1, "│"),
+        "footer separator columns differ:\n{first}\n{second}"
+    );
+}
+
+#[test]
+fn eighty_column_footer_keeps_each_group_lead_help_and_omission_marks() {
+    let (_temp, mut app) = fixture();
+    app.handle_key(Key::Char('2')).unwrap();
+    let width = 80;
+    let height = 24;
+    let buffer = draw(&app, width, height);
+    let footer = footer_text(&buffer, width, height);
+
+    for expected in [
+        "移動",
+        "↑↓",
+        "行",
+        "課題",
+        "Enter",
+        "詳細",
+        "スプリント",
+        "N",
+        "作成",
+        "全体",
+        "r",
+        "再読込",
+        "?",
+        "ヘルプ",
+    ] {
+        assert!(footer.contains(expected), "missing {expected:?}:\n{footer}");
+    }
+    let first = footer.lines().next().unwrap();
+    assert!(
+        first.contains('…'),
+        "the row with omitted issue actions needs an omission mark:\n{footer}"
+    );
+    assert!(!first.contains("並べ替え"), "the width boundary did not omit a trailing pair:\n{footer}");
+}
+
+#[test]
+fn short_terminal_uses_the_single_line_footer_fallback() {
+    let (_temp, app) = fixture_with_lang(Lang::En);
+    let width = 80;
+    let height = 18;
+    let buffer = draw(&app, width, height);
+    let status_row = line_text(&buffer, width, height - 2);
+    let footer_row = line_text(&buffer, width, height - 1);
+
+    assert!(status_row.trim().is_empty(), "status row should stay above the footer: {status_row:?}");
+    assert!(footer_row.contains("↑↓/jk"), "{footer_row:?}");
+    assert!(footer_row.contains("help"), "{footer_row:?}");
+    assert!(
+        !footer_row.contains("Move"),
+        "compact footer must not show group headings: {footer_row:?}"
+    );
+}
+
+#[test]
+fn every_screen_footer_uses_its_localized_group_headings() {
+    let cases: &[(&[Key], &[&str], &[&str])] = &[
+        (&[], &["Move", "Issue", "View", "General"], &["移動", "課題", "表示", "全体"]),
+        (&[Key::Enter], &["Move", "Edit", "Body", "General"], &["移動", "編集", "本文", "全体"]),
+        (
+            &[Key::Char('2')],
+            &["Move", "Issue", "Sprint", "General"],
+            &["移動", "課題", "スプリント", "全体"],
+        ),
+        (
+            &[Key::Char('3')],
+            &["Move", "Period", "Edit", "General"],
+            &["移動", "期間", "編集", "全体"],
+        ),
+        (
+            &[Key::Char('3'), Key::Char('v')],
+            &["Move", "Period", "View", "General"],
+            &["移動", "期間", "表示", "全体"],
+        ),
+        (&[Key::Char('4')], &["Move", "Settings", "General"], &["移動", "設定", "全体"]),
+    ];
+
+    for lang in [Lang::En, Lang::Ja] {
+        for (keys, english, japanese) in cases {
+            let (_temp, mut app) = fixture_with_lang(lang);
+            for key in *keys {
+                app.handle_key(*key).unwrap();
+            }
+            let buffer = draw(&app, 160, 28);
+            let headings = if lang == Lang::En { english } else { japanese };
+            for heading in *headings {
+                assert_styled_heading(&buffer, 160, 28, heading);
+            }
+        }
+    }
+}
+
+#[test]
+fn help_modal_contains_every_footer_group_and_pair_for_each_screen_and_language() {
+    type Groups<'a> = &'a [(&'a str, &'a [(&'a str, &'a str)])];
+    let screens: &[(&[Key], Groups<'_>, Groups<'_>)] = &[
+        (
+            &[],
+            &[
+                ("Move", &[("↑↓/jk", "move"), ("Enter/l", "open"), ("h", "back")]),
+                ("Issue", &[("s", "status"), ("d", "dates"), ("n", "new")]),
+                ("View", &[("/", "search"), ("x", "completed"), ("z/Z", "fold/open all")]),
+                ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
+            ],
+            &[
+                ("移動", &[("↑↓/jk", "移動"), ("Enter/l", "開く"), ("h", "戻る")]),
+                ("課題", &[("s", "状態"), ("d", "日付"), ("n", "作成")]),
+                ("表示", &[("/", "検索"), ("x", "完了済み"), ("z/Z", "全部畳む/開く")]),
+                ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
+            ],
+        ),
+        (
+            &[Key::Enter],
+            &[
+                ("Move", &[("↑↓/jk", "scroll"), ("h/Esc/q", "back")]),
+                ("Edit", &[("s", "status"), ("d", "dates"), ("p", "properties")]),
+                ("Body", &[("e", "description"), ("c", "comment")]),
+                ("General", &[("?", "help")]),
+            ],
+            &[
+                ("移動", &[("↑↓/jk", "スクロール"), ("h/Esc/q", "戻る")]),
+                ("編集", &[("s", "状態"), ("d", "日付"), ("p", "プロパティ")]),
+                ("本文", &[("e", "説明"), ("c", "コメント")]),
+                ("全体", &[("?", "ヘルプ")]),
+            ],
+        ),
+        (
+            &[Key::Char('2')],
+            &[
+                ("Move", &[("↑↓", "row"), ("[]", "sprint"), ("/", "search")]),
+                ("Issue", &[("Enter", "details"), ("m", "move"), ("x", "completed"), ("o", "sort")]),
+                ("Sprint", &[("N", "new"), ("S", "start"), ("C", "complete")]),
+                ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
+            ],
+            &[
+                ("移動", &[("↑↓", "行"), ("[]", "スプリント"), ("/", "検索")]),
+                ("課題", &[("Enter", "詳細"), ("m", "出し入れ"), ("x", "完了済み"), ("o", "並べ替え")]),
+                ("スプリント", &[("N", "作成"), ("S", "開始"), ("C", "終了")]),
+                ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
+            ],
+        ),
+        (
+            &[Key::Char('3')],
+            &[
+                ("Move", &[("↑↓", "row"), ("Space", "fold"), ("Enter", "details")]),
+                ("Period", &[("←→", "7 days"), ("+/-", "zoom"), ("a", "all"), ("t", "today")]),
+                ("Edit", &[("d", "dates"), ("v", "source")]),
+                ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
+            ],
+            &[
+                ("移動", &[("↑↓", "行"), ("Space", "折畳"), ("Enter", "詳細")]),
+                ("期間", &[("←→", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("t", "今日")]),
+                ("編集", &[("d", "日付"), ("v", "対象")]),
+                ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
+            ],
+        ),
+        (
+            &[Key::Char('3'), Key::Char('v')],
+            &[
+                ("Move", &[("↑↓", "row"), ("Space", "fold"), ("Enter", "details")]),
+                ("Period", &[("←→", "7 days"), ("+/-", "zoom"), ("a", "all"), ("t", "today")]),
+                ("View", &[("v", "source"), ("x", "completed"), ("d", "dates")]),
+                ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
+            ],
+            &[
+                ("移動", &[("↑↓", "行"), ("Space", "折畳"), ("Enter", "詳細")]),
+                ("期間", &[("←→", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("t", "今日")]),
+                ("表示", &[("v", "対象"), ("x", "完了済み"), ("d", "日付")]),
+                ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
+            ],
+        ),
+        (
+            &[Key::Char('4')],
+            &[
+                ("Move", &[("↑↓/jk", "move")]),
+                ("Settings", &[("Enter", "change")]),
+                ("General", &[("?", "help"), ("q", "quit")]),
+            ],
+            &[
+                ("移動", &[("↑↓/jk", "移動")]),
+                ("設定", &[("Enter", "変更")]),
+                ("全体", &[("?", "ヘルプ"), ("q", "終了")]),
+            ],
+        ),
+    ];
+
+    for lang in [Lang::En, Lang::Ja] {
+        for (keys, english, japanese) in screens {
+            let (_temp, mut app) = fixture_with_lang(lang);
+            for key in *keys {
+                app.handle_key(*key).unwrap();
+            }
+            app.handle_key(Key::Char('?')).unwrap();
+            let screen = screen_text(&draw(&app, 110, 32), 110, 32);
+            let groups = if lang == Lang::En { english } else { japanese };
+            for (heading, pairs) in *groups {
+                assert!(screen.contains(heading), "missing help heading {heading:?}:\n{screen}");
+                for (key, description) in *pairs {
+                    let pair = format!("{key} {description}");
+                    assert!(screen.contains(&pair), "missing help pair {pair:?}:\n{screen}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn help_modal_mentions_screen_switching_in_both_languages() {
     for (lang, expected_switching, expected_settings) in [
         (Lang::En, "1/2/3 switch screen (Issues, Sprint, WBS)  Tab next screen", "4 Settings"),
@@ -341,7 +617,7 @@ fn help_modal_mentions_screen_switching_in_both_languages() {
 
 #[test]
 fn list_detail_sprint_and_wbs_keep_columns_and_borders_at_110_and_80_cells() {
-    for (width, height) in [(110, 28), (80, 24)] {
+    for (width, height) in [(110, 28), (80, 25)] {
         let (_temp, mut app) = fixture();
         let list = draw(&app, width, height);
         let ja_row = row_with(&list, width, height, "MYTASK-2");
@@ -352,7 +628,7 @@ fn list_detail_sprint_and_wbs_keep_columns_and_borders_at_110_and_80_cells() {
 
         app.handle_key(Key::Enter).unwrap();
         let detail = draw(&app, width, height);
-        for y in 2..height - 2 {
+        for y in 2..height - 3 {
             assert!(matches!(detail[(width - 1, y)].symbol(), "┐" | "│" | "┘"));
         }
         app.handle_key(Key::Esc).unwrap();

@@ -1016,7 +1016,7 @@ fn wbs_footer_and_help_describe_fold_keys_in_both_languages() {
         let (_temp, _db, mut app) = folding_fixture(lang);
         app.handle_key(Key::Char('3')).unwrap();
         let screen = render(&app);
-        assert!(screen.lines().last().unwrap().contains(footer), "{screen}");
+        assert!(screen.lines().rev().take(2).any(|line| line.contains(footer)), "{screen}");
         app.handle_key(Key::Char('?')).unwrap();
         let help = render(&app);
         assert!(help.contains(space), "{help}");
