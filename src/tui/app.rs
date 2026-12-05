@@ -2772,9 +2772,17 @@ impl App {
                 }
             }
         }
+        // When the selected issue drops out of the list (for example after it is completed),
+        // keep the cursor at the same position instead of jumping back to the first row.
+        let previous_index = self
+            .selected
+            .as_ref()
+            .and_then(|key| self.rows.iter().position(|row| &row.key == key))
+            .unwrap_or_default();
         self.rows = rows;
         if self.selected.as_ref().is_none_or(|key| !self.rows.iter().any(|row| &row.key == key)) {
-            self.selected = self.rows.first().map(|row| row.key.clone());
+            let index = previous_index.min(self.rows.len().saturating_sub(1));
+            self.selected = self.rows.get(index).map(|row| row.key.clone());
         }
         Ok(())
     }

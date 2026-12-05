@@ -1572,3 +1572,24 @@ fn completion_confirmation_keeps_the_original_version_for_conflict_detection() {
     assert_eq!(store.issue("MYTASK-3", false, false).unwrap().status, "Done");
     assert_eq!(store.issue("MYTASK-4", false, false).unwrap().status, "To Do");
 }
+
+#[test]
+fn completing_a_row_that_leaves_the_list_keeps_the_cursor_at_the_same_position() {
+    let (_temp, mut app) = filter_sort_fixture();
+    app.handle_key(Key::Char('Z')).unwrap();
+    let before: Vec<String> = app.visible_keys().into_iter().map(str::to_owned).collect();
+    // MYTASK-4 is a task without subtasks in the middle of the tree.
+    let index = before.iter().position(|key| key == "MYTASK-4").unwrap();
+    for _ in 0..index {
+        app.handle_key(Key::Down).unwrap();
+    }
+    let completed = app.selected_key().unwrap().to_owned();
+    assert_eq!(completed, before[index]);
+
+    choose_done(&mut app);
+
+    let after: Vec<String> = app.visible_keys().into_iter().map(str::to_owned).collect();
+    assert!(!after.contains(&completed), "{after:?}");
+    assert_eq!(app.selected_key(), Some(after[index.min(after.len() - 1)].as_str()));
+    assert_ne!(app.selected_key(), after.first().map(String::as_str));
+}
