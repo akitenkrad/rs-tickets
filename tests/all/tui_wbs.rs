@@ -214,3 +214,52 @@ fn wbs_progress_includes_done_subtasks_excluded_by_the_search() {
         })
     );
 }
+
+#[test]
+fn wbs_scrolls_to_keep_the_selected_row_visible_and_draws_only_visible_rows() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    for index in 0..60 {
+        store
+            .create_issue(
+                CreateIssueInput {
+                    project: "MYTASK".into(),
+                    issue_type: "Task".into(),
+                    summary: format!("架空の作業 {index:02}"),
+                    parent: None,
+                    priority: None,
+                    start: Some("2026-11-25".into()),
+                    due: Some("2026-12-08".into()),
+                    points: None,
+                    labels: vec![],
+                    description: String::new(),
+                },
+                "test",
+            )
+            .unwrap();
+    }
+    drop(store);
+    let mut app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK ORDER BY key ASC".into()),
+        GraphicsPreference::Off,
+        Lang::Ja,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
+    for _ in 0..50 {
+        app.handle_key(Key::Down).unwrap();
+    }
+    let screen = render(&app);
+    let selected = screen
+        .lines()
+        .find(|line| line.starts_with("> "))
+        .unwrap_or_else(|| panic!("selected row is off screen:\n{screen}"));
+    assert!(selected.contains("51"), "{screen}");
+    let bars = screen.lines().filter(|line| line.contains('█')).count();
+    let rows = screen.lines().filter(|line| line.contains("MYTASK-")).count();
+    assert_eq!(bars, rows, "every visible row and only visible rows get a bar:\n{screen}");
+}

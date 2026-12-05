@@ -312,11 +312,14 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         left_header,
     );
 
+    let visible_rows = usize::from(left_rows.height.min(right_rows.height));
+    let offset = wbs_scroll_offset(app.wbs_selected(), visible_rows, app.wbs_rows().len());
     let left_lines = app
         .wbs_rows()
         .iter()
         .enumerate()
-        .take(usize::from(left_rows.height))
+        .skip(offset)
+        .take(visible_rows)
         .map(|(index, row)| {
             let selected = index == app.wbs_selected();
             let text = truncate_to_width(
@@ -381,6 +384,8 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let items = app
         .wbs_rows()
         .iter()
+        .skip(offset)
+        .take(visible_rows)
         .map(|row| crate::viz::gantt::GanttItem {
             key: row.key.clone(),
             version: row.version,
@@ -408,6 +413,16 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Paragraph::new(format!("{}: {} — {}", labels.period, window.from, window.to)),
         right_footer,
     );
+}
+
+/// First WBS row to draw so that the selected row stays on screen.
+/// The chart image holds exactly the visible rows, one cell high each, so it
+/// fills the chart area instead of being shrunk to fit every row.
+fn wbs_scroll_offset(selected: usize, visible: usize, total: usize) -> usize {
+    if visible == 0 {
+        return 0;
+    }
+    selected.saturating_sub(visible - 1).min(total.saturating_sub(visible))
 }
 
 fn draw_list(frame: &mut Frame<'_>, app: &App, area: Rect) {
