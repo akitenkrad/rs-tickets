@@ -17,13 +17,13 @@ The examples below were run against this data, with today being 2026-12-07:
 | Key | Type | Parent | Status | Priority | Labels | Start | Due | Sprint |
 |---|---|---|---|---|---|---|---|---|
 | DEMO-1 | Epic | — | To Do | — | — | — | — | — |
-| DEMO-2 | Task | DEMO-1 | In Progress | High | web | — | 2026-12-20 | Week-50 (active) |
+| DEMO-2 | Task | DEMO-1 | In Progress | High | web | — | 2026-12-20 | Sprint-50 (active) |
 | DEMO-3 | Subtask | DEMO-2 | To Do | — | — | — | — | (follows DEMO-2) |
-| DEMO-4 | Task | DEMO-1 | Done | — | infra | 2026-12-01 | 2026-12-04 | Week-49 (closed) |
-| DEMO-5 | Bug | — | To Do | Highest | web, urgent | — | — | Week-51 (future) |
-| DEMO-6 | Task | — | To Do | Low | — | — | 2026-12-10 | Week-50 (active) |
+| DEMO-4 | Task | DEMO-1 | Done | — | infra | 2026-12-01 | 2026-12-04 | Sprint-49 (closed) |
+| DEMO-5 | Bug | — | To Do | Highest | web, urgent | — | — | Sprint-51 (future) |
+| DEMO-6 | Task | — | To Do | Low | — | — | 2026-12-10 | Sprint-50 (active) |
 
-DEMO-4 has the description "Use the staging bucket first." and the comment "Checked with the registrar." DEMO-6 was in Week-49 and was returned to the backlog when that sprint was completed, then added to Week-50.
+DEMO-4 has the description "Use the staging bucket first." and the comment "Checked with the registrar." DEMO-6 was in Sprint-49 and was returned to the backlog when that sprint was completed, then added to Sprint-50.
 
 ## Structure
 
@@ -175,7 +175,7 @@ A sprint value is a sprint ID or a sprint name (case-insensitive). A subtask is 
 
 ```text
 sprint = 2                     → DEMO-2, DEMO-3, DEMO-6
-sprint = "Week-49"             → DEMO-4
+sprint = "Sprint-49"             → DEMO-4
 sprint in openSprints()        → DEMO-2, DEMO-3, DEMO-5, DEMO-6
 sprint in futureSprints()      → DEMO-5
 sprint in closedSprints()      → DEMO-4

@@ -83,13 +83,22 @@ impl AppError {
         if !json_output {
             return message;
         }
-        json!({
-            "schema": "rs-tickets.error/v1",
-            "code": self.code(),
-            "message": message,
-            "details": self.details(),
+        // A struct keeps the documented key order (`schema` first); `json!` would sort the keys.
+        #[derive(serde::Serialize)]
+        struct ErrorOutput<'a> {
+            schema: &'static str,
+            code: &'a str,
+            message: String,
+            details: serde_json::Value,
+        }
+        serde_json::to_string(&ErrorOutput {
+            schema: "rs-tickets.error/v1",
+            code: self.code(),
+            message,
+            details: self.details(),
         })
-        .to_string()
+        // Plain strings and an already-built `Value` cannot fail to serialize.
+        .expect("error output serializes")
     }
 
     fn localized_message(&self, lang: Lang) -> String {

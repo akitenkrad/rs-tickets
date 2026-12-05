@@ -142,7 +142,7 @@ impl Store {
         let start = input.start.as_deref().map(parse_date).transpose()?.unwrap_or(default_start);
         let end = input.end.as_deref().map(parse_date).transpose()?.unwrap_or(start + Duration::days(6));
         validate_date_order(Some(start), Some(end))?;
-        let name = input.name.unwrap_or_else(|| format!("Week-{}", start.iso_week().week()));
+        let name = input.name.unwrap_or_else(|| format!("Sprint-{}", start.iso_week().week()));
         if name.trim().is_empty() {
             return Err(AppError::Invalid("sprint name must not be empty".to_owned()));
         }

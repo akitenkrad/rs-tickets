@@ -704,15 +704,15 @@ fn move_targets_exclude_closed_sprints_while_viewing_one_from_search() {
 }
 
 #[test]
-fn new_sprint_defaults_to_iso_week_name_today_and_one_week_later() {
+fn new_sprint_defaults_to_iso_week_name_and_seven_days_from_today() {
     use chrono::NaiveDate;
     use rs_tickets::tui::app::default_sprint_fields;
-    // 2026-12-05 is a Saturday in ISO week 49; the end is seven days later.
+    // 2026-12-05 is a Saturday in ISO week 49; the sprint is seven days long.
     let (name, start, end) = default_sprint_fields(NaiveDate::from_ymd_opt(2026, 12, 5).unwrap());
-    assert_eq!((name.as_str(), start.as_str(), end.as_str()), ("Sprint-49", "2026-12-05", "2026-12-12"));
+    assert_eq!((name.as_str(), start.as_str(), end.as_str()), ("Sprint-49", "2026-12-05", "2026-12-11"));
     // ISO week 1 can start in the previous calendar year.
     let (name, _, end) = default_sprint_fields(NaiveDate::from_ymd_opt(2026, 12, 28).unwrap());
-    assert_eq!((name.as_str(), end.as_str()), ("Sprint-53", "2027-01-04"));
+    assert_eq!((name.as_str(), end.as_str()), ("Sprint-53", "2027-01-03"));
     let (name, _, _) = default_sprint_fields(NaiveDate::from_ymd_opt(2027, 1, 1).unwrap());
     assert_eq!(name, "Sprint-53");
 }

@@ -87,7 +87,7 @@ The list shows the query result as a tree: epics, then their tasks, then subtask
 | `Enter` | Apply |
 | `Esc` | Cancel |
 
-In the Labels field, typing narrows the candidates; `↓` moves from the typed text to the candidates and `↑` on the first candidate moves back. In the Text field, typed characters, including `c` and space, are added to the text. In both fields `j` and `k` still act as movement keys and cannot be typed.
+In the Labels field, typing narrows the candidates; `↓` moves from the typed text to the candidates and `↑` on the first candidate moves back. In the Text field, typed characters, including `c` and space, are added to the text. In both fields `j` and `k` are typed as letters; use `↑` `↓` to move.
 
 Filters are kept separately from the query, so changing the query or toggling the backlog or completed issues does not clear them. When a filter is applied, branches are opened so that the matching issues are visible.
 
@@ -156,7 +156,7 @@ The Sprint screen shows one sprint of the project of the selected issue: its nam
 Issues in a pinned status always come first.
 
 - **Search (`/`).** Type part of a name or a date, select with `↑` `↓`, and press `Enter` to show that sprint. A sprint opened this way is marked "Viewed from search".
-- **Create (`N`).** Fields: Name, Start, End, and Goal; `Tab` moves between them. They are prefilled with `Sprint-<ISO week of today>`, today, and today plus seven days. `Enter` creates a future sprint and shows it.
+- **Create (`N`).** Fields: Name, Start, End, and Goal; `Tab` moves between them. They are prefilled with `Sprint-<ISO week of today>`, today, and six days after today (a seven-day sprint). `Enter` creates a future sprint and shows it.
 - **Edit (`E`).** The same fields for the shown sprint. Only future and active sprints can be edited. If a value is rejected, the dialog stays open and shows the error.
 - **Start (`S`).** Makes the shown future sprint active. A project can have only one active sprint.
 - **Complete (`C`).** Choose where the unfinished issues go:

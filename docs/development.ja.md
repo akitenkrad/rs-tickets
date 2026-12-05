@@ -42,7 +42,7 @@ cargo test --locked --offline
 | `tests/all/` | 1 つの結合テスト実行ファイルから CLI と store を検査 |
 | `tests/perf/` | 4,000 件で release ビルドの一覧検索時間を計測 |
 
-## P1 要件の対応
+## 要件の対応: 課題と CLI
 
 次のテストはすべて，一時 DB と固定した `RS_TICKETS_NOW` を使い，CLI を `--json` で起動します．
 
@@ -63,9 +63,9 @@ cargo test --locked --offline
 | F-WF-03 | `transition::transitions_lists_default_and_configured_candidates` |
 | F-WF-04 | `transition::transition_sets_clears_resolved_and_same_status_is_no_op` |
 
-## P2 のテスト対応
+## テストの対応: 検索言語
 
-P2 の結合テストは，ローカライズした人向け出力のテストを除き，CLI の JSON 出力を検査します．クエリ値は SQL のバインド変数として検査し，性能テストでは fixture 作成に限って公開 `Store` API を使います．
+検索言語の結合テストは，ローカライズした人向け出力のテストを除き，CLI の JSON 出力を検査します．クエリ値は SQL のバインド変数として検査し，性能テストでは fixture 作成に限って公開 `Store` API を使います．
 
 | ファイル | 観点 | 結合テスト |
 |---|---|---|
@@ -80,7 +80,7 @@ P2 の結合テストは，ローカライズした人向け出力のテスト�
 | `human_output.rs` | 一覧・木・集計・pick の日本語・英語表と期限印 | `human_list_tree_stats_and_pick_use_localized_tables_and_due_marks` |
 | `tests/perf/main.rs` | 4,000 件とダッシュボード既定の未完了検索による release 時間 | `list_four_thousand_issues_with_dashboard_query` |
 
-## P3 のテスト対応
+## テストの対応: Jira の取り込み
 
 | ファイル | 観点 | 結合テスト |
 |---|---|---|
@@ -92,9 +92,9 @@ P2 の結合テストは，ローカライズした人向け出力のテスト�
 | `export_restore.rs` | 決定的なバイト列，列・キー順，REAL 値，空でない DB への復元拒否 | `export_restore_export_is_byte_identical_and_preserves_real_values`，`restore_rejects_a_database_with_user_data_without_mutating_it` |
 | `backup.rs` | 40 日分の世代管理，所有する名前だけの削除，写し先のスキップ，同日上書き，移行前バックアップ | `backup_writes_database_jsonl_prunes_only_owned_names_and_skips_missing_mirror_parent`，`opening_an_existing_older_database_writes_a_pre_migration_online_backup` |
 
-## P4 のテスト対応
+## テストの対応: スプリント・WBS・図
 
-P4 の結合テストはすべて，一時 DB と固定したローカル日付を使い，CLI の JSON 出力を検査します．
+スプリントと図の結合テストはすべて，一時 DB と固定したローカル日付を使い，CLI の JSON 出力を検査します．
 
 | テストファイル | 観点 | 結合テスト |
 |---|---|---|
@@ -114,7 +114,7 @@ P4 の結合テストはすべて，一時 DB と固定したローカル日付�
 | F-SP-05 | `sprint_create::sprint_create_rejects_invalid_or_reversed_dates_without_writing`，`sprint_lifecycle::sprint_days_left_is_clamped_and_closed_sprints_cannot_be_edited` |
 | F-SP-06 | `burndown::burndown_reconstructs_five_local_end_of_day_snapshots_from_membership_and_transitions` |
 
-## P5 のテスト対応
+## テストの対応: 設定・スナップショット・バックアップ・JSON
 
 自動スナップショットの発火条件は `commands::writes_database` で一度だけ判定します．書き込みコマンドが成功した後，共通の公開入口 `snapshot::write_configured` を呼びます．読み取りコマンドと失敗したコマンドは，この呼び出しへ到達しません．
 
@@ -122,11 +122,11 @@ P4 の結合テストはすべて，一時 DB と固定したローカル日付�
 |---|---|---|
 | `config.rs` | DB と同じディレクトリからの読み込み，ファイルが無い場合の既定値，snapshot と backup の値，書き戻し時のコメントと未知セクションの保持 | `config_is_loaded_beside_the_selected_database_and_missing_config_uses_defaults`，`config_write_preserves_comments_and_unknown_sections` |
 | `snapshot.rs` | create・edit・transition・sprint 変更後の自動出力，読み取り・失敗後の非出力，revision の増加，説明本文を除いた小さい内容，ノート・コメント情報，決定的なバイト列，書き出し失敗を警告だけにすること，一時ファイルの除去，出力先が無い場合の検査，コマンド分類の一元化 | `automatic_snapshot_follows_successful_writes_but_not_reads_or_failures`，`snapshot_content_is_complete_compact_and_byte_deterministic`，`snapshot_write_failure_warns_keeps_json_valid_and_removes_the_temporary_file`，`snapshot_without_an_output_or_configured_path_is_invalid`，`write_command_classification_is_centralized_and_covers_every_command_family` |
-| `json_contract.rs` | P5 の16スキーマと，既存コマンドが出力する追加3スキーマについて，文書から読み取ったキー一覧との一致 | `documented_json_schema_key_lists_match_every_p5_contract` |
+| `json_contract.rs` | 中心となる16スキーマと，既存コマンドが出力する追加3スキーマについて，文書から読み取ったキー一覧との一致 | `documented_json_schema_key_lists_match_every_p5_contract` |
 
 自動スナップショットの対象は，成功した `project create/require/unrequire`，`create`，`edit`（ラベル変更を含む），`transition`，`comment`，`link`，`unlink`，status 変更，workflow 変更，`restore`，DB を変更する Jira import phase，sprint create/edit/start/complete/add/remove です．`import jira --phase convert --dry-run` は読み取りとして扱います．
 
-## P6 のテスト対応
+## テストの対応: TUI
 
 TUI の結合テストは，一時 DB 上で `App` を作り，端末に依存しない `Key` を送り，`ratatui::backend::TestBackend` へ描画します．実端末は開きません．エディタのテストでは `HOME` を一時ディレクトリへ差し替え，`EDITOR` から一時スクリプトを取り込み，端末切り替えを何もしない実装へ差し替えます．
 

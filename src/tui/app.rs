@@ -1518,14 +1518,7 @@ impl App {
                     editor.change_field(editor.field.previous());
                     true
                 }
-                Key::Up | Key::Char('k') => {
-                    editor.move_candidate(false);
-                    true
-                }
-                Key::Down | Key::Char('j') => {
-                    editor.move_candidate(true);
-                    true
-                }
+                // Text input comes first so that letters such as `j` and `k` are typed, not used to move.
                 Key::Backspace if editor.field == FilterField::Label && editor.label_input => {
                     editor.label_query.pop();
                     editor.selected = 0;
@@ -1542,6 +1535,14 @@ impl App {
                 }
                 Key::Char(character) if editor.field == FilterField::Text => {
                     editor.draft.text.push(character);
+                    true
+                }
+                Key::Up | Key::Char('k') => {
+                    editor.move_candidate(false);
+                    true
+                }
+                Key::Down | Key::Char('j') => {
+                    editor.move_candidate(true);
                     true
                 }
                 Key::Char(' ') => {
@@ -3110,10 +3111,11 @@ fn update_properties_after_save(
     }
 }
 
-/// Defaults for a new sprint: `Sprint-<ISO week>`, starting today and ending a week later.
+/// Defaults for a new sprint: `Sprint-<ISO week>`, seven days starting today (the same length as the CLI
+/// default and the sprint created when one is completed).
 pub fn default_sprint_fields(today: NaiveDate) -> (String, String, String) {
     use chrono::Datelike as _;
-    let end = today.checked_add_days(Days::new(7)).unwrap_or(today);
+    let end = today.checked_add_days(Days::new(6)).unwrap_or(today);
     (format!("Sprint-{}", today.iso_week().week()), today.to_string(), end.to_string())
 }
 

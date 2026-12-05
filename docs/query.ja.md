@@ -17,13 +17,13 @@ rs-tickets list --jql 'project = DEMO AND statusCategory != Done ORDER BY due AS
 | キー | 種類 | 親 | ステータス | 優先度 | ラベル | 開始日 | 期限 | スプリント |
 |---|---|---|---|---|---|---|---|---|
 | DEMO-1 | Epic | — | To Do | — | — | — | — | — |
-| DEMO-2 | Task | DEMO-1 | In Progress | High | web | — | 2026-12-20 | Week-50（進行中） |
+| DEMO-2 | Task | DEMO-1 | In Progress | High | web | — | 2026-12-20 | Sprint-50（進行中） |
 | DEMO-3 | Subtask | DEMO-2 | To Do | — | — | — | — | （DEMO-2 に従う） |
-| DEMO-4 | Task | DEMO-1 | Done | — | infra | 2026-12-01 | 2026-12-04 | Week-49（終了） |
-| DEMO-5 | Bug | — | To Do | Highest | web, urgent | — | — | Week-51（予定） |
-| DEMO-6 | Task | — | To Do | Low | — | — | 2026-12-10 | Week-50（進行中） |
+| DEMO-4 | Task | DEMO-1 | Done | — | infra | 2026-12-01 | 2026-12-04 | Sprint-49（終了） |
+| DEMO-5 | Bug | — | To Do | Highest | web, urgent | — | — | Sprint-51（予定） |
+| DEMO-6 | Task | — | To Do | Low | — | — | 2026-12-10 | Sprint-50（進行中） |
 
-DEMO-4 には説明「Use the staging bucket first.」とコメント「Checked with the registrar.」があります．DEMO-6 は Week-49 に入っていましたが，そのスプリントの終了時にバックログへ戻り，その後 Week-50 に入りました．
+DEMO-4 には説明「Use the staging bucket first.」とコメント「Checked with the registrar.」があります．DEMO-6 は Sprint-49 に入っていましたが，そのスプリントの終了時にバックログへ戻り，その後 Sprint-50 に入りました．
 
 ## 構文
 
@@ -175,7 +175,7 @@ labels is EMPTY                → DEMO-1, DEMO-3, DEMO-6
 
 ```text
 sprint = 2                     → DEMO-2, DEMO-3, DEMO-6
-sprint = "Week-49"             → DEMO-4
+sprint = "Sprint-49"             → DEMO-4
 sprint in openSprints()        → DEMO-2, DEMO-3, DEMO-5, DEMO-6
 sprint in futureSprints()      → DEMO-5
 sprint in closedSprints()      → DEMO-4

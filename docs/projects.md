@@ -13,7 +13,7 @@ rs-tickets --db ./tickets.db project rename DEMO TODO --name "Todo" --yes
 
 The confirmed command renames `DEMO-n` to `TODO-n` without changing the numeric sequence. `--json` returns `rs-tickets.project-renamed/v1` with `old`, `new`, `name`, and the affected counts.
 
-The former project key and every former issue key remain aliases. Project and issue arguments accept those aliases, including project filters, parents, transitions, comments, links, sprint membership, and archive operations. Query values in `project`, `key`, and `parent` clauses also resolve aliases. Output always uses the current key. Description text, comment bodies, historical event values, and Jira source data are left unchanged.
+The former project key and every former issue key remain aliases. Project and issue arguments accept those aliases, including project filters, parents, transitions, comments, links, and sprint membership. Query values in `project`, `key`, and `parent` clauses also resolve aliases. Output always uses the current key. Description text, comment bodies, historical event values, and Jira source data are left unchanged.
 
 `import jira --project` rejects a former project key before contacting Jira, because importing it would duplicate the renamed project.
 

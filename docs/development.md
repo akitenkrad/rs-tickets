@@ -42,7 +42,7 @@ Integration tests always point the application at a temporary database. They nev
 | `tests/all/` | Exercise the CLI and store through one integration-test executable |
 | `tests/perf/` | Measure the release-build list query with 4,000 issues |
 
-## P1 requirement coverage
+## Requirement coverage: issues and the CLI
 
 All listed tests invoke the CLI with `--json`, a temporary database, and a fixed `RS_TICKETS_NOW` value.
 
@@ -63,9 +63,9 @@ All listed tests invoke the CLI with `--json`, a temporary database, and a fixed
 | F-WF-03 | `transition::transitions_lists_default_and_configured_candidates` |
 | F-WF-04 | `transition::transition_sets_clears_resolved_and_same_status_is_no_op` |
 
-## P2 test coverage
+## Test coverage: query language
 
-All P2 integration tests inspect JSON CLI output except the localized human-output test. Query values are covered as bound SQL parameters, and the performance test uses the public `Store` API only for fixture creation.
+All query-language integration tests inspect JSON CLI output except the localized human-output test. Query values are covered as bound SQL parameters, and the performance test uses the public `Store` API only for fixture creation.
 
 | File | Covered behavior | Integration tests |
 |---|---|---|
@@ -80,7 +80,7 @@ All P2 integration tests inspect JSON CLI output except the localized human-outp
 | `human_output.rs` | Localized list/tree/stats/pick tables and due marks | `human_list_tree_stats_and_pick_use_localized_tables_and_due_marks` |
 | `tests/perf/main.rs` | Release latency with 4,000 issues and the dashboard's default open-issue query | `list_four_thousand_issues_with_dashboard_query` |
 
-## P3 test coverage
+## Test coverage: Jira import
 
 | File | Covered behavior | Integration tests |
 |---|---|---|
@@ -92,9 +92,9 @@ All P2 integration tests inspect JSON CLI output except the localized human-outp
 | `export_restore.rs` | Deterministic bytes, column/key order, REAL values, and nonempty restore rejection | `export_restore_export_is_byte_identical_and_preserves_real_values`, `restore_rejects_a_database_with_user_data_without_mutating_it` |
 | `backup.rs` | Forty-day retention, owned-name-only deletion, skipped mirrors, same-day replacement, and pre-migration backup | `backup_writes_database_jsonl_prunes_only_owned_names_and_skips_missing_mirror_parent`, `opening_an_existing_older_database_writes_a_pre_migration_online_backup` |
 
-## P4 test coverage
+## Test coverage: sprints, WBS, and charts
 
-All P4 integration tests inspect JSON CLI output from a temporary database with a fixed local date.
+All sprint and chart integration tests inspect JSON CLI output from a temporary database with a fixed local date.
 
 | Test file | Covered behavior | Integration tests |
 |---|---|---|
@@ -114,7 +114,7 @@ All P4 integration tests inspect JSON CLI output from a temporary database with 
 | F-SP-05 | `sprint_create::sprint_create_rejects_invalid_or_reversed_dates_without_writing`, `sprint_lifecycle::sprint_days_left_is_clamped_and_closed_sprints_cannot_be_edited` |
 | F-SP-06 | `burndown::burndown_reconstructs_five_local_end_of_day_snapshots_from_membership_and_transitions` |
 
-## P5 test coverage
+## Test coverage: configuration, snapshots, backups, and JSON
 
 The automatic snapshot hook is selected once by `commands::writes_database`; successful write commands then call the public `snapshot::write_configured` entry point. Read commands and failed commands do not reach that call.
 
@@ -122,11 +122,11 @@ The automatic snapshot hook is selected once by `commands::writes_database`; suc
 |---|---|---|
 | `config.rs` | Database-adjacent lookup, absent-file defaults, snapshot and backup values, and comment/unknown-section preservation on write | `config_is_loaded_beside_the_selected_database_and_missing_config_uses_defaults`, `config_write_preserves_comments_and_unknown_sections` |
 | `snapshot.rs` | Automatic writes after create/edit/transition/sprint changes, no writes after reads or failures, revision growth, compact content without description bodies, note/comment metadata, deterministic bytes, warning-only write failure, temporary-file cleanup, missing-path validation, and centralized command classification | `automatic_snapshot_follows_successful_writes_but_not_reads_or_failures`, `snapshot_content_is_complete_compact_and_byte_deterministic`, `snapshot_write_failure_warns_keeps_json_valid_and_removes_the_temporary_file`, `snapshot_without_an_output_or_configured_path_is_invalid`, `write_command_classification_is_centralized_and_covers_every_command_family` |
-| `json_contract.rs` | Machine-read key tables for all 16 P5 schemas and the three additional schemas emitted by existing commands | `documented_json_schema_key_lists_match_every_p5_contract` |
+| `json_contract.rs` | Machine-read key tables for all 16 core schemas and the three additional schemas emitted by existing commands | `documented_json_schema_key_lists_match_every_p5_contract` |
 
 Automatic snapshots follow successful `project create/require/unrequire`, `create`, `edit` (including label changes), `transition`, `comment`, `link`, `unlink`, status changes, workflow changes, `restore`, mutating Jira import phases, and sprint create/edit/start/complete/add/remove commands. `import jira --phase convert --dry-run` is read-only.
 
-## P6 test coverage
+## Test coverage: terminal UI
 
 TUI integration tests construct `App` over temporary databases, send its terminal-independent `Key` values, and render through `ratatui::backend::TestBackend`. They do not open a real terminal. Editor tests replace `HOME`, capture `EDITOR` from a temporary script, and inject a no-op terminal-mode switch.
 

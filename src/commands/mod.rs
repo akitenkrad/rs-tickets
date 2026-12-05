@@ -504,6 +504,10 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 }
             }
             SprintCommand::Delete { id, yes } => {
+                // Refuse a closed sprint before previewing, so the preview never suggests that `--yes` would work.
+                if store.sprint(id, false)?.sprint.state == "closed" {
+                    return Err(AppError::Workflow("closed sprints cannot be deleted".to_owned()));
+                }
                 if !yes {
                     let count = store.sprint_issue_count(id)?;
                     return Err(AppError::Invalid(i18n::sprint_delete_confirmation(lang, count)));

@@ -357,11 +357,11 @@ A sprint is `future`, `active`, or `closed`. A project has at most one active sp
 
 - **list** shows active sprints first, then future sprints by start date, then closed sprints, newest first. `--state` may be repeated.
 - **show** prints the sprint; `--issues` adds its level-0 issues. `days_left` is reported for the active sprint only.
-- **create** creates a `future` sprint. Defaults: the start is today, or the day after the latest end date of the project's future and active sprints if that is later; the end is six days after the start; the name is `Week-<ISO week of the start>`.
+- **create** creates a `future` sprint. Defaults: the start is today, or the day after the latest end date of the project's future and active sprints if that is later; the end is six days after the start; the name is `Sprint-<ISO week of the start>`.
 - **edit** changes a `future` or `active` sprint. Closed sprints cannot be edited.
 - **start** makes a `future` sprint `active`. It fails while the project already has an active sprint. A sprint without a start date gets today.
 - **complete** closes the `active` sprint. Issues that are not in category `done` leave it: `--carry-over backlog` returns them to the backlog, and `--carry-over <ID>` moves them to another `future` sprint of the same project. Finished issues stay recorded in the closed sprint (see `closed_sprints` in issue JSON). Everything happens in one transaction; an invalid target changes nothing. The TUI can additionally create the next sprint during completion (see the [TUI guide](tui.md#sprint-screen)); the CLI cannot.
-- **delete** removes a `future` or `active` sprint and returns its issues to the backlog. Without `--yes` it only reports how many issues would return and exits with status 1. Closed sprints cannot be deleted.
+- **delete** removes a `future` or `active` sprint and returns its issues to the backlog. A closed sprint is refused first, with or without `--yes`. Otherwise, without `--yes` it only reports how many issues would return and exits with status 1.
 - **add** puts level-0 issues of the sprint's project into a `future` or `active` sprint, moving them out of another open sprint if needed. Epics and subtasks are rejected with the `hierarchy` code.
 - **remove** returns level-0 issues from their open sprint to the backlog.
 - **burndown** reconstructs, for each day of the sprint up to today, the total, done, and remaining counts and the issues added and removed. The sprint needs a start date.

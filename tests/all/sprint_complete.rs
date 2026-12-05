@@ -333,3 +333,25 @@ fn sprint_delete_reports_not_found_for_an_unknown_id() {
     let error = error_json(&run(&db, &["sprint", "delete", "999", "--yes"]), 1);
     assert_eq!(error["code"], "not_found");
 }
+
+#[test]
+fn sprint_delete_refuses_a_closed_sprint_before_previewing() {
+    let directory = tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    create_project(&db, "MYTASK");
+    let sprint = json(&run(&db, &["sprint", "create", "--project", "MYTASK"]));
+    assert!(sprint["name"].as_str().unwrap().starts_with("Sprint-"), "{sprint}");
+    let id = sprint["id"].as_i64().unwrap().to_string();
+    json(&run(&db, &["sprint", "start", &id]));
+    json(&run(&db, &["sprint", "complete", &id, "--carry-over", "backlog"]));
+    let before = Store::open(&db).unwrap().revision().unwrap();
+
+    for arguments in [vec!["sprint", "delete", id.as_str()], vec!["sprint", "delete", id.as_str(), "--yes"]] {
+        let output = run_human(&db, "en", &arguments);
+        assert_ne!(output.status.code(), Some(0));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("closed sprints cannot be deleted"), "{error}");
+        assert!(!error.contains("--yes"), "{error}");
+    }
+    assert_eq!(Store::open(&db).unwrap().revision().unwrap(), before);
+}

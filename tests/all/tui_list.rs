@@ -1593,3 +1593,18 @@ fn completing_a_row_that_leaves_the_list_keeps_the_cursor_at_the_same_position()
     assert_eq!(app.selected_key(), Some(after[index.min(after.len() - 1)].as_str()));
     assert_ne!(app.selected_key(), after.first().map(String::as_str));
 }
+
+#[test]
+fn filter_text_fields_accept_j_and_k_as_letters() {
+    let (_temp, mut app) = filter_sort_fixture();
+    app.handle_key(Key::Char('f')).unwrap();
+    for _ in 0..5 {
+        app.handle_key(Key::Tab).unwrap();
+    }
+    for character in "jk".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    let screen = render(&app, 110, 30);
+    // The footer also shows `jk`, so look at the filter's own text line.
+    assert!(screen.lines().any(|line| line.contains("Text: jk")), "{screen}");
+}
