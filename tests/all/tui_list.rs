@@ -1615,7 +1615,11 @@ fn in_progress_rows_are_drawn_in_light_blue() {
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
     store.create_project("MYTASK", "Colors", "test").unwrap();
-    let later = rs_tickets::clock::today().unwrap().checked_add_days(chrono::Days::new(10)).unwrap().to_string();
+    let later = rs_tickets::clock::today()
+        .unwrap()
+        .checked_add_days(chrono::Days::new(10))
+        .unwrap()
+        .to_string();
     let issue = store
         .create_issue(
             CreateIssueInput {
@@ -1636,7 +1640,14 @@ fn in_progress_rows_are_drawn_in_light_blue() {
     store.transition_issue(&issue.key, "In Progress", Some(issue.version), "test").unwrap();
     drop(store);
 
-    let app = App::open_with_editor(&db, Some("project = MYTASK".into()), GraphicsPreference::Off, Lang::En, Box::new(NoopEditor)).unwrap();
+    let app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK".into()),
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
     // The only row is selected; selection adds REVERSED and BOLD but keeps the category colour.
     let buffer = draw_buffer(&app, 110, 12);
     let row = row_with(&buffer, 110, 12, "MYTASK-1");
