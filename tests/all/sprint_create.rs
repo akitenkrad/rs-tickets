@@ -9,13 +9,13 @@ fn sprint_create_defaults_follow_local_iso_weeks_and_existing_open_end_dates() {
     create_project(&db, "MYTASK");
 
     let first = json(&run_at(&db, "2026-12-27T15:00:00.000Z", &["sprint", "create", "--project", "MYTASK"]));
-    assert_eq!(first["name"], "Week-53");
+    assert_eq!(first["name"], "Sprint-53");
     assert_eq!(first["start"], "2026-12-28");
     assert_eq!(first["end"], "2027-01-03");
     assert_eq!(first["goal"], "");
 
     let second = json(&run_at(&db, "2026-12-27T15:00:00.000Z", &["sprint", "create", "--project", "MYTASK"]));
-    assert_eq!(second["name"], "Week-1");
+    assert_eq!(second["name"], "Sprint-1");
     assert_eq!(second["start"], "2027-01-04");
     assert_eq!(second["end"], "2027-01-10");
 }
