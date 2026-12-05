@@ -270,6 +270,11 @@ pub(crate) enum Modal {
         goal: String,
         field: SprintCreateField,
     },
+    SprintDelete {
+        id: i64,
+        name: String,
+        issue_count: usize,
+    },
     SprintChoice {
         kind: SprintChoiceKind,
         issue_key: Option<String>,
@@ -779,6 +784,7 @@ impl App {
                 }
             }
             Key::Char('C') => self.open_sprint_complete(),
+            Key::Char('D') => self.open_sprint_delete()?,
             Key::Char('m') => self.open_sprint_move(),
             Key::Char('o') => {
                 self.sprint_sort = self.sprint_sort.next();
@@ -1132,6 +1138,19 @@ impl App {
                 }
                 _ => true,
             },
+            Modal::SprintDelete { id, .. } => match key {
+                Key::Char('y') => {
+                    let result = self.store.delete_sprint(*id, "tui").map(|_| ());
+                    if result.is_ok() && self.wbs_source == WbsSource::Sprint && self.wbs_sprint_id == Some(*id) {
+                        self.wbs_source = WbsSource::Issues;
+                        self.wbs_sprint_id = None;
+                    }
+                    self.finish_write(result)?;
+                    false
+                }
+                Key::Char('n') => false,
+                _ => true,
+            },
             Modal::SprintChoice {
                 kind,
                 issue_key,
@@ -1422,6 +1441,21 @@ impl App {
             options,
             selected: 0,
         });
+    }
+
+    fn open_sprint_delete(&mut self) -> AppResult<()> {
+        let Some(sprint) = self.selected_sprint() else {
+            return Ok(());
+        };
+        if sprint.state == "closed" {
+            self.status = Some(i18n::tui_labels(self.lang).closed_sprint_delete.to_owned());
+            return Ok(());
+        }
+        let id = sprint.id;
+        let name = sprint.name.clone();
+        let issue_count = self.store.sprint_issue_count(id)?;
+        self.modal = Some(Modal::SprintDelete { id, name, issue_count });
+        Ok(())
     }
 
     fn open_sprint_move(&mut self) {

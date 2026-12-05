@@ -388,7 +388,22 @@ fn wide_sprint_footer_uses_two_aligned_grouped_rows_with_all_pairs() {
     ] {
         assert!(first.contains(expected), "missing {expected:?}: {first:?}");
     }
-    for expected in ["N", "作成", "S", "開始", "C", "終了", "r", "再読込", "?", "ヘルプ", "q", "終了"] {
+    for expected in [
+        "N",
+        "作成",
+        "S",
+        "開始",
+        "C",
+        "終了",
+        "D",
+        "削除",
+        "r",
+        "再読込",
+        "?",
+        "ヘルプ",
+        "q",
+        "終了",
+    ] {
         assert!(second.contains(expected), "missing {expected:?}: {second:?}");
     }
     assert_eq!(
@@ -528,13 +543,13 @@ fn help_modal_contains_every_footer_group_and_pair_for_each_screen_and_language(
             &[
                 ("Move", &[("↑↓", "row"), ("[]", "sprint"), ("/", "search")]),
                 ("Issue", &[("Enter", "details"), ("m", "move"), ("x", "completed"), ("o", "sort")]),
-                ("Sprint", &[("N", "new"), ("S", "start"), ("C", "complete")]),
+                ("Sprint", &[("N", "new"), ("S", "start"), ("C", "complete"), ("D", "delete")]),
                 ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
             ],
             &[
                 ("移動", &[("↑↓", "行"), ("[]", "スプリント"), ("/", "検索")]),
                 ("課題", &[("Enter", "詳細"), ("m", "出し入れ"), ("x", "完了済み"), ("o", "並べ替え")]),
-                ("スプリント", &[("N", "作成"), ("S", "開始"), ("C", "終了")]),
+                ("スプリント", &[("N", "作成"), ("S", "開始"), ("C", "終了"), ("D", "削除")]),
                 ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
             ],
         ),
@@ -688,6 +703,7 @@ fn every_modal_keeps_its_right_border_at_110_and_80_cells() {
         &[Key::Char('/')],
         &[Key::Char('n')],
         &[Key::Char('2'), Key::Char('N')],
+        &[Key::Char('2'), Key::Char('D')],
         &[Key::Char('2'), Key::Char('m')],
         &[Key::Char('2'), Key::Char('C')],
     ];

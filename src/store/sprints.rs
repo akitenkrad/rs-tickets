@@ -57,6 +57,16 @@ pub struct SprintList {
 }
 
 #[derive(Debug, Serialize)]
+pub struct DeletedSprint {
+    pub schema: &'static str,
+    pub id: i64,
+    pub project: String,
+    pub name: String,
+    pub state: String,
+    pub returned_to_backlog: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct BurndownView {
     pub schema: &'static str,
     pub sprint: SprintData,
@@ -287,6 +297,59 @@ impl Store {
         close_sprint(&transaction, &sprint, target.as_ref(), &now, actor)?;
         transaction.commit()?;
         self.sprint(id, false)
+    }
+
+    pub fn sprint_issue_count(&self, id: i64) -> AppResult<usize> {
+        raw_sprint(&self.connection, id)?;
+        let count = self.connection.query_row(
+            "SELECT COUNT(*) FROM sprint_issues WHERE sprint_id = ?1 AND removed_at IS NULL",
+            [id],
+            |row| row.get::<_, i64>(0),
+        )?;
+        usize::try_from(count).map_err(|_| AppError::Internal(format!("invalid issue count for sprint {id}")))
+    }
+
+    pub fn delete_sprint(&mut self, id: i64, actor: &str) -> AppResult<DeletedSprint> {
+        let now = clock::format_timestamp(clock::now()?);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sprint = raw_sprint(&transaction, id)?;
+        if sprint.state == "closed" {
+            return Err(AppError::Workflow("closed sprints cannot be deleted".to_owned()));
+        }
+        let mut statement = transaction.prepare(
+            "SELECT si.issue_key FROM sprint_issues si
+             JOIN issues i ON i.key = si.issue_key
+             WHERE si.sprint_id = ?1 AND si.removed_at IS NULL
+             ORDER BY i.seq",
+        )?;
+        let returned_to_backlog = statement.query_map([id], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        let old_id = id.to_string();
+        for issue_key in &returned_to_backlog {
+            insert_sprint_event(
+                &transaction,
+                &now,
+                actor,
+                Some(issue_key),
+                id,
+                "sprint_moved",
+                None,
+                Some(&old_id),
+                Some("backlog"),
+            )?;
+        }
+        insert_sprint_event(&transaction, &now, actor, None, id, "sprint_deleted", None, Some(&sprint.name), None)?;
+        transaction.execute("DELETE FROM sprint_issues WHERE sprint_id = ?1", [id])?;
+        transaction.execute("DELETE FROM sprints WHERE id = ?1", [id])?;
+        transaction.commit()?;
+        Ok(DeletedSprint {
+            schema: "rs-tickets.sprint-deleted/v1",
+            id: sprint.id,
+            project: sprint.project,
+            name: sprint.name,
+            state: sprint.state,
+            returned_to_backlog,
+        })
     }
 
     pub fn add_to_sprint(&mut self, id: i64, issue_keys: &[String], actor: &str) -> AppResult<SprintView> {

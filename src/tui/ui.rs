@@ -1226,6 +1226,14 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             ],
             7,
         ),
+        Modal::SprintDelete { name, issue_count, .. } => (
+            labels.sprint_delete,
+            vec![
+                Line::raw(i18n::tui_sprint_delete_message(lang, name, *issue_count)),
+                Line::styled(labels.sprint_delete_hint, Style::new().fg(Color::DarkGray)),
+            ],
+            4,
+        ),
         Modal::SprintChoice { kind, options, selected, .. } => (
             match kind {
                 SprintChoiceKind::Complete(_) => labels.carry_over,

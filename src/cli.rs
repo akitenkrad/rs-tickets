@@ -183,6 +183,12 @@ pub enum SprintCommand {
         #[arg(long)]
         carry_over: String,
     },
+    /// Delete a future or active sprint.
+    Delete {
+        id: i64,
+        #[arg(long)]
+        yes: bool,
+    },
     /// Add level-zero issues to a sprint.
     Add {
         id: i64,

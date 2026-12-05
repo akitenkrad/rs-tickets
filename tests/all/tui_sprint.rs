@@ -176,6 +176,98 @@ fn sprint_screen_draws_card_issue_table_and_text_burndown_in_both_languages() {
 }
 
 #[test]
+fn sprint_delete_modal_shows_count_and_y_deletes_then_selects_the_first_future_sprint() {
+    let (temp, db, mut app, id) = fixture(Lang::Ja);
+    let mut store = Store::open(&db).unwrap();
+    store.start_sprint(id, "test").unwrap();
+    let future = create_sprint(&mut store, "Week-50", "2026-12-08", "2026-12-14");
+    drop(store);
+
+    app.handle_key(Key::Char('r')).unwrap();
+    app.handle_key(Key::Char('2')).unwrap();
+    app.handle_key(Key::Char('D')).unwrap();
+    let confirmation = render(&app, 110, 30);
+    assert!(confirmation.contains("スプリントの削除"), "{confirmation}");
+    assert!(
+        confirmation.contains("Week-49 を削除します．課題 1 件はバックログに戻ります．"),
+        "{confirmation}"
+    );
+    assert!(confirmation.contains("y: 削除 · n/Esc: やめる"), "{confirmation}");
+
+    app.handle_key(Key::Char('y')).unwrap();
+    assert_eq!(app.selected_sprint_id(), Some(future));
+    let store = Store::open(&db).unwrap();
+    assert!(store.sprint(id, false).is_err());
+    assert!(store.issue("MYTASK-1", false, false).unwrap().sprint.is_none());
+    assert!(temp.path().join("snapshot.json").exists());
+    drop(store);
+    let connection = rusqlite::Connection::open(db).unwrap();
+    let actor: String = connection
+        .query_row("SELECT actor FROM events WHERE kind = 'sprint_deleted' AND sprint_id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(actor, "tui");
+}
+
+#[test]
+fn sprint_delete_modal_n_and_escape_cancel_without_writing() {
+    for cancel in [Key::Char('n'), Key::Esc] {
+        let (_temp, db, mut app, id) = fixture(Lang::En);
+        app.handle_key(Key::Char('2')).unwrap();
+        let before = Store::open(&db).unwrap().revision().unwrap();
+        app.handle_key(Key::Char('D')).unwrap();
+        app.handle_key(Key::Char('x')).unwrap();
+        assert!(render(&app, 110, 30).contains("Delete sprint"));
+        app.handle_key(cancel).unwrap();
+        assert!(!render(&app, 110, 30).contains("Delete Week-49?"));
+        let store = Store::open(&db).unwrap();
+        assert_eq!(store.revision().unwrap(), before);
+        assert_eq!(store.sprint(id, false).unwrap().sprint.name, "Week-49");
+    }
+}
+
+#[test]
+fn closed_sprint_delete_is_rejected_in_the_status_line_without_a_modal() {
+    let (_temp, db) = empty_sprint_fixture();
+    let mut store = Store::open(&db).unwrap();
+    let closed = close_sprint(&mut store, "Archived", "2026-10-01", "2026-10-07");
+    drop(store);
+    let mut app = open_sprint_app(&db, Lang::Ja);
+    app.handle_key(Key::Char('/')).unwrap();
+    for character in "Archived".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+    assert_eq!(app.selected_sprint_id(), Some(closed));
+
+    app.handle_key(Key::Char('D')).unwrap();
+    assert_eq!(app.status_message(), Some("終了したスプリントは削除できません"));
+    let screen = render(&app, 110, 30);
+    assert!(!screen.contains("スプリントの削除"), "{screen}");
+    assert_eq!(Store::open(&db).unwrap().sprint(closed, false).unwrap().sprint.state, "closed");
+}
+
+#[test]
+fn deleting_the_wbs_sprint_target_falls_back_to_the_issue_source() {
+    let (_temp, db, mut app, id) = fixture(Lang::En);
+    app.handle_key(Key::Char('2')).unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('v')).unwrap();
+    assert!(render(&app, 110, 30).contains("WBS · Sprint: Week-49"));
+
+    app.handle_key(Key::Char('2')).unwrap();
+    app.handle_key(Key::Char('D')).unwrap();
+    app.handle_key(Key::Char('y')).unwrap();
+    assert_eq!(app.selected_sprint_id(), None);
+    assert!(Store::open(&db).unwrap().sprint(id, false).is_err());
+    app.handle_key(Key::Char('3')).unwrap();
+    let wbs = render(&app, 110, 30);
+    assert!(wbs.contains("WBS · Issues"), "{wbs}");
+    assert!(!wbs.contains("Week-49"), "{wbs}");
+}
+
+#[test]
 fn sprint_header_count_matches_issue_rows_not_list_groups() {
     let (_temp, db, mut app, sprint_id) = fixture(Lang::Ja);
     let mut store = Store::open(&db).unwrap();

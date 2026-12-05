@@ -127,6 +127,9 @@ pub struct TuiLabels {
     pub wbs_sprint_help: &'static [KeyHelpGroup],
     pub settings_help: &'static [KeyHelpGroup],
     pub sprint_create: &'static str,
+    pub sprint_delete: &'static str,
+    pub sprint_delete_hint: &'static str,
+    pub closed_sprint_delete: &'static str,
     pub carry_over: &'static str,
     pub move_issue: &'static str,
     pub sprint_name: &'static str,
@@ -220,7 +223,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             sprint_help: &[
                 ("Move", &[("↑↓", "row"), ("[]", "sprint"), ("/", "search")]),
                 ("Issue", &[("Enter", "details"), ("m", "move"), ("x", "completed"), ("o", "sort")]),
-                ("Sprint", &[("N", "new"), ("S", "start"), ("C", "complete")]),
+                ("Sprint", &[("N", "new"), ("S", "start"), ("C", "complete"), ("D", "delete")]),
                 ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
             ],
             wbs_help: &[
@@ -242,6 +245,9 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("General", &[("?", "help"), ("q", "quit")]),
             ],
             sprint_create: "Create sprint",
+            sprint_delete: "Delete sprint",
+            sprint_delete_hint: "y: delete · n/Esc: cancel",
+            closed_sprint_delete: "Closed sprints cannot be deleted",
             carry_over: "Carry over",
             move_issue: "Move issue",
             sprint_name: "Name",
@@ -332,7 +338,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             sprint_help: &[
                 ("移動", &[("↑↓", "行"), ("[]", "スプリント"), ("/", "検索")]),
                 ("課題", &[("Enter", "詳細"), ("m", "出し入れ"), ("x", "完了済み"), ("o", "並べ替え")]),
-                ("スプリント", &[("N", "作成"), ("S", "開始"), ("C", "終了")]),
+                ("スプリント", &[("N", "作成"), ("S", "開始"), ("C", "終了"), ("D", "削除")]),
                 ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
             ],
             wbs_help: &[
@@ -354,6 +360,9 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("全体", &[("?", "ヘルプ"), ("q", "終了")]),
             ],
             sprint_create: "スプリントの作成",
+            sprint_delete: "スプリントの削除",
+            sprint_delete_hint: "y: 削除 · n/Esc: やめる",
+            closed_sprint_delete: "終了したスプリントは削除できません",
             carry_over: "持ち越し先",
             move_issue: "課題の出し入れ",
             sprint_name: "名前",
@@ -685,6 +694,27 @@ pub fn sprint_completed(lang: Lang, id: i64, name: &str) -> String {
     match lang {
         Lang::En => format!("Completed sprint {id}: {name}"),
         Lang::Ja => format!("スプリント {id} を完了しました: {name}"),
+    }
+}
+
+pub fn sprint_delete_confirmation(lang: Lang, count: usize) -> String {
+    match lang {
+        Lang::En => format!("Add --yes to delete; {count} issues will return to the backlog"),
+        Lang::Ja => format!("--yes を付けると削除します．課題 {count} 件はバックログに戻ります"),
+    }
+}
+
+pub fn sprint_deleted(lang: Lang, id: i64, name: &str, count: usize) -> String {
+    match lang {
+        Lang::En => format!("Deleted sprint {id}: {name}; {count} issues returned to the backlog"),
+        Lang::Ja => format!("スプリント {id}（{name}）を削除しました．課題 {count} 件をバックログに戻しました"),
+    }
+}
+
+pub fn tui_sprint_delete_message(lang: Lang, name: &str, count: usize) -> String {
+    match lang {
+        Lang::En => format!("Delete {name}? {count} issues return to the backlog."),
+        Lang::Ja => format!("{name} を削除します．課題 {count} 件はバックログに戻ります．"),
     }
 }
 

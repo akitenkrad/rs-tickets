@@ -436,6 +436,18 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                     Ok(i18n::sprint_completed(lang, sprint.sprint.id, &sprint.sprint.name))
                 }
             }
+            SprintCommand::Delete { id, yes } => {
+                if !yes {
+                    let count = store.sprint_issue_count(id)?;
+                    return Err(AppError::Invalid(i18n::sprint_delete_confirmation(lang, count)));
+                }
+                let deleted = store.delete_sprint(id, actor)?;
+                if json {
+                    output::json_line(&deleted)
+                } else {
+                    Ok(i18n::sprint_deleted(lang, deleted.id, &deleted.name, deleted.returned_to_backlog.len()))
+                }
+            }
             SprintCommand::Add { id, keys } => {
                 let sprint = store.add_to_sprint(id, &keys, actor)?;
                 if json {
