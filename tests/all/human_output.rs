@@ -60,19 +60,30 @@ fn human_show_renders_english_details_sections_and_local_times() {
         "Points: 3.5",
         "Labels: alpha",
         "Parent: -",
-        "Created: 2026-12-02 12:04",
-        "Updated: 2026-12-02 12:04",
-        "Resolved: 2026-12-02 12:04",
+        "Created:",
+        "Updated:",
+        "Resolved:",
         "Version: 2",
         "Links:",
         "blocks MYTASK-2",
         "Description:",
         "# Details\nMarkdown body",
         "Comments:",
-        "2026-12-02 12:04  First comment",
+        "First comment",
         "History:",
-        "2026-12-02 12:04  cli  created",
+        "cli  created",
         "To Do → Done",
+    ] {
+        assert!(output.contains(expected), "missing {expected:?}:\n{output}");
+    }
+    // chrono::Local honors TZ on Unix, while Windows always uses the system time zone.
+    #[cfg(unix)]
+    for expected in [
+        "Created: 2026-12-02 12:04",
+        "Updated: 2026-12-02 12:04",
+        "Resolved: 2026-12-02 12:04",
+        "2026-12-02 12:04  First comment",
+        "2026-12-02 12:04  cli  created",
     ] {
         assert!(output.contains(expected), "missing {expected:?}:\n{output}");
     }
@@ -93,15 +104,20 @@ fn human_show_renders_japanese_labels_and_values() {
         "ポイント: 3.5",
         "ラベル: alpha",
         "親: -",
-        "作成: 2026-12-02 12:04",
-        "更新: 2026-12-02 12:04",
-        "解決: 2026-12-02 12:04",
+        "作成:",
+        "更新:",
+        "解決:",
         "版: 2",
         "リンク:",
         "説明:",
         "コメント:",
         "履歴:",
     ] {
+        assert!(output.contains(expected), "missing {expected:?}:\n{output}");
+    }
+    // chrono::Local honors TZ on Unix, while Windows always uses the system time zone.
+    #[cfg(unix)]
+    for expected in ["作成: 2026-12-02 12:04", "更新: 2026-12-02 12:04", "解決: 2026-12-02 12:04"] {
         assert!(output.contains(expected), "missing {expected:?}:\n{output}");
     }
 }

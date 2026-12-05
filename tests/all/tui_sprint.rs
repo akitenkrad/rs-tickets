@@ -12,12 +12,17 @@ use rs_tickets::store::sprints::CreateSprintInput;
 use rs_tickets::tui::app::{App, Key};
 use rs_tickets::tui::{editor::NoopEditor, ui};
 
+use super::support::toml_string;
+
 fn fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App, i64) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     fs::write(
         temp.path().join("config.toml"),
-        format!("[snapshot]\npath = {:?}\n", temp.path().join("snapshot.json").display().to_string()),
+        format!(
+            "[snapshot]\npath = {}\n",
+            toml_string(&temp.path().join("snapshot.json").display().to_string())
+        ),
     )
     .unwrap();
     let mut store = Store::open(&db).unwrap();
@@ -106,7 +111,10 @@ fn empty_sprint_fixture() -> (TempDir, std::path::PathBuf) {
     let db = temp.path().join("tickets.db");
     fs::write(
         temp.path().join("config.toml"),
-        format!("[snapshot]\npath = {:?}\n", temp.path().join("snapshot.json").display().to_string()),
+        format!(
+            "[snapshot]\npath = {}\n",
+            toml_string(&temp.path().join("snapshot.json").display().to_string())
+        ),
     )
     .unwrap();
     Store::open(&db).unwrap().create_project("MYTASK", "Tasks", "test").unwrap();

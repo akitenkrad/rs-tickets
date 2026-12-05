@@ -6,7 +6,7 @@ use crate::support::{create_project, json, run_at};
 fn due_state_covers_none_overdue_today_seven_day_and_eight_day_boundaries() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    let now = "2026-08-25T00:30:00+09:00";
+    let now = "2026-08-25T12:30:00+09:00";
     create_project(&db, "MYTASK");
     for (summary, due) in [
         ("none", None),
@@ -32,6 +32,8 @@ fn due_state_covers_none_overdue_today_seven_day_and_eight_day_boundaries() {
 }
 
 #[test]
+#[cfg(unix)]
+// chrono::Local honors TZ on Unix, while Windows always uses the system time zone.
 fn due_state_uses_local_calendar_date_when_utc_is_still_previous_day() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");

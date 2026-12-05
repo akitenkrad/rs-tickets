@@ -22,7 +22,7 @@ fn app_with_script_in_language(script_body: &str, lang: Lang) -> (TempDir, std::
     let snapshot_path = temp.path().join("snapshot.json");
     fs::write(
         temp.path().join("config.toml"),
-        format!("[snapshot]\npath = {:?}\n", snapshot_path.display().to_string()),
+        format!("[snapshot]\npath = {}\n", support::toml_string(&snapshot_path.display().to_string())),
     )
     .unwrap();
     let mut store = Store::open(&db).unwrap();

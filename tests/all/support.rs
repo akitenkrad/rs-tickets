@@ -37,14 +37,20 @@ pub fn run_with_stdin(db: &Path, args: &[&str], stdin: &str) -> Output {
 
 pub fn run_human(db: &Path, lang: &str, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rs-tickets"));
-    command
-        .arg("--db")
-        .arg(db)
-        .args(["--lang", lang])
-        .args(args)
-        .env("RS_TICKETS_NOW", NOW)
-        .env("TZ", "Asia/Tokyo");
+    command.arg("--db").arg(db).args(["--lang", lang]).args(args).env("RS_TICKETS_NOW", NOW);
+    set_test_time_zone(&mut command);
     command.output().unwrap()
+}
+
+pub fn toml_string(value: &str) -> String {
+    toml_edit::value(value).to_string()
+}
+
+#[test]
+fn toml_string_round_trips_a_windows_path() {
+    let path = r"C:\Users\runneradmin\AppData\Local\Temp\rs-tickets";
+    let document = format!("path = {}\n", toml_string(path)).parse::<toml::Value>().unwrap();
+    assert_eq!(document["path"].as_str(), Some(path));
 }
 
 pub fn text(output: &Output) -> String {
@@ -82,14 +88,17 @@ pub fn create_task(db: &Path, summary: &str) -> serde_json::Value {
 
 fn command(db: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rs-tickets"));
+    command.arg("--db").arg(db).arg("--json").args(args).env("RS_TICKETS_NOW", NOW);
+    set_test_time_zone(&mut command);
     command
-        .arg("--db")
-        .arg(db)
-        .arg("--json")
-        .args(args)
-        .env("RS_TICKETS_NOW", NOW)
-        .env("TZ", "Asia/Tokyo");
-    command
+}
+
+pub fn set_test_time_zone(command: &mut Command) {
+    // chrono::Local honors TZ on Unix; Windows uses the system time zone instead.
+    #[cfg(unix)]
+    command.env("TZ", "Asia/Tokyo");
+    #[cfg(not(unix))]
+    let _ = command;
 }
 
 pub struct FixtureJiraClient;

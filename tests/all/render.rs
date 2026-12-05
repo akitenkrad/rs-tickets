@@ -5,7 +5,7 @@ use rs_tickets::i18n::Lang;
 use rs_tickets::viz::png::{FontSelectionError, default_font_candidates, select_font};
 use tempfile::tempdir;
 
-use super::support::{create_project, json, run, run_at, run_human};
+use super::support::{create_project, json, run, run_at, run_human, toml_string};
 
 fn png_dimensions(path: &std::path::Path) -> (u32, u32) {
     image::image_dimensions(path).unwrap()
@@ -22,7 +22,7 @@ fn usable_test_font() -> Option<PathBuf> {
 fn configure_font(database: &Path, font: &Path) {
     fs::write(
         database.parent().unwrap().join("config.toml"),
-        format!("[render]\nfont = {:?}\n", font.to_string_lossy()),
+        format!("[render]\nfont = {}\n", toml_string(&font.to_string_lossy())),
     )
     .unwrap();
 }

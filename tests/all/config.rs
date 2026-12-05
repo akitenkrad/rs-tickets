@@ -99,3 +99,23 @@ fn editor_write_and_removal_preserve_existing_sections_and_comments() {
     assert!(written.contains("# backup note"));
     assert!(written.contains("# snapshot note"));
 }
+
+#[test]
+fn config_write_round_trips_windows_paths_and_editor_commands() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    let windows_path = r"C:\Users\runneradmin\AppData\Local\rs-tickets";
+    let mut configured = config::Config::default();
+    configured.backup.mirrors = vec![format!(r"{windows_path}\backups")];
+    configured.snapshot.path = Some(format!(r"{windows_path}\snapshot.json"));
+    configured.tui.editor = Some(r"C:\Program Files\Editor\editor.exe --wait".to_owned());
+    configured.render.font = Some(format!(r"{windows_path}\font.ttf"));
+
+    config::save(&db, &configured).unwrap();
+    let loaded = config::load(&db).unwrap();
+
+    assert_eq!(loaded.backup.mirrors, configured.backup.mirrors);
+    assert_eq!(loaded.snapshot.path, configured.snapshot.path);
+    assert_eq!(loaded.tui.editor, configured.tui.editor);
+    assert_eq!(loaded.render.font, configured.render.font);
+}

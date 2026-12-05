@@ -3,19 +3,19 @@ use std::process::Command;
 
 use tempfile::tempdir;
 
-use super::support::{NOW, create_project};
+use super::support::{NOW, create_project, set_test_time_zone, toml_string};
 
 fn backup(db: &std::path::Path, out: &std::path::Path, now: &str) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_rs-tickets"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rs-tickets"));
+    command
         .arg("--db")
         .arg(db)
         .arg("--json")
         .args(["backup", "--dir"])
         .arg(out)
-        .env("RS_TICKETS_NOW", now)
-        .env("TZ", "Asia/Tokyo")
-        .output()
-        .unwrap()
+        .env("RS_TICKETS_NOW", now);
+    set_test_time_zone(&mut command);
+    command.output().unwrap()
 }
 
 #[test]
@@ -26,7 +26,10 @@ fn backup_writes_database_jsonl_prunes_only_owned_names_and_skips_missing_mirror
     create_project(&db, "DEMO");
     fs::write(
         db.parent().unwrap().join("config.toml"),
-        format!("[backup]\nmirrors = [\"{}\"]\n", temp.path().join("not-mounted/mirror").display()),
+        format!(
+            "[backup]\nmirrors = [{}]\n",
+            toml_string(&temp.path().join("not-mounted/mirror").display().to_string())
+        ),
     )
     .unwrap();
     fs::create_dir_all(&backups).unwrap();
@@ -88,7 +91,7 @@ fn backup_copies_the_local_files_to_a_mounted_mirror_without_leaving_partials() 
     create_project(&db, "DEMO");
     fs::write(
         db.parent().unwrap().join("config.toml"),
-        format!("[backup]\nmirrors = [\"{}\"]\n", mirror.display()),
+        format!("[backup]\nmirrors = [{}]\n", toml_string(&mirror.display().to_string())),
     )
     .unwrap();
 

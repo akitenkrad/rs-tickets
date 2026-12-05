@@ -16,7 +16,7 @@ fn sprint_start_prechecks_active_conflicts_and_fills_a_missing_start() {
     let second_id = second["id"].as_i64().unwrap().to_string();
 
     json(&run(&db, &["sprint", "edit", &first_id, "--clear-start"]));
-    let started = json(&run_at(&db, "2026-12-31T15:00:00.000Z", &["sprint", "start", &first_id]));
+    let started = json(&run_at(&db, "2027-01-01T03:00:00.000Z", &["sprint", "start", &first_id]));
     assert_eq!(started["state"], "active");
     assert_eq!(started["start"], "2027-01-01");
 

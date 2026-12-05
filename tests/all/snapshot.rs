@@ -4,12 +4,12 @@ use clap::Parser as _;
 use rs_tickets::cli::Cli;
 use rs_tickets::commands;
 
-use crate::support::{NOW, error_json, json, run, run_at};
+use crate::support::{NOW, error_json, json, run, run_at, toml_string};
 
 fn configure(db: &std::path::Path, snapshot: &std::path::Path) {
     fs::write(
         db.parent().unwrap().join("config.toml"),
-        format!("[snapshot]\npath = {:?}\n", snapshot.display().to_string()),
+        format!("[snapshot]\npath = {}\n", toml_string(&snapshot.display().to_string())),
     )
     .unwrap();
 }
