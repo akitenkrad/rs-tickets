@@ -127,6 +127,9 @@ pub struct TuiLabels {
     pub wbs_sprint_help: &'static [KeyHelpGroup],
     pub settings_help: &'static [KeyHelpGroup],
     pub sprint_create: &'static str,
+    pub sprint_edit: &'static str,
+    pub edit_hint: &'static str,
+    pub closed_sprint_edit: &'static str,
     pub sprint_delete: &'static str,
     pub sprint_delete_hint: &'static str,
     pub closed_sprint_delete: &'static str,
@@ -223,7 +226,10 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             sprint_help: &[
                 ("Move", &[("↑↓", "row"), ("[]", "sprint"), ("/", "search")]),
                 ("Issue", &[("Enter", "details"), ("m", "move"), ("x", "completed"), ("o", "sort")]),
-                ("Sprint", &[("N", "new"), ("S", "start"), ("C", "complete"), ("D", "delete")]),
+                (
+                    "Sprint",
+                    &[("N", "new"), ("E", "edit"), ("S", "start"), ("C", "complete"), ("D", "delete")],
+                ),
                 ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
             ],
             wbs_help: &[
@@ -245,6 +251,9 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("General", &[("?", "help"), ("q", "quit")]),
             ],
             sprint_create: "Create sprint",
+            sprint_edit: "Edit sprint",
+            edit_hint: "Tab: field · Enter: save · Esc: cancel",
+            closed_sprint_edit: "Closed sprints cannot be edited",
             sprint_delete: "Delete sprint",
             sprint_delete_hint: "y: delete · n/Esc: cancel",
             closed_sprint_delete: "Closed sprints cannot be deleted",
@@ -338,7 +347,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             sprint_help: &[
                 ("移動", &[("↑↓", "行"), ("[]", "スプリント"), ("/", "検索")]),
                 ("課題", &[("Enter", "詳細"), ("m", "出し入れ"), ("x", "完了済み"), ("o", "並べ替え")]),
-                ("スプリント", &[("N", "作成"), ("S", "開始"), ("C", "終了"), ("D", "削除")]),
+                ("スプリント", &[("N", "作成"), ("E", "編集"), ("S", "開始"), ("C", "終了"), ("D", "削除")]),
                 ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
             ],
             wbs_help: &[
@@ -360,6 +369,9 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("全体", &[("?", "ヘルプ"), ("q", "終了")]),
             ],
             sprint_create: "スプリントの作成",
+            sprint_edit: "スプリントの編集",
+            edit_hint: "Tab: 項目切替 · Enter: 保存 · Esc: 中止",
+            closed_sprint_edit: "終了したスプリントは編集できません",
             sprint_delete: "スプリントの削除",
             sprint_delete_hint: "y: 削除 · n/Esc: やめる",
             closed_sprint_delete: "終了したスプリントは削除できません",

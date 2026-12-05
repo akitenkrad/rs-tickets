@@ -17,7 +17,7 @@ use crate::snapshot;
 use crate::store::Store;
 use crate::store::issues::{CreateIssueInput, EditIssueInput, IssueView};
 use crate::store::query::{DescendantCategoryCounts, ListIssue, TreeView};
-use crate::store::sprints::{CreateSprintInput, SprintData};
+use crate::store::sprints::{CreateSprintInput, EditSprintInput, SprintData};
 use crate::viz::cache::ChartImageCache;
 use crate::viz::geometry::{DateSpan, Window, gantt_window, shift_window};
 use crate::viz::progress::ProgressCounts;
@@ -264,6 +264,8 @@ pub(crate) enum Modal {
         field: CreateField,
     },
     SprintCreate {
+        /// `Some(id)` edits that sprint; `None` creates a new one.
+        editing: Option<i64>,
         name: String,
         start: String,
         end: String,
@@ -770,6 +772,7 @@ impl App {
             Key::Char('N') => {
                 let (name, start, end) = default_sprint_fields(crate::clock::today()?);
                 self.modal = Some(Modal::SprintCreate {
+                    editing: None,
                     name,
                     start,
                     end,
@@ -777,6 +780,7 @@ impl App {
                     field: SprintCreateField::Name,
                 });
             }
+            Key::Char('E') => self.open_sprint_edit(),
             Key::Char('S') => {
                 if let Some(id) = self.selected_sprint_id() {
                     let result = self.store.start_sprint(id, "tui");
@@ -1092,6 +1096,7 @@ impl App {
                 _ => true,
             },
             Modal::SprintCreate {
+                editing,
                 name,
                 start,
                 end,
@@ -1109,6 +1114,30 @@ impl App {
                 Key::Char(character) => {
                     active_sprint_create(name, start, end, goal, *field).push(character);
                     true
+                }
+                Key::Enter if editing.is_some() => {
+                    let id = editing.unwrap_or_default();
+                    let result = self.store.edit_sprint(
+                        id,
+                        EditSprintInput {
+                            name: Some(name.trim().to_owned()),
+                            start: Some((!start.trim().is_empty()).then(|| start.trim().to_owned())),
+                            end: Some((!end.trim().is_empty()).then(|| end.trim().to_owned())),
+                            goal: Some(goal.clone()),
+                        },
+                        "tui",
+                    );
+                    match result {
+                        // Keep the window open with the typed values so a bad date can be fixed.
+                        Err(error @ (AppError::Invalid(_) | AppError::Workflow(_))) => {
+                            self.status = Some(error.to_string());
+                            true
+                        }
+                        result => {
+                            self.finish_write(result.map(|_| ()))?;
+                            false
+                        }
+                    }
                 }
                 Key::Enter => {
                     let project = self.current_project()?;
@@ -1440,6 +1469,24 @@ impl App {
             issue_key: None,
             options,
             selected: 0,
+        });
+    }
+
+    fn open_sprint_edit(&mut self) {
+        let Some(sprint) = self.selected_sprint() else {
+            return;
+        };
+        if sprint.state == "closed" {
+            self.status = Some(i18n::tui_labels(self.lang).closed_sprint_edit.to_owned());
+            return;
+        }
+        self.modal = Some(Modal::SprintCreate {
+            editing: Some(sprint.id),
+            name: sprint.name.clone(),
+            start: sprint.start.clone().unwrap_or_default(),
+            end: sprint.end.clone().unwrap_or_default(),
+            goal: sprint.goal.clone(),
+            field: SprintCreateField::Name,
         });
     }
 

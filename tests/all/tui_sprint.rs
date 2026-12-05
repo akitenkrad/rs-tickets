@@ -790,3 +790,105 @@ fn completing_into_a_new_sprint_leaves_done_issues_behind() {
     assert!(store.complete_sprint_into_new(id, "test").is_err());
     assert_eq!(store.sprints("MYTASK", &[]).unwrap().sprints.len(), before);
 }
+
+#[test]
+fn e_edits_name_dates_and_goal_of_the_selected_sprint() {
+    let (_temp, db, mut app, id) = fixture(Lang::Ja);
+    app.handle_key(Key::Char('2')).unwrap();
+    app.handle_key(Key::Char('E')).unwrap();
+    let screen = render(&app, 120, 30);
+    assert!(screen.contains("スプリントの編集"), "{screen}");
+    assert!(
+        screen.contains("Week-49") && screen.contains("2026-12-07") && screen.contains("架空のゴール"),
+        "{screen}"
+    );
+    assert!(screen.contains("Enter: 保存"), "{screen}");
+
+    // Replace each field: name, start, end, goal (Tab moves between them).
+    let replace = |app: &mut App, from: &str, to: &str| {
+        for _ in from.chars() {
+            app.handle_key(Key::Backspace).unwrap();
+        }
+        for character in to.chars() {
+            app.handle_key(Key::Char(character)).unwrap();
+        }
+    };
+    replace(&mut app, "Week-49", "Week-49 改");
+    app.handle_key(Key::Tab).unwrap();
+    replace(&mut app, "2026-12-01", "2026-12-02");
+    app.handle_key(Key::Tab).unwrap();
+    replace(&mut app, "2026-12-07", "2026-12-09");
+    app.handle_key(Key::Tab).unwrap();
+    replace(&mut app, "架空のゴール", "新しいゴール");
+    app.handle_key(Key::Enter).unwrap();
+
+    let sprint = Store::open(&db).unwrap().sprint(id, false).unwrap().sprint;
+    assert_eq!(sprint.name, "Week-49 改");
+    assert_eq!(sprint.start.as_deref(), Some("2026-12-02"));
+    assert_eq!(sprint.end.as_deref(), Some("2026-12-09"));
+    assert_eq!(sprint.goal, "新しいゴール");
+    assert!(render(&app, 120, 30).contains("Week-49 改"));
+
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    let changes: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE sprint_id = ?1 AND kind = 'sprint_changed' AND actor = 'tui'",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(changes, 4, "one event per changed field");
+}
+
+#[test]
+fn sprint_edit_keeps_the_window_open_on_bad_input_and_esc_changes_nothing() {
+    let (_temp, db, mut app, id) = fixture(Lang::En);
+    app.handle_key(Key::Char('2')).unwrap();
+    app.handle_key(Key::Char('E')).unwrap();
+    // End before start is refused; the window stays open with what was typed.
+    app.handle_key(Key::Tab).unwrap();
+    app.handle_key(Key::Tab).unwrap();
+    for _ in "2026-12-07".chars() {
+        app.handle_key(Key::Backspace).unwrap();
+    }
+    for character in "2026-11-01".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+    let screen = render(&app, 120, 30);
+    assert!(screen.contains("Edit sprint") && screen.contains("2026-11-01"), "{screen}");
+    app.handle_key(Key::Esc).unwrap();
+    let sprint = Store::open(&db).unwrap().sprint(id, false).unwrap().sprint;
+    assert_eq!(sprint.end.as_deref(), Some("2026-12-07"));
+
+    // An empty name is refused too.
+    app.handle_key(Key::Char('E')).unwrap();
+    for _ in "Week-49".chars() {
+        app.handle_key(Key::Backspace).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+    assert!(render(&app, 120, 30).contains("Edit sprint"));
+    app.handle_key(Key::Esc).unwrap();
+    assert_eq!(Store::open(&db).unwrap().sprint(id, false).unwrap().sprint.name, "Week-49");
+}
+
+#[test]
+fn closed_sprints_cannot_be_edited_from_the_tui() {
+    let (_temp, db, mut app, id) = fixture(Lang::Ja);
+    {
+        let mut store = Store::open(&db).unwrap();
+        store.start_sprint(id, "test").unwrap();
+        store.complete_sprint(id, "backlog", "test").unwrap();
+    }
+    app.handle_key(Key::Char('r')).unwrap();
+    app.handle_key(Key::Char('2')).unwrap();
+    app.handle_key(Key::Char('/')).unwrap();
+    for character in "Week-49".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('E')).unwrap();
+    let screen = render(&app, 120, 30);
+    assert!(!screen.contains("スプリントの編集"), "{screen}");
+    assert!(screen.contains("終了したスプリントは編集できません"), "{screen}");
+}

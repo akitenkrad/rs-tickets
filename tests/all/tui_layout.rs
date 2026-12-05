@@ -543,13 +543,16 @@ fn help_modal_contains_every_footer_group_and_pair_for_each_screen_and_language(
             &[
                 ("Move", &[("↑↓", "row"), ("[]", "sprint"), ("/", "search")]),
                 ("Issue", &[("Enter", "details"), ("m", "move"), ("x", "completed"), ("o", "sort")]),
-                ("Sprint", &[("N", "new"), ("S", "start"), ("C", "complete"), ("D", "delete")]),
+                (
+                    "Sprint",
+                    &[("N", "new"), ("E", "edit"), ("S", "start"), ("C", "complete"), ("D", "delete")],
+                ),
                 ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
             ],
             &[
                 ("移動", &[("↑↓", "行"), ("[]", "スプリント"), ("/", "検索")]),
                 ("課題", &[("Enter", "詳細"), ("m", "出し入れ"), ("x", "完了済み"), ("o", "並べ替え")]),
-                ("スプリント", &[("N", "作成"), ("S", "開始"), ("C", "終了"), ("D", "削除")]),
+                ("スプリント", &[("N", "作成"), ("E", "編集"), ("S", "開始"), ("C", "終了"), ("D", "削除")]),
                 ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
             ],
         ),
@@ -738,8 +741,8 @@ fn footer_headings_are_padded_and_pairs_line_up_across_rows() {
     assert!(first_key > sprint_end, "key cap must not touch the heading");
 
     // The second and third pairs of each row start in the same column.
-    assert_eq!(find_ascii(&buffer, width, first, " [] "), find_ascii(&buffer, width, second, " S "));
-    assert_eq!(find_ascii(&buffer, width, first, " / "), find_ascii(&buffer, width, second, " C "));
+    assert_eq!(find_ascii(&buffer, width, first, " [] "), find_ascii(&buffer, width, second, " E "));
+    assert_eq!(find_ascii(&buffer, width, first, " / "), find_ascii(&buffer, width, second, " S "));
 
     // Right column: headings padded to the same width, pairs aligned.
     let issue = find_ascii(&buffer, width, first, "Issue").unwrap();

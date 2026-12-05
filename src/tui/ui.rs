@@ -1210,19 +1210,23 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             8,
         ),
         Modal::SprintCreate {
+            editing,
             name,
             start,
             end,
             goal,
             field,
         } => (
-            labels.sprint_create,
+            if editing.is_some() { labels.sprint_edit } else { labels.sprint_create },
             vec![
                 modal_field(labels.sprint_name, name, matches!(field, SprintCreateField::Name)),
                 modal_field(i18n::issue_labels(lang).start, start, matches!(field, SprintCreateField::Start)),
                 modal_field(i18n::issue_labels(lang).due, end, matches!(field, SprintCreateField::End)),
                 modal_field(labels.goal, goal, matches!(field, SprintCreateField::Goal)),
-                Line::styled(labels.create_hint, Style::new().fg(Color::DarkGray)),
+                Line::styled(
+                    if editing.is_some() { labels.edit_hint } else { labels.create_hint },
+                    Style::new().fg(Color::DarkGray),
+                ),
             ],
             7,
         ),
