@@ -15,7 +15,7 @@
 - Optimistic locking (`--if-version`) and a change history for every issue
 - Stable JSON output (`--json`) and exit statuses for scripts
 - Online backups with retention and mirrors, deterministic JSON Lines export and restore, and dashboard snapshots
-- English and Japanese output (`--lang ja`) and optional Jira Cloud import
+- English and Japanese output (`--lang ja`) and optional Jira Cloud import through the `jira-import` feature
 
 ## Install
 
@@ -25,9 +25,15 @@ Requires a Rust toolchain.
 cargo install --locked --path .
 ```
 
+To include Jira Cloud fetching and verification, enable the optional feature:
+
+```sh
+cargo install rs-tickets --features jira-import
+```
+
 ## Quick start
 
-The database is created on first use at `~/.local/share/rs-tickets/tickets.db`. Pass `--db PATH` to use another file.
+The database is created on first use at `$HOME/.local/share/rs-tickets/tickets.db` on Linux and macOS, or `%APPDATA%\rs-tickets\tickets.db` on Windows. Pass `--db PATH` to use another file.
 
 ```sh
 rs-tickets project create DEMO --name "Demo"

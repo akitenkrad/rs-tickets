@@ -24,7 +24,7 @@
 
 | オプション | 意味 |
 |---|---|
-| `--db <DB>` | SQLite DB のパス．`RS_TICKETS_DB` より優先します．どちらも無い場合は `$HOME/.local/share/rs-tickets/tickets.db` を使います．ファイルと親ディレクトリが無ければ作ります． |
+| `--db <DB>` | SQLite DB のパス．`RS_TICKETS_DB` より優先します．どちらも無い場合，Linux と macOS では `$HOME/.local/share/rs-tickets/tickets.db`，Windows では `%APPDATA%\rs-tickets\tickets.db` を使います．ファイルと親ディレクトリが無ければ作ります． |
 | `--json` | 人向けの文章の代わりに，コンパクトな JSON オブジェクトを1個，標準出力へ書きます．エラーは標準エラー出力へ JSON で書きます． |
 | `--lang <LANG>` | 人向けの出力とエラーメッセージの言語．`en`（既定）または `ja`． |
 | `--actor <ACTOR>` | 書き込み操作の履歴に記録する名前．既定は `cli`．TUI は常に `tui` を記録します． |
@@ -413,7 +413,7 @@ rs-tickets --db restored.db restore export
 rs-tickets backup [--dir <DIR>]
 ```
 
-実行するたびに `tickets-YYYYMMDD.db` と `jsonl-YYYYMMDD/` をディレクトリに書き，同じ日のものは置き換えます．`--dir` を省くと，どの DB を選んでいても `$HOME/.local/share/rs-tickets/backups` を使います．世代の整理では，直近14日分の日付と，直近12か月それぞれの最初の日付を残し，これらの名前のファイルだけを削除します．`config.toml` に設定したミラーにも写しを置きます．[設定](configuration.ja.md#backup)を参照してください．
+実行するたびに `tickets-YYYYMMDD.db` と `jsonl-YYYYMMDD/` をディレクトリに書き，同じ日のものは置き換えます．`--dir` を省くと，どの DB を選んでいても，OS ごとのデータディレクトリにある `backups/` を使います．世代の整理では，直近14日分の日付と，直近12か月それぞれの最初の日付を残し，これらの名前のファイルだけを削除します．`config.toml` に設定したミラーにも写しを置きます．[設定](configuration.ja.md#backup)を参照してください．
 
 ```sh
 rs-tickets --json backup --dir backups
@@ -429,7 +429,7 @@ rs-tickets import jira --site <SITE> --project <PROJECT> [--phase <fetch|convert
 rs-tickets import verify --site <SITE> --project <PROJECT>
 ```
 
-認証情報，取得と変換の段階，競合の扱い，検証は [Jira の取り込み・書き出し・バックアップ](import.ja.md)で説明します．これらのコマンドは（`--phase convert` を除き）ネットワーク接続と Jira の認証情報を必要とし，取得の段階には既定で有効な `jira-import` フィーチャーが要ります．
+認証情報，取得と変換の段階，競合の扱い，検証は [Jira の取り込み・書き出し・バックアップ](import.ja.md)で説明します．Jira のネットワーク機能は既定では無効です．`cargo install rs-tickets --features jira-import` で有効にしてください．フィーチャーが無くてもコマンドは存在し，`--phase convert` は取得済みデータを変換できます．fetch，`--phase all`，verify はインストール方法を表示します．
 
 ## snapshot
 
@@ -484,7 +484,7 @@ rs-tickets render burndown <SPRINT_ID> --out <PATH> [--width <PX>]
 
 - `render wbs` は，検索条件に合う課題のガントチャートを，WBS 画面と同じ番号を付けて描きます．期間は `--from` と `--to`（両方とも必要），`--all` なら日付を持つ全範囲に前後7日の余白を付けたもの，既定では今日の前後90日です．既定の幅は1200．
 - `render burndown` は1つのスプリントのバーンダウンを描きます．既定の幅は960．
-- 文字のフォントは `[render] font` から読みます（[設定](configuration.ja.md#render)を参照）．フォントを読めない場合は警告を出し，文字の無い PNG を書きます．
+- 文字のフォントは `[render] font`，未設定なら OS ごとの候補を順に使います（[設定](configuration.ja.md#render)を参照）．設定したパスを使えない場合は，既定候補へ切り替えずエラーになります．既定候補をどれも使えない場合は，確認した全パスと `[render] font` の設定方法を示します．
 - これらのコマンドは，`--json` を付けても普通の文章を出力します．
 
 ```sh

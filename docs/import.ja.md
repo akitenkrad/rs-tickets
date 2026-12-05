@@ -2,6 +2,14 @@
 
 # Jira の取り込み・書き出し・バックアップ
 
+Jira へのネットワーク接続は任意で，既定のビルドでは無効です．取得と照合を有効にするには，`jira-import` フィーチャーを付けてインストールします．
+
+```sh
+cargo install rs-tickets --features jira-import
+```
+
+フィーチャーが無くても `import` コマンドは存在します．`--phase convert` は，取得済みの行をネットワーク接続なしで引き続き変換できます．fetch，`--phase all`，`import verify` は，代わりに上記のインストールコマンドを表示します．
+
 ## Jira の認証情報
 
 `rs-tickets` は Jira API トークンをコマンドライン引数で受け取りません．一時的なセッションでは `RS_TICKETS_JIRA_EMAIL` と `RS_TICKETS_JIRA_TOKEN` の両方を設定します．または，macOS の汎用パスワード項目 `rs-tickets-jira` を作り，`acct` 属性へ Jira のメールアドレス，パスワードへ API トークンを入れます．トークンをシェル履歴へ残さないため，項目の作成にはキーチェーンアクセスを使ってください．
@@ -44,7 +52,7 @@ rs-tickets --db ./restored.db --json restore ./export
 rs-tickets --db ./tickets.db --json backup --dir ./backups
 ```
 
-`--dir` を省くと `$HOME/.local/share/rs-tickets/backups` へ保存します．各実行では SQLite のオンラインバックアップによる `tickets-YYYYMMDD.db` と，`jsonl-YYYYMMDD/` を作ります．直近 14 世代の日次と，直近 12 か月の各月で最初の世代を残します．
+`--dir` を省くと，OS ごとのデータディレクトリ（Linux と macOS では `$HOME/.local/share/rs-tickets/`，Windows では `%APPDATA%\rs-tickets\`）の `backups/` へ保存します．各実行では SQLite のオンラインバックアップによる `tickets-YYYYMMDD.db` と，`jsonl-YYYYMMDD/` を作ります．直近 14 世代の日次と，直近 12 か月の各月で最初の世代を残します．
 
 DB と同じディレクトリの `config.toml` で，任意の写し先を指定できます．
 

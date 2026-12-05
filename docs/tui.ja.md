@@ -210,7 +210,7 @@ rs-tickets render wbs --out wbs.png --jql 'project = DEMO' --all --width 1200
 rs-tickets render burndown 1 --out burndown.png --width 960
 ```
 
-`render wbs` は，対になった `--from YYYY-MM-DD --to YYYY-MM-DD` も受け取ります．描画には DB の隣の設定にある `[render] font` を読みます．設定が無い場合は `/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc` の0番を試します．フォントを読めない場合は警告を出し，文字の無い PNG を書いて成功します．出力は同じディレクトリの一時ファイルへ書いてから名前を付け替えます．[`render`](cli.ja.md#render) も参照してください．
+`render wbs` は，対になった `--from YYYY-MM-DD --to YYYY-MM-DD` も受け取ります．描画には DB の隣の設定にある `[render] font` を読み，未設定なら OS ごとの候補で最初に使えるものを選びます．設定したパスを使えない場合や，既定候補をどれも使えない場合はエラーになります．出力は同じディレクトリの一時ファイルへ書いてから名前を付け替えます．[`render`](cli.ja.md#render)と[設定](configuration.ja.md#render)も参照してください．
 
 ```toml
 [render]

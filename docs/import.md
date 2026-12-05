@@ -2,6 +2,14 @@
 
 # Jira import, export, and backup
 
+Jira network access is optional and disabled in the default build. Install with the `jira-import` feature to enable fetch and verify:
+
+```sh
+cargo install rs-tickets --features jira-import
+```
+
+The `import` command is present without the feature. `--phase convert` continues to convert previously fetched rows without network access; fetch, `--phase all`, and `import verify` instead print the installation command above.
+
 ## Jira credentials
 
 `rs-tickets` never accepts a Jira API token as a command-line argument. Set both `RS_TICKETS_JIRA_EMAIL` and `RS_TICKETS_JIRA_TOKEN` for a temporary session, or create a macOS generic-password item named `rs-tickets-jira`. Its `acct` attribute is the Jira email address and its password is the API token. Prefer Keychain Access when creating the item so the token does not enter shell history.
@@ -44,7 +52,7 @@ Restore requires a database with no user data. Every table has one JSON Lines fi
 rs-tickets --db ./tickets.db --json backup --dir ./backups
 ```
 
-Without `--dir`, backups go to `$HOME/.local/share/rs-tickets/backups`. Each run writes `tickets-YYYYMMDD.db` through SQLite's online backup API and `jsonl-YYYYMMDD/`. The command retains the most recent 14 daily generations and the first retained generation of each of the most recent 12 months.
+Without `--dir`, backups go to `backups/` under the platform data directory (`$HOME/.local/share/rs-tickets/` on Linux and macOS, `%APPDATA%\rs-tickets\` on Windows). Each run writes `tickets-YYYYMMDD.db` through SQLite's online backup API and `jsonl-YYYYMMDD/`. The command retains the most recent 14 daily generations and the first retained generation of each of the most recent 12 months.
 
 Optional mirrors are read from `config.toml` beside the selected database:
 

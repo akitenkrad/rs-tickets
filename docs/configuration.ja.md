@@ -10,12 +10,12 @@ DB は次の優先順で選びます．
 
 1. `--db PATH`．
 2. 環境変数 `RS_TICKETS_DB`．
-3. `$HOME/.local/share/rs-tickets/tickets.db`．
+3. Linux と macOS では `$HOME/.local/share/rs-tickets/tickets.db`，Windows では `%APPDATA%\rs-tickets\tickets.db`．
 
-ファイルと親ディレクトリは，最初に使うときに作られます．既定のデータディレクトリは次のようになります．
+ファイルと親ディレクトリは，最初に使うときに作られます．既定のデータディレクトリは，Linux と macOS では `$HOME/.local/share/rs-tickets/`，Windows では `%APPDATA%\rs-tickets\` です．内容は次のようになります．
 
 ```text
-~/.local/share/rs-tickets/
+rs-tickets/
 ├── tickets.db        # the database (SQLite, WAL mode)
 ├── config.toml       # optional settings
 └── backups/          # `backup` output and pre-migration copies
@@ -50,7 +50,7 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 | `tui.editor` | 文字列 | TUI で説明とコメントを書くエディタ | [エディタ](#エディタ)を参照 |
 | `snapshot.path` | 文字列 | `--out` を省いた `snapshot` と，書き込みごとの自動スナップショット | 自動スナップショットなし |
 | `backup.mirrors` | 文字列の配列 | `backup` が作る追加の写し | ミラーなし |
-| `render.font` | 文字列 | `render` の PNG に描く文字 | `/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc` |
+| `render.font` | 文字列 | `render` の PNG に描く文字 | 下記の OS 別候補で最初に使えるもの |
 
 `snapshot.path`，`backup.mirrors`，`render.font` の相対パスは，`config.toml` のディレクトリではなく，コマンドを実行したときのカレントディレクトリを基準に解決されます．絶対パスで書いてください．
 
@@ -91,18 +91,28 @@ TUI の設定画面（`4`）で `[tui] editor` を編集できます．既存の
 
 対象は `tickets-YYYYMMDD.db` という名前のファイルと `jsonl-YYYYMMDD` という名前のディレクトリだけで，ほかのものには触れません．同じ日に2回バックアップすると，その日のファイルを置き換えます．
 
-バックアップのディレクトリ自体は `backup --dir` で指定します．省くと，`--db` で別の場所を選んでいても `$HOME/.local/share/rs-tickets/backups` を使います．
+バックアップのディレクトリ自体は `backup --dir` で指定します．省くと，`--db` で別の場所を選んでいても，OS ごとのデータディレクトリにある `backups/` を使います．
 
 ### render
 
-`font` は TrueType または OpenType のファイル（`.ttf`，`.otf`，`.ttc`．最初のフェイスを使う）です．読めない，または解析できない場合，`render` は警告を出し，文字の無い PNG を書きます．
+`font` は TrueType または OpenType のファイル（`.ttf`，`.otf`，`.ttc`．フェイス番号 0 を使う）です．設定した場合は，そのパスだけを使います．設定したファイルを読めない，または解析できない場合，`render` はパスを示すエラーで失敗し，既定候補へ切り替えません．
+
+`font` を設定していない場合，OS ごとに次の順で，存在して解析できる最初のファイルを使います．
+
+- macOS: `/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc`，`/System/Library/Fonts/Hiragino Sans GB.ttc`，`/Library/Fonts/Arial Unicode.ttf`，`/System/Library/Fonts/Supplemental/Arial Unicode.ttf`．
+- Linux: `/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc`，`/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc`，`/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc`，`/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc`，`/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf`，`/usr/share/fonts/truetype/fonts-japanese-gothic.ttf`，`/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`．最後の候補は代替用で，日本語を表示できません．
+- Windows: `%WINDIR%\Fonts\YuGothM.ttc`，`%WINDIR%\Fonts\meiryo.ttc`，`%WINDIR%\Fonts\msgothic.ttc`，`%WINDIR%\Fonts\arial.ttf`．`WINDIR` が無い場合は `C:\Windows` を使います．
+
+どの候補も使えない場合，`render` は確認した全パスを列挙し，`config.toml` に `[render] font` を設定するよう示して失敗します．有効なフォントに収録されていない文字の扱いは従来どおりです．
 
 ## 環境変数
 
 | 変数 | 意味 |
 |---|---|
 | `RS_TICKETS_DB` | `--db` が無いときの DB のパス． |
-| `HOME` | 既定の DB のパスと既定のバックアップ先の基点． |
+| `HOME` | Linux と macOS で使う，既定の DB とバックアップ先の基点． |
+| `APPDATA` | Windows で使う，既定の DB とバックアップ先の基点． |
+| `WINDIR` | Windows のフォント候補の基点．無い場合は `C:\Windows`． |
 | `VISUAL`，`EDITOR` | TUI のエディタの代替（[エディタ](#エディタ)を参照）． |
 | `PATH` | TUI の設定画面で入力したエディタの確認に使う． |
 | `RS_TICKETS_JIRA_EMAIL`，`RS_TICKETS_JIRA_TOKEN` | `import` で使う Jira の認証情報．[Jira の取り込み・書き出し・バックアップ](import.ja.md)を参照． |

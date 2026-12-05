@@ -1,5 +1,7 @@
 //! PNG export with optional TrueType headings and atomic replacement.
 
+use std::ffi::OsString;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +10,7 @@ use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
 
 use crate::config;
 use crate::error::{AppError, AppResult};
+use crate::file;
 use crate::i18n::{self, Lang};
 use crate::store::Store;
 
@@ -16,7 +19,100 @@ use super::gantt::{GanttItem, render_gantt};
 use super::geometry::{DateSpan, Window, gantt_window, month_ticks, parse_day};
 use super::palette;
 
-const DEFAULT_FONT: &str = "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc";
+#[derive(Debug, Eq, PartialEq)]
+pub struct FontSelection {
+    pub path: PathBuf,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum FontSelectionError {
+    ConfiguredFont { path: PathBuf, reason: String },
+    NoUsableCandidates { tried: Vec<PathBuf> },
+}
+
+impl FontSelectionError {
+    pub fn localized_message(&self, lang: Lang) -> String {
+        match self {
+            Self::ConfiguredFont { path, reason } => i18n::render_configured_font_error(lang, &path.display().to_string(), reason),
+            Self::NoUsableCandidates { tried } => {
+                let tried = tried.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ");
+                i18n::render_no_font_error(lang, &tried)
+            }
+        }
+    }
+}
+
+pub fn default_font_candidates() -> Vec<PathBuf> {
+    if cfg!(target_os = "macos") {
+        [
+            "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/Library/Fonts/Arial Unicode.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
+    } else if cfg!(target_os = "windows") {
+        let windows = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| OsString::from(r"C:\Windows")));
+        ["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc", "arial.ttf"]
+            .into_iter()
+            .map(|name| windows.join("Fonts").join(name))
+            .collect()
+    } else {
+        [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf",
+            "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
+    }
+}
+
+pub fn select_font<E>(
+    configured: Option<&Path>,
+    candidates: &[PathBuf],
+    exists: impl Fn(&Path) -> bool,
+    mut loader: impl FnMut(&Path) -> Result<Vec<u8>, E>,
+) -> Result<FontSelection, FontSelectionError>
+where
+    E: fmt::Display,
+{
+    if let Some(path) = configured {
+        if !exists(path) {
+            return Err(FontSelectionError::ConfiguredFont {
+                path: path.to_owned(),
+                reason: "file does not exist".to_owned(),
+            });
+        }
+        return loader(path)
+            .map(|bytes| FontSelection {
+                path: path.to_owned(),
+                bytes,
+            })
+            .map_err(|error| FontSelectionError::ConfiguredFont {
+                path: path.to_owned(),
+                reason: error.to_string(),
+            });
+    }
+
+    for path in candidates {
+        if !exists(path) {
+            continue;
+        }
+        if let Ok(bytes) = loader(path) {
+            return Ok(FontSelection { path: path.clone(), bytes });
+        }
+    }
+    Err(FontSelectionError::NoUsableCandidates { tried: candidates.to_vec() })
+}
 
 pub struct RenderOutcome {
     pub message: String,
@@ -238,11 +334,14 @@ pub fn render_sprint_burndown(store: &Store, sprint_id: i64, out: &Path, width: 
 
 fn font_for_database(database: &Path, lang: Lang) -> AppResult<(Option<Vec<u8>>, Option<String>)> {
     let configured = config::load(database)?.render.font;
-    let path = PathBuf::from(configured.unwrap_or_else(|| DEFAULT_FONT.to_owned()));
-    match fs::read(&path) {
-        Ok(bytes) if ttf_parser::Face::parse(&bytes, 0).is_ok() => Ok((Some(bytes), None)),
-        _ => Ok((None, Some(i18n::render_font_warning(lang, &path.display().to_string())))),
-    }
+    let candidates = default_font_candidates();
+    let selection = select_font(configured.as_deref().map(Path::new), &candidates, Path::exists, |path| {
+        let bytes = fs::read(path).map_err(|error| error.to_string())?;
+        ttf_parser::Face::parse(&bytes, 0).map_err(|error| error.to_string())?;
+        Ok::<_, String>(bytes)
+    })
+    .map_err(|error| AppError::Invalid(error.localized_message(lang)))?;
+    Ok((Some(selection.bytes), None))
 }
 
 fn write_png_atomic(path: &Path, pixmap: &Pixmap) -> AppResult<()> {
@@ -259,7 +358,7 @@ fn write_png_atomic(path: &Path, pixmap: &Pixmap) -> AppResult<()> {
         image::ImageFormat::Png,
     )
     .map_err(|error| AppError::Internal(format!("PNG: {error}")))
-    .and_then(|()| fs::rename(&temporary, path).map_err(AppError::from));
+    .and_then(|()| file::replace(&temporary, path).map_err(AppError::from));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }

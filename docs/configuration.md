@@ -10,12 +10,12 @@ The database is chosen in this order:
 
 1. `--db PATH`.
 2. The `RS_TICKETS_DB` environment variable.
-3. `$HOME/.local/share/rs-tickets/tickets.db`.
+3. `$HOME/.local/share/rs-tickets/tickets.db` on Linux and macOS, or `%APPDATA%\rs-tickets\tickets.db` on Windows.
 
-The file and its parent directory are created on first use. The default data directory therefore looks like this:
+The file and its parent directory are created on first use. The default data directory is `$HOME/.local/share/rs-tickets/` on Linux and macOS and `%APPDATA%\rs-tickets\` on Windows. It contains:
 
 ```text
-~/.local/share/rs-tickets/
+rs-tickets/
 ├── tickets.db        # the database (SQLite, WAL mode)
 ├── config.toml       # optional settings
 └── backups/          # `backup` output and pre-migration copies
@@ -50,7 +50,7 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 | `tui.editor` | string | Editor for descriptions and comments in the TUI | See [Editor](#editor) |
 | `snapshot.path` | string | `snapshot` without `--out`, and the automatic snapshot after each write | No automatic snapshot |
 | `backup.mirrors` | array of strings | Extra copies made by `backup` | No mirrors |
-| `render.font` | string | Text in `render` PNG files | `/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc` |
+| `render.font` | string | Text in `render` PNG files | First usable platform candidate listed below |
 
 Relative paths in `snapshot.path`, `backup.mirrors`, and `render.font` are resolved against the current working directory of the command, not the directory of `config.toml`. Use absolute paths.
 
@@ -91,18 +91,28 @@ Retention, applied to the backup directory and to each mirror, keeps:
 
 Only files named `tickets-YYYYMMDD.db` and directories named `jsonl-YYYYMMDD` are considered; anything else in the directory is left alone. A second backup on the same day replaces that day's files.
 
-The backup directory itself is set with `backup --dir`; without it, the directory is `$HOME/.local/share/rs-tickets/backups`, even when `--db` points elsewhere.
+The backup directory itself is set with `backup --dir`; without it, the directory is `backups/` under the platform data directory, even when `--db` points elsewhere.
 
 ### render
 
-`font` is a TrueType or OpenType file (`.ttf`, `.otf`, `.ttc`; the first face is used). If it cannot be read or parsed, `render` prints a warning and writes the PNG without text.
+`font` is a TrueType or OpenType file (`.ttf`, `.otf`, `.ttc`; face index 0 is used). When it is set, that exact path is used. If the configured file cannot be read or parsed, `render` fails with an error that names the path; it does not fall back.
+
+Without `font`, `render` uses the first file that exists and parses in this platform-specific order:
+
+- macOS: `/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc`, `/System/Library/Fonts/Hiragino Sans GB.ttc`, `/Library/Fonts/Arial Unicode.ttf`, `/System/Library/Fonts/Supplemental/Arial Unicode.ttf`.
+- Linux: `/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc`, `/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc`, `/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc`, `/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc`, `/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf`, `/usr/share/fonts/truetype/fonts-japanese-gothic.ttf`, `/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`. The last entry is a fallback and does not cover Japanese.
+- Windows: `%WINDIR%\Fonts\YuGothM.ttc`, `%WINDIR%\Fonts\meiryo.ttc`, `%WINDIR%\Fonts\msgothic.ttc`, `%WINDIR%\Fonts\arial.ttf`. If `WINDIR` is unset, `C:\Windows` is used.
+
+If no candidate is usable, `render` fails, lists every path it tried, and asks you to set `[render] font` in `config.toml`. Missing glyphs in an otherwise valid font retain the renderer's existing fallback behavior.
 
 ## Environment variables
 
 | Variable | Meaning |
 |---|---|
 | `RS_TICKETS_DB` | Database path when `--db` is not given. |
-| `HOME` | Base of the default database path and the default backup directory. |
+| `HOME` | Base of the default database path and default backup directory on Linux and macOS. |
+| `APPDATA` | Base of the default database path and default backup directory on Windows. |
+| `WINDIR` | Base of the Windows font candidates; defaults to `C:\Windows`. |
 | `VISUAL`, `EDITOR` | Editor fallbacks for the TUI (see [Editor](#editor)). |
 | `PATH` | Used to check the editor entered on the TUI settings screen. |
 | `RS_TICKETS_JIRA_EMAIL`, `RS_TICKETS_JIRA_TOKEN` | Jira credentials for `import`. See [Jira import, export, and backup](import.md). |

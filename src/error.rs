@@ -30,8 +30,8 @@ pub enum AppError {
     Conflict { key: String, expected: i64, actual: i64 },
     #[error("internal error: {0}")]
     Internal(String),
-    #[error("HOME is not set")]
-    HomeMissing,
+    #[error("required environment variable {0} is not set")]
+    DataDirectoryMissing(&'static str),
     #[error("invalid RS_TICKETS_NOW: {0}")]
     InvalidNow(String),
     #[error("database schema version {found} is newer than supported version {supported}")]
@@ -56,14 +56,16 @@ impl AppError {
             Self::Workflow(_) => "workflow",
             Self::Query { .. } => "query",
             Self::Conflict { .. } => "conflict",
-            Self::Internal(_) | Self::HomeMissing | Self::NewerSchema { .. } | Self::Io(_) | Self::Database(_) | Self::Json(_) => "internal",
+            Self::Internal(_) | Self::DataDirectoryMissing(_) | Self::NewerSchema { .. } | Self::Io(_) | Self::Database(_) | Self::Json(_) => {
+                "internal"
+            }
         }
     }
 
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Conflict { .. } => 2,
-            Self::Internal(_) | Self::HomeMissing | Self::NewerSchema { .. } | Self::Io(_) | Self::Database(_) | Self::Json(_) => 3,
+            Self::Internal(_) | Self::DataDirectoryMissing(_) | Self::NewerSchema { .. } | Self::Io(_) | Self::Database(_) | Self::Json(_) => 3,
             Self::Invalid(_)
             | Self::InvalidNow(_)
             | Self::NotFound(_)
@@ -116,7 +118,7 @@ impl AppError {
             } => i18n::query(lang, *position, found, expected, reason),
             Self::Conflict { key, expected, actual } => i18n::conflict(lang, key, *expected, *actual),
             Self::Internal(detail) => i18n::internal(lang, detail),
-            Self::HomeMissing => i18n::home_missing(lang),
+            Self::DataDirectoryMissing(variable) => i18n::data_directory_missing(lang, variable),
             Self::InvalidNow(detail) => i18n::invalid_now(lang, detail),
             Self::NewerSchema { found, supported } => i18n::newer_schema(lang, *found, *supported),
             Self::Io(error) => i18n::internal(lang, &format!("I/O: {error}")),

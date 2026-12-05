@@ -41,6 +41,7 @@ mod stats;
 mod support;
 mod transition;
 mod tree;
+#[cfg(unix)]
 mod tui_actions;
 mod tui_backlog;
 mod tui_detail;

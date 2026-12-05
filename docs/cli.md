@@ -24,7 +24,7 @@ Global options may be written before or after the command name.
 
 | Option | Meaning |
 |---|---|
-| `--db <DB>` | SQLite database path. Overrides `RS_TICKETS_DB`. Without either, `$HOME/.local/share/rs-tickets/tickets.db` is used. The file and its parent directory are created if missing. |
+| `--db <DB>` | SQLite database path. Overrides `RS_TICKETS_DB`. Without either, `$HOME/.local/share/rs-tickets/tickets.db` is used on Linux and macOS, or `%APPDATA%\rs-tickets\tickets.db` on Windows. The file and its parent directory are created if missing. |
 | `--json` | Print one compact JSON object on standard output instead of human-readable text. Errors become JSON on standard error. |
 | `--lang <LANG>` | Language of human-readable output and error messages: `en` (default) or `ja`. |
 | `--actor <ACTOR>` | Name recorded in the history of write operations. Default `cli`. The TUI always records `tui`. |
@@ -413,7 +413,7 @@ Write a dated online backup and a JSON Lines export, then apply retention.
 rs-tickets backup [--dir <DIR>]
 ```
 
-Each run writes `tickets-YYYYMMDD.db` and `jsonl-YYYYMMDD/` into the directory, replacing the files of the same day. Without `--dir` the directory is `$HOME/.local/share/rs-tickets/backups`, whichever database is selected. Retention keeps the 14 most recent dates and the earliest date of each of the 12 most recent months, and deletes only files with these names. Mirrors configured in `config.toml` receive a copy; see [Configuration](configuration.md#backup).
+Each run writes `tickets-YYYYMMDD.db` and `jsonl-YYYYMMDD/` into the directory, replacing the files of the same day. Without `--dir`, it uses `backups/` under the platform data directory, whichever database is selected. Retention keeps the 14 most recent dates and the earliest date of each of the 12 most recent months, and deletes only files with these names. Mirrors configured in `config.toml` receive a copy; see [Configuration](configuration.md#backup).
 
 ```sh
 rs-tickets --json backup --dir backups
@@ -429,7 +429,7 @@ rs-tickets import jira --site <SITE> --project <PROJECT> [--phase <fetch|convert
 rs-tickets import verify --site <SITE> --project <PROJECT>
 ```
 
-Credentials, the fetch/convert phases, conflict handling, and verification are described in [Jira import, export, and backup](import.md). These commands need network access and Jira credentials (except `--phase convert`), and the fetch phase requires the `jira-import` feature, which is enabled by default.
+Credentials, the fetch/convert phases, conflict handling, and verification are described in [Jira import, export, and backup](import.md). Jira network support is disabled by default; enable it with `cargo install rs-tickets --features jira-import`. Without the feature, the command remains available and `--phase convert` still converts already-fetched data, while fetch, `--phase all`, and verify print the installation instruction.
 
 ## snapshot
 
@@ -484,7 +484,7 @@ rs-tickets render burndown <SPRINT_ID> --out <PATH> [--width <PX>]
 
 - `render wbs` draws a Gantt chart of the issues that match the query, numbered like the WBS screen. The window is `--from`/`--to` (both required together), the full dated range with seven days of margin for `--all`, or 90 days before and after today by default. Default width 1200.
 - `render burndown` draws the burndown of one sprint. Default width 960.
-- The text font comes from `[render] font` (see [Configuration](configuration.md#render)). If the font cannot be read, a warning is printed and the PNG is written without text.
+- The text font comes from `[render] font`, or from the ordered platform candidates when it is unset (see [Configuration](configuration.md#render)). An unusable configured path is an error with no fallback. If no default candidate is usable, the error lists every path tried and asks for `[render] font`.
 - These commands print a plain message even with `--json`.
 
 ```sh

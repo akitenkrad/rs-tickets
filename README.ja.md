@@ -15,7 +15,7 @@
 - 楽観的ロック（`--if-version`）と，課題ごとの変更履歴
 - スクリプト向けの安定した JSON 出力（`--json`）と終了コード
 - 世代管理とミラーを備えたオンラインバックアップ，決定的な JSON Lines の書き出しと復元，ダッシュボード用スナップショット
-- 英語と日本語の表示（`--lang ja`），任意で使える Jira Cloud からの取り込み
+- 英語と日本語の表示（`--lang ja`），`jira-import` フィーチャーで任意に有効化できる Jira Cloud からの取り込み
 
 ## インストール
 
@@ -25,9 +25,15 @@ Rust ツールチェーンが必要です．
 cargo install --locked --path .
 ```
 
+Jira Cloud からの取得と照合を含める場合は，任意のフィーチャーを有効にします．
+
+```sh
+cargo install rs-tickets --features jira-import
+```
+
 ## クイックスタート
 
-DB は初回の実行時に `~/.local/share/rs-tickets/tickets.db` に作られます．別のファイルを使うときは `--db PATH` を付けます．
+DB は初回の実行時に，Linux と macOS では `$HOME/.local/share/rs-tickets/tickets.db`，Windows では `%APPDATA%\rs-tickets\tickets.db` に作られます．別のファイルを使うときは `--db PATH` を付けます．
 
 ```sh
 rs-tickets project create DEMO --name "Demo"

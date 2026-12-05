@@ -4,6 +4,8 @@ use std::process::{Command, Output};
 use serde_json::Value;
 use tempfile::TempDir;
 
+use rs_tickets::store::paths::resolve_default_data_dir;
+
 fn binary() -> &'static str {
     env!("CARGO_BIN_EXE_rs-tickets")
 }
@@ -13,7 +15,12 @@ fn run_doctor(db: Option<&Path>, environment_db: Option<&Path>, home: &Path) -> 
     if let Some(db) = db {
         command.arg("--db").arg(db);
     }
-    command.args(["--json", "doctor"]).env("HOME", home);
+    command.args(["--json", "doctor"]);
+    if cfg!(target_os = "windows") {
+        command.env("APPDATA", home);
+    } else {
+        command.env("HOME", home);
+    }
     match environment_db {
         Some(path) => {
             command.env("RS_TICKETS_DB", path);
@@ -23,6 +30,14 @@ fn run_doctor(db: Option<&Path>, environment_db: Option<&Path>, home: &Path) -> 
         }
     }
     command.output().unwrap()
+}
+
+fn expected_default_database(base: &Path) -> PathBuf {
+    if cfg!(target_os = "windows") {
+        base.join("rs-tickets/tickets.db")
+    } else {
+        base.join(".local/share/rs-tickets/tickets.db")
+    }
 }
 
 fn reported_db(output: &Output) -> PathBuf {
@@ -45,26 +60,43 @@ fn cli_db_takes_precedence_over_environment() {
 }
 
 #[test]
-fn environment_db_takes_precedence_over_home() {
+fn environment_db_takes_precedence_over_the_platform_default() {
     let temp = TempDir::new().unwrap();
     let environment_db = temp.path().join("environment/missing/tickets.db");
-    let home_db = temp.path().join(".local/share/rs-tickets/tickets.db");
+    let default_db = expected_default_database(temp.path());
 
     let output = run_doctor(None, Some(&environment_db), temp.path());
 
     assert_eq!(reported_db(&output), environment_db);
     assert!(environment_db.exists());
-    assert!(!home_db.exists());
+    assert!(!default_db.exists());
 }
 
 #[test]
-fn default_db_uses_home_and_creates_missing_parent() {
+fn default_db_uses_the_platform_data_directory_and_creates_missing_parent() {
     let temp = TempDir::new().unwrap();
-    let expected = temp.path().join(".local/share/rs-tickets/tickets.db");
+    let expected = expected_default_database(temp.path());
 
     let output = run_doctor(None, None, temp.path());
 
     assert_eq!(reported_db(&output), expected);
     assert!(expected.exists());
     assert!(expected.parent().unwrap().is_dir());
+}
+
+#[test]
+fn default_data_directory_resolution_covers_unix_and_windows_without_host_state() {
+    let home = Path::new("home-root");
+    let appdata = Path::new("appdata-root");
+
+    assert_eq!(
+        resolve_default_data_dir(Some(home.as_os_str()), Some(appdata.as_os_str()), false).unwrap(),
+        home.join(".local/share/rs-tickets")
+    );
+    assert_eq!(
+        resolve_default_data_dir(Some(home.as_os_str()), Some(appdata.as_os_str()), true).unwrap(),
+        appdata.join("rs-tickets")
+    );
+    assert_eq!(resolve_default_data_dir(None, Some(appdata.as_os_str()), false), Err("HOME"));
+    assert_eq!(resolve_default_data_dir(Some(home.as_os_str()), None, true), Err("APPDATA"));
 }

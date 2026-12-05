@@ -3,7 +3,34 @@ use std::fs;
 use rs_tickets::store::Store;
 use tempfile::tempdir;
 
+#[cfg(not(feature = "jira-import"))]
+use super::support::error_json;
 use super::support::{fetch_demo, json, run};
+
+#[cfg(not(feature = "jira-import"))]
+#[test]
+fn network_import_phases_remain_available_but_explain_how_to_enable_them() {
+    let temp = tempdir().unwrap();
+    let db = temp.path().join("tickets.db");
+
+    for arguments in [
+        &[
+            "import",
+            "jira",
+            "--site",
+            "example.atlassian.net",
+            "--project",
+            "DEMO",
+            "--phase",
+            "fetch",
+        ][..],
+        &["import", "verify", "--site", "example.atlassian.net", "--project", "DEMO"],
+    ] {
+        let error = error_json(&run(&db, arguments), 1);
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("cargo install rs-tickets --features jira-import"), "{message}");
+    }
+}
 
 #[test]
 fn fixture_conversion_imports_project_issues_comments_links_sprints_dates_and_history() {

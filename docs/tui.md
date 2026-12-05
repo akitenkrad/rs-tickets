@@ -210,7 +210,7 @@ rs-tickets render wbs --out wbs.png --jql 'project = DEMO' --all --width 1200
 rs-tickets render burndown 1 --out burndown.png --width 960
 ```
 
-`render wbs` also accepts a paired `--from YYYY-MM-DD --to YYYY-MM-DD`. The renderer reads `[render] font` from the configuration next to the database. Without it, `/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc` (face 0) is tried. An unreadable font produces a warning and a successful PNG without text. Output is written to a temporary file in the same directory and renamed into place. See also [`render`](cli.md#render).
+`render wbs` also accepts a paired `--from YYYY-MM-DD --to YYYY-MM-DD`. The renderer reads `[render] font` from the configuration next to the database, or uses the first usable platform candidate when it is unset. An unusable configured path, or the absence of every default candidate, is an error. Output is written to a temporary file in the same directory and renamed into place. See also [`render`](cli.md#render) and [Configuration](configuration.md#render).
 
 ```toml
 [render]

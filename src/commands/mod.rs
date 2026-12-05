@@ -369,7 +369,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                     }
                     #[cfg(not(feature = "jira-import"))]
                     return Err(AppError::Invalid(
-                        "Jira fetching is disabled; rebuild with the jira-import feature".to_owned(),
+                        "Jira fetching is disabled; install with `cargo install rs-tickets --features jira-import`".to_owned(),
                     ));
                 } else {
                     None
@@ -422,7 +422,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 let _ = arguments;
                 #[cfg(not(feature = "jira-import"))]
                 return Err(AppError::Invalid(
-                    "Jira verification is disabled; rebuild with the jira-import feature".to_owned(),
+                    "Jira verification is disabled; install with `cargo install rs-tickets --features jira-import`".to_owned(),
                 ));
             }
         },

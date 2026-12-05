@@ -9,6 +9,7 @@ pub mod commands;
 pub mod config;
 pub mod doctor;
 pub mod error;
+pub(crate) mod file;
 pub mod i18n;
 pub mod jira;
 pub mod markdown;

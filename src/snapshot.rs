@@ -9,6 +9,7 @@ use serde::Serialize;
 use crate::clock;
 use crate::config;
 use crate::error::{AppError, AppResult};
+use crate::file;
 use crate::store::Store;
 use crate::store::issues::{IssueView, LinkView};
 use crate::store::projects::{IssueTypeView, RequiredFieldView, StatusView};
@@ -268,7 +269,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
         let mut file = fs::File::create(&temporary)?;
         file.write_all(bytes)?;
         file.flush()?;
-        fs::rename(&temporary, path)?;
+        file::replace(&temporary, path)?;
         Ok(())
     })();
     if result.is_err() {

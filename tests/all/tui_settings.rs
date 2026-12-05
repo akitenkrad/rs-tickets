@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +14,9 @@ use rs_tickets::i18n::Lang;
 use rs_tickets::store::Store;
 use rs_tickets::store::issues::CreateIssueInput;
 use rs_tickets::tui::app::{App, EditorEnvironment, Key};
-use rs_tickets::tui::editor::{Editor, EditorCommandSource, NoopEditor, NoopTerminalMode, ProcessEditor, resolve_editor_command};
+use rs_tickets::tui::editor::{Editor, EditorCommandSource, NoopEditor, resolve_editor_command};
+#[cfg(unix)]
+use rs_tickets::tui::editor::{NoopTerminalMode, ProcessEditor};
 use rs_tickets::tui::ui;
 
 fn create_database(directory: &TempDir) -> PathBuf {
@@ -92,6 +95,7 @@ fn type_text(app: &mut App, text: &str) {
     }
 }
 
+#[cfg(unix)]
 fn executable(path: &Path, body: &str) {
     fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     let mut permissions = fs::metadata(path).unwrap().permissions();
@@ -198,6 +202,7 @@ fn editor_source_priority_and_settings_display_cover_all_four_sources() {
 }
 
 #[test]
+#[cfg(unix)]
 fn settings_input_saves_and_removes_editor_without_losing_existing_content() {
     let directory = tempfile::tempdir().unwrap();
     let (db, mut app) = app_with_environment(&directory, None, None);
@@ -247,6 +252,7 @@ fn missing_editor_is_not_saved_and_reports_a_localized_reason() {
 }
 
 #[test]
+#[cfg(unix)]
 fn editor_saved_in_settings_is_used_by_the_next_description_edit() {
     let directory = tempfile::tempdir().unwrap();
     let db = create_database(&directory);

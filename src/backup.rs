@@ -11,7 +11,8 @@ use crate::archive;
 use crate::clock;
 use crate::config;
 use crate::error::{AppError, AppResult};
-use crate::store::Store;
+use crate::file;
+use crate::store::{Store, paths};
 
 #[derive(Debug, Serialize)]
 pub struct BackupReport {
@@ -25,7 +26,7 @@ pub struct BackupReport {
 pub fn run(store: &Store, requested: Option<&Path>) -> AppResult<BackupReport> {
     let directory = match requested {
         Some(path) => path.to_owned(),
-        None => PathBuf::from(std::env::var_os("HOME").ok_or(AppError::HomeMissing)?).join(".local/share/rs-tickets/backups"),
+        None => paths::default_data_dir()?.join("backups"),
     };
     fs::create_dir_all(&directory)?;
     let date = clock::now()?.with_timezone(&chrono::Local).date_naive();
@@ -70,7 +71,7 @@ fn write_one(store: &Store, directory: &Path, database_name: &str, export_name: 
 fn copy_one(source: &Path, mirror: &Path, database_name: &str, export_name: &str) -> AppResult<()> {
     let partial = mirror.join(format!(".{database_name}.partial"));
     copy_file(&source.join(database_name), &partial)?;
-    fs::rename(&partial, mirror.join(database_name))?;
+    file::replace(&partial, &mirror.join(database_name))?;
 
     let partial = mirror.join(format!(".{export_name}.partial"));
     if partial.exists() {
@@ -81,7 +82,7 @@ fn copy_one(source: &Path, mirror: &Path, database_name: &str, export_name: &str
     if target.exists() {
         fs::remove_dir_all(&target)?;
     }
-    fs::rename(&partial, target)?;
+    file::replace(&partial, &target)?;
     Ok(())
 }
 

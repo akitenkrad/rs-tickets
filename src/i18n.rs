@@ -949,10 +949,19 @@ pub fn render_written(lang: Lang, path: &str) -> String {
     }
 }
 
-pub fn render_font_warning(lang: Lang, path: &str) -> String {
+pub fn render_configured_font_error(lang: Lang, path: &str, reason: &str) -> String {
     match lang {
-        Lang::En => format!("warning: could not read font {path}; writing PNG without text"),
-        Lang::Ja => format!("警告: フォント {path} を読めないため，文字なしで PNG を書き出します"),
+        Lang::En => format!("configured render font {path} could not be read or parsed ({reason}); fix [render] font in config.toml"),
+        Lang::Ja => {
+            format!("設定した描画用フォント {path} を読み込み，解析できませんでした（{reason}）．config.toml の [render] font を直してください")
+        }
+    }
+}
+
+pub fn render_no_font_error(lang: Lang, tried: &str) -> String {
+    match lang {
+        Lang::En => format!("no usable render font was found; tried: {tried}; set [render] font in config.toml"),
+        Lang::Ja => format!("描画に使えるフォントが見つかりませんでした．確認したパス: {tried}．config.toml に [render] font を設定してください"),
     }
 }
 
@@ -1058,10 +1067,10 @@ pub fn internal(lang: Lang, detail: &str) -> String {
     }
 }
 
-pub fn home_missing(lang: Lang) -> String {
+pub fn data_directory_missing(lang: Lang, variable: &str) -> String {
     match lang {
-        Lang::En => "internal error: HOME is not set".to_owned(),
-        Lang::Ja => "内部エラー: HOME が設定されていません".to_owned(),
+        Lang::En => format!("internal error: {variable} is not set"),
+        Lang::Ja => format!("内部エラー: {variable} が設定されていません"),
     }
 }
 
