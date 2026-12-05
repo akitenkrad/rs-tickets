@@ -122,6 +122,8 @@ struct Membership {
 
 impl Store {
     pub fn create_sprint(&mut self, input: CreateSprintInput, actor: &str) -> AppResult<SprintView> {
+        let mut input = input;
+        input.project = self.resolve_project_key(&input.project)?;
         let now_value = clock::now()?;
         let today = now_value.with_timezone(&Local).date_naive();
         let now = clock::format_timestamp(now_value);
@@ -353,16 +355,17 @@ impl Store {
     }
 
     pub fn add_to_sprint(&mut self, id: i64, issue_keys: &[String], actor: &str) -> AppResult<SprintView> {
+        let issue_keys = issue_keys.iter().map(|key| self.resolve_issue_key(key)).collect::<AppResult<Vec<_>>>()?;
         let now = clock::format_timestamp(clock::now()?);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sprint = raw_sprint(&transaction, id)?;
         if !matches!(sprint.state.as_str(), "future" | "active") {
             return Err(AppError::Workflow("issues can only be added to future or active sprints".to_owned()));
         }
-        for issue_key in issue_keys {
+        for issue_key in &issue_keys {
             validate_movable_issue(&transaction, issue_key, &sprint.project)?;
         }
-        for issue_key in issue_keys {
+        for issue_key in &issue_keys {
             let current = open_sprint_for_issue(&transaction, issue_key)?;
             if current == Some(id) {
                 continue;
@@ -395,13 +398,14 @@ impl Store {
     }
 
     pub fn remove_from_sprints(&mut self, issue_keys: &[String], actor: &str) -> AppResult<Vec<String>> {
+        let issue_keys = issue_keys.iter().map(|key| self.resolve_issue_key(key)).collect::<AppResult<Vec<_>>>()?;
         let now = clock::format_timestamp(clock::now()?);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for issue_key in issue_keys {
+        for issue_key in &issue_keys {
             validate_level_zero(&transaction, issue_key)?;
         }
         let mut removed = Vec::new();
-        for issue_key in issue_keys {
+        for issue_key in &issue_keys {
             let Some(old_id) = open_sprint_for_issue(&transaction, issue_key)? else {
                 continue;
             };
@@ -450,7 +454,8 @@ impl Store {
     }
 
     pub fn sprints(&self, project: &str, states: &[String]) -> AppResult<SprintList> {
-        ensure_project(&self.connection, project)?;
+        let project = self.resolve_project_key(project)?;
+        ensure_project(&self.connection, &project)?;
         for state in states {
             if !matches!(state.as_str(), "future" | "active" | "closed") {
                 return Err(AppError::Invalid(format!("invalid sprint state {state}")));
@@ -465,7 +470,7 @@ impl Store {
                       id",
         )?;
         let ids = statement
-            .query_map([project], |row| row.get::<_, i64>(0))?
+            .query_map([&project], |row| row.get::<_, i64>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         let today = clock::today()?;
         let sprints = ids

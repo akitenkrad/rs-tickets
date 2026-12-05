@@ -246,6 +246,7 @@ fn choose_field(list: &[Value], override_id: Option<&str>, predicate: impl Fn(&V
 
 /// Fetches Jira JSON into `import_raw` only. Conversion is deliberately separate.
 pub fn fetch(store: &mut Store, client: &impl JiraClient, options: &FetchOptions) -> AppResult<SelectedFields> {
+    reject_renamed_project(store, &options.project)?;
     let now = clock::now()?;
     let since_minutes = options
         .since
@@ -445,6 +446,7 @@ pub fn convert_dry_run(store: &mut Store, options: &ConvertOptions) -> AppResult
 }
 
 fn convert_mode(store: &mut Store, options: &ConvertOptions, dry_run: bool) -> AppResult<ImportReport> {
+    reject_renamed_project(store, &options.project)?;
     let project = raw_one(store, "project", &options.project)?;
     let statuses = raw_one(store, "statuses", &options.project)?;
     let mut issues = raw_many(store, "issue")?;
@@ -538,6 +540,16 @@ fn convert_mode(store: &mut Store, options: &ConvertOptions, dry_run: bool) -> A
         transaction.commit()?;
     }
     Ok(report)
+}
+
+fn reject_renamed_project(store: &Store, project: &str) -> AppResult<()> {
+    if let Some(current) = store.project_alias_target(project)? {
+        Err(AppError::Invalid(format!(
+            "project {project} was renamed to {current}; importing it would create duplicates"
+        )))
+    } else {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize)]

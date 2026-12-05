@@ -601,6 +601,56 @@ pub fn project_created(lang: Lang, key: &str, name: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn project_rename_confirmation(
+    lang: Lang,
+    old: &str,
+    new: &str,
+    issues: usize,
+    sprints: usize,
+    comments: usize,
+    labels: usize,
+    links: usize,
+    events: usize,
+) -> String {
+    match lang {
+        Lang::En => format!(
+            "Add --yes to rename {old} to {new}; issues: {issues}, sprints: {sprints}, comments: {comments}, labels: {labels}, links: {links}, events: {events}"
+        ),
+        Lang::Ja => format!(
+            "--yes を付けると {old} を {new} に改名します．課題 {issues} 件，スプリント {sprints} 件，コメント {comments} 件，ラベル {labels} 件，リンク {links} 件，履歴 {events} 件が対象です"
+        ),
+    }
+}
+
+pub fn project_renamed(lang: Lang, old: &str, new: &str) -> String {
+    match lang {
+        Lang::En => format!("Renamed project {old} to {new}"),
+        Lang::Ja => format!("プロジェクト {old} を {new} に改名しました"),
+    }
+}
+
+pub fn issue_type_added(lang: Lang, project: &str, name: &str, hierarchy: i64) -> String {
+    match lang {
+        Lang::En => format!("Added issue type {name} to {project} at hierarchy {hierarchy}"),
+        Lang::Ja => format!("{project} に課題の種類 {name}（階層 {hierarchy}）を追加しました"),
+    }
+}
+
+pub fn issue_type_renamed(lang: Lang, project: &str, old: &str, new: &str) -> String {
+    match lang {
+        Lang::En => format!("Renamed issue type {old} to {new} in {project}"),
+        Lang::Ja => format!("{project} の課題の種類 {old} を {new} に改名しました"),
+    }
+}
+
+pub fn renamed_project_import(lang: Lang, old: &str, current: &str) -> String {
+    match lang {
+        Lang::En => format!("{old} was renamed to {current}; importing it would create duplicates"),
+        Lang::Ja => format!("{old} は {current} に改名済みです．取り込むと重複します"),
+    }
+}
+
 pub fn required_fields_changed(lang: Lang, key: &str, issue_type: &str, fields: &[String], required: bool) -> String {
     let fields = fields.join(", ");
     match (lang, required) {

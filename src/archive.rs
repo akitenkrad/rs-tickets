@@ -26,6 +26,11 @@ const TABLES: &[Table] = &[
         order: "key",
     },
     Table {
+        name: "project_aliases",
+        columns: &["alias", "project_key", "created_at"],
+        order: "alias",
+    },
+    Table {
         name: "issue_types",
         columns: &["project_key", "name", "hierarchy", "position"],
         order: "project_key, name",
@@ -72,6 +77,11 @@ const TABLES: &[Table] = &[
             "version",
         ],
         order: "key",
+    },
+    Table {
+        name: "issue_key_aliases",
+        columns: &["alias", "issue_key", "created_at"],
+        order: "alias",
     },
     Table {
         name: "labels",
@@ -189,9 +199,8 @@ fn write_sql_json(writer: &mut impl std::io::Write, value: ValueRef<'_>) -> AppR
 
 pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
     let manifest: Value = serde_json::from_slice(&fs::read(directory.join("manifest.json"))?)?;
-    if manifest.get("schema").and_then(Value::as_str) != Some("rs-tickets.export/v1")
-        || manifest.get("schema_version").and_then(Value::as_i64) != Some(SCHEMA_VERSION)
-    {
+    let exported_version = manifest.get("schema_version").and_then(Value::as_i64);
+    if manifest.get("schema").and_then(Value::as_str) != Some("rs-tickets.export/v1") || !matches!(exported_version, Some(1 | 2)) {
         return Err(AppError::Invalid("unsupported or malformed export manifest".to_owned()));
     }
     let occupied: i64 = store.connection().query_row(
@@ -205,7 +214,10 @@ pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
     let transaction = store.connection_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.execute_batch("PRAGMA defer_foreign_keys = ON")?;
     let mut counts = std::collections::BTreeMap::new();
-    for table in TABLES {
+    for table in TABLES
+        .iter()
+        .filter(|table| exported_version == Some(SCHEMA_VERSION) || !matches!(table.name, "project_aliases" | "issue_key_aliases"))
+    {
         let placeholders = (1..=table.columns.len()).map(|index| format!("?{index}")).collect::<Vec<_>>().join(",");
         let sql = format!("INSERT INTO {}({}) VALUES ({placeholders})", table.name, table.columns.join(","));
         let mut statement = transaction.prepare(&sql)?;

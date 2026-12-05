@@ -693,6 +693,9 @@ impl Compiler {
                     .map_err(|_| value_error(value, "integer", "hierarchy requires an integer"))?;
                 self.simple_compare("it.hierarchy", operator, number)
             }
+            Field::Project | Field::Key | Field::Parent if matches!(operator, CompareOp::Eq | CompareOp::NotEq) => {
+                self.aliased_identifier_compare(field, operator, value)
+            }
             Field::Key if matches!(operator, CompareOp::Greater | CompareOp::GreaterEq | CompareOp::Less | CompareOp::LessEq) => {
                 let literal = self.literal(value)?;
                 let (project, sequence) = parse_key(&literal).ok_or_else(|| value_error(value, "issue key", "invalid issue key"))?;
@@ -744,6 +747,7 @@ impl Compiler {
                 Ok(if negated { format!("NOT {combined}") } else { combined })
             }
             Field::Sprint => self.sprint_in(negated, values),
+            Field::Project | Field::Key | Field::Parent => self.aliased_identifier_in(field, negated, values),
             Field::Category => {
                 let placeholders = values
                     .iter()
@@ -798,6 +802,32 @@ impl Compiler {
             "(LOWER(i.issue_type) = LOWER({placeholder}) OR EXISTS (SELECT 1 FROM issue_type_aliases qita WHERE qita.project_key = i.project_key AND qita.type_name = i.issue_type AND LOWER(qita.alias) = LOWER({placeholder})))"
         );
         Ok(if operator == CompareOp::Eq { matches } else { format!("NOT {matches}") })
+    }
+
+    fn aliased_identifier_compare(&mut self, field: Field, operator: CompareOp, value: &QueryValue) -> AppResult<String> {
+        let placeholder = self.bind(self.literal(value)?);
+        let (expression, aliases, target) = alias_expressions(field);
+        let matches = format!(
+            "(LOWER({expression}) = LOWER({placeholder}) OR EXISTS (SELECT 1 FROM {aliases} qa WHERE qa.{target} = {expression} AND LOWER(qa.alias) = LOWER({placeholder})))"
+        );
+        Ok(if operator == CompareOp::Eq { matches } else { format!("NOT {matches}") })
+    }
+
+    fn aliased_identifier_in(&mut self, field: Field, negated: bool, values: &[QueryValue]) -> AppResult<String> {
+        let placeholders = values
+            .iter()
+            .map(|value| self.literal(value).map(|value| self.bind(value)))
+            .collect::<AppResult<Vec<_>>>()?;
+        let lowered = placeholders
+            .iter()
+            .map(|placeholder| format!("LOWER({placeholder})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (expression, aliases, target) = alias_expressions(field);
+        let matches = format!(
+            "(LOWER({expression}) IN ({lowered}) OR EXISTS (SELECT 1 FROM {aliases} qa WHERE qa.{target} = {expression} AND LOWER(qa.alias) IN ({lowered})))"
+        );
+        Ok(if negated { format!("NOT {matches}") } else { matches })
     }
 
     fn date_compare(&mut self, field: Field, operator: CompareOp, value: &QueryValue) -> AppResult<String> {
@@ -894,6 +924,15 @@ impl Compiler {
     fn bind(&mut self, value: impl Into<SqlValue>) -> String {
         self.params.push(value.into());
         format!("?{}", self.params.len())
+    }
+}
+
+fn alias_expressions(field: Field) -> (&'static str, &'static str, &'static str) {
+    match field {
+        Field::Project => ("i.project_key", "project_aliases", "project_key"),
+        Field::Key => ("i.key", "issue_key_aliases", "issue_key"),
+        Field::Parent => ("i.parent_key", "issue_key_aliases", "issue_key"),
+        _ => unreachable!("field does not have key aliases"),
     }
 }
 

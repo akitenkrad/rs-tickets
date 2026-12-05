@@ -34,7 +34,7 @@ rs-tickets --db ./tickets.db --json export --format jsonl --out ./export
 rs-tickets --db ./restored.db --json restore ./export
 ```
 
-Restore requires a database with no user data. Every table has one JSON Lines file, and `manifest.json` records schema version 1 and row counts.
+Restore requires a database with no user data. Every table has one JSON Lines file, including `project_aliases.jsonl` and `issue_key_aliases.jsonl`, and `manifest.json` records schema version 2 and row counts. A schema-version-1 export can still be restored into the current database; its alias tables start empty.
 
 ## Backup and mirrors
 

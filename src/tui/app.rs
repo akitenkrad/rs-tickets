@@ -1923,11 +1923,19 @@ impl App {
             self.status = Some(i18n::tui_labels(self.lang).no_items.to_owned());
             return Ok(());
         }
-        let (issue_type, parent) = match selected {
-            Some(row) if row.hierarchy >= 1 => ("Task".to_owned(), row.key),
-            Some(row) if row.hierarchy == 0 => ("Subtask".to_owned(), row.key),
-            _ => ("Task".to_owned(), String::new()),
+        let (hierarchy, parent) = match selected {
+            Some(row) if row.hierarchy >= 1 => (0, row.key),
+            Some(row) if row.hierarchy == 0 => (-1, row.key),
+            _ => (0, String::new()),
         };
+        let issue_type = self
+            .store
+            .project(&project)?
+            .issue_types
+            .into_iter()
+            .find(|issue_type| issue_type.hierarchy == hierarchy)
+            .map(|issue_type| issue_type.name)
+            .ok_or_else(|| AppError::Invalid(format!("project {project} has no issue type at hierarchy {hierarchy}")))?;
         self.modal = Some(Modal::Create {
             project,
             issue_type,

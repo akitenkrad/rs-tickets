@@ -1,10 +1,11 @@
 use std::process::Command;
 
+use rusqlite::Connection;
 use serde_json::json;
 use tempfile::TempDir;
 
 #[test]
-fn doctor_creates_database_and_reports_healthy_v1_json() {
+fn doctor_creates_database_and_reports_healthy_v2_json() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("missing/doctor.db");
 
@@ -22,11 +23,50 @@ fn doctor_creates_database_and_reports_healthy_v1_json() {
         json!({
             "schema": "rs-tickets.doctor/v1",
             "db": path.to_string_lossy(),
-            "schema_version": 1,
+            "schema_version": 2,
             "integrity": "ok",
             "foreign_key_violations": 0
         })
     );
+}
+
+#[test]
+fn doctor_counts_foreign_key_violations_in_both_alias_tables() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("doctor.db");
+    let initial = Command::new(env!("CARGO_BIN_EXE_rs-tickets"))
+        .arg("--db")
+        .arg(&path)
+        .args(["--json", "doctor"])
+        .output()
+        .unwrap();
+    assert!(initial.status.success());
+
+    let connection = Connection::open(&path).unwrap();
+    connection.pragma_update(None, "foreign_keys", false).unwrap();
+    connection
+        .execute(
+            "INSERT INTO project_aliases(alias, project_key, created_at) VALUES ('OLD', 'MISSING', '2026-12-02T03:04:05.678Z')",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO issue_key_aliases(alias, issue_key, created_at) VALUES ('OLD-1', 'MISSING-1', '2026-12-02T03:04:05.678Z')",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rs-tickets"))
+        .arg("--db")
+        .arg(&path)
+        .args(["--json", "doctor"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["foreign_key_violations"], 2);
 }
 
 #[test]

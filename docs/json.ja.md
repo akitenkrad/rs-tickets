@@ -13,6 +13,7 @@
 | `rs-tickets.pick/v1` | `schema`, `issues` | `pick` |
 | `rs-tickets.transitions/v1` | `schema`, `key`, `current`, `available` | `transitions` |
 | `rs-tickets.project/v1` | `schema`, `key`, `name`, `next_seq`, `issue_types`, `statuses`, `transitions`, `required_fields` | project の設定コマンド |
+| `rs-tickets.project-renamed/v1` | `schema`, `old`, `new`, `name`, `issues`, `sprints`, `comments`, `labels`, `links`, `events` | `project rename --yes` |
 | `rs-tickets.sprint/v1` | `schema`, `id`, `project`, `name`, `state`, `start`, `end`, `goal`, `created`, `completed`, `days_left`, `issues?` | sprint の作成・表示・編集・開始・完了・追加 |
 | `rs-tickets.sprints/v1` | `schema`, `sprints` | `sprint list` |
 | `rs-tickets.burndown/v1` | `schema`, `sprint`, `days` | `sprint burndown` |
@@ -26,7 +27,7 @@
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
 | `rs-tickets.sprint-membership/v1` | `schema`, `removed` | `sprint remove` |
 
-先頭16行が P5 のスキーマです．末尾3行は，P1〜P4 のコマンドがすでに出力している追加スキーマです．
+先頭18行が P5 のスキーマです．末尾3行は，P1〜P4 のコマンドがすでに出力している追加スキーマです．
 
 ## 共通の入れ子オブジェクト
 
@@ -96,6 +97,8 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 
 例: `{"schema":"rs-tickets.project/v1","key":"MYTASK","name":"My tasks","next_seq":1,"issue_types":[],"statuses":[],"transitions":[],"required_fields":[]}`．
 
+`rs-tickets.project-renamed/v1` は以前のキー，現在のキー，変更後のプロジェクト名，対象になった課題・スプリント・コメント・ラベル・リンク・イベントの件数を返します．キーは契約表に記した順序で出力します．
+
 ### スプリントのスキーマ
 
 | スキーマ | キー | 型 | NULL | 説明・例 |
@@ -116,12 +119,12 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `generated_at` | string | 不可 | UTC の生成時刻 |
 | `revision` | integer | 不可 | events の最大 id．無ければ `0` |
 | `today` | string | 不可 | ローカル暦日 |
-| `projects` | object[] | 不可 | `{key,name,issue_types,statuses,required_fields}`，キー順 |
+| `projects` | object[] | 不可 | `{key,name,aliases,issue_types,statuses,required_fields}`，キー順．aliases は並べ替える |
 | `issues` | object[] | 不可 | アーカイブ済みを含む全課題，プロジェクトキー・数値連番順 |
 | `sprints` | sprint[] | 不可 | プロジェクト，id 順．issues は含めない |
 | `links` | object[] | 不可 | `{type,source,target}`，type/source/target 順 |
 
-スナップショットの課題は `schema: "rs-tickets.issue/v1"` を残し，`description` を含まず，`due_state: string`，`note_links: string[]`，`has_description: boolean`，`comment_count: integer` を加えます．`sprint` と `closed_sprints` は残します．スプリントは `schema: "rs-tickets.sprint/v1"` を残します．`due_state` は `none`，`overdue`，`today`，`soon`，`later` のいずれかです．
+スナップショットの課題は `schema: "rs-tickets.issue/v1"` を残し，`description` を含まず，`aliases: string[]`，`due_state: string`，`note_links: string[]`，`has_description: boolean`，`comment_count: integer` を加えます．`sprint` と `closed_sprints` は残します．aliases は並べ替えます．スプリントは `schema: "rs-tickets.sprint/v1"` を残します．`due_state` は `none`，`overdue`，`today`，`soon`，`later` のいずれかです．
 
 例: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05.678Z","revision":0,"today":"2026-12-02","projects":[],"issues":[],"sprints":[],"links":[]}`．
 
@@ -132,8 +135,8 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `import-report/v1` | map: `issue_types`，`categories`，`sprints`．integer: `comments`，`links`，`browse_links`，`unchanged`．array: `lossy_adf`，`unmapped_priorities`，`unmapped_link_types`，`missing_parents`，`local_conflicts`，`deleted` | キーが条件つき | convert/all の報告 |
 | `import-report/v1` | `phase: string`，`project: string` | キーが条件つき | fetch だけの報告 |
 | `import-verify/v1` | `project: string`，`jira_total: integer`，`database_total: integer`，`jira_done: integer`，`database_done: integer`，`matches: boolean` | 不可 | 件数の照合 |
-| `export/v1` | `schema_version: integer`，`tables: object<string,integer>` | 不可 | 決定的なテーブル行数 |
-| `doctor/v1` | `db: string`，`schema_version: integer`，`integrity: string`，`foreign_key_violations: integer` | 不可 | DB の検査結果 |
+| `export/v1` | `schema_version: integer`，`tables: object<string,integer>` | 不可 | 決定的なテーブル行数．現在の書き出しは版2，復元は版1と2に対応 |
+| `doctor/v1` | `db: string`，`schema_version: integer`，`integrity: string`，`foreign_key_violations: integer` | 不可 | DB の検査結果．現在の DB はスキーマ版2 |
 
 例: `{"schema":"rs-tickets.import-verify/v1","project":"MYTASK","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`．
 

@@ -34,7 +34,7 @@ rs-tickets --db ./tickets.db --json export --format jsonl --out ./export
 rs-tickets --db ./restored.db --json restore ./export
 ```
 
-復元先には利用者データが無い DB が必要です．各テーブルを 1 つの JSON Lines ファイルへ書き，`manifest.json` にスキーマ版 1 と行数を記録します．
+復元先には利用者データが無い DB が必要です．`project_aliases.jsonl` と `issue_key_aliases.jsonl` を含め，各テーブルを 1 つの JSON Lines ファイルへ書き，`manifest.json` にスキーマ版 2 と行数を記録します．スキーマ版 1 の書き出しも現在の DB へ復元でき，別名の2表は空の状態になります．
 
 ## バックアップと写し先
 

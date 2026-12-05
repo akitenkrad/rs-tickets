@@ -7,14 +7,16 @@ use rs_tickets::store::Store;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-const TABLES: [&str; 14] = [
+const TABLES: [&str; 16] = [
     "projects",
+    "project_aliases",
     "issue_types",
     "issue_type_aliases",
     "statuses",
     "transitions",
     "required_fields",
     "issues",
+    "issue_key_aliases",
     "labels",
     "comments",
     "links",
@@ -44,14 +46,14 @@ fn user_version(path: &Path) -> i64 {
 }
 
 #[test]
-fn empty_database_migrates_to_v1_with_every_table() {
+fn empty_database_migrates_to_v2_with_every_table() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
     File::create(&path).unwrap();
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 1);
+    assert_eq!(user_version(&path), 2);
     let actual = schema(&path).into_iter().map(|(name, _)| name).collect::<BTreeSet<_>>();
     for expected in TABLES {
         assert!(actual.contains(expected), "missing table {expected}: {actual:?}");
@@ -59,7 +61,7 @@ fn empty_database_migrates_to_v1_with_every_table() {
 }
 
 #[test]
-fn opening_v1_database_twice_is_idempotent() {
+fn opening_v2_database_twice_is_idempotent() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
 
@@ -67,8 +69,45 @@ fn opening_v1_database_twice_is_idempotent() {
     let first_schema = schema(&path);
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 1);
+    assert_eq!(user_version(&path), 2);
     assert_eq!(schema(&path), first_schema);
+}
+
+#[test]
+fn opening_v1_database_migrates_to_v2_without_losing_existing_data() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("tickets.db");
+    let connection = Connection::open(&path).unwrap();
+    connection.execute_batch(include_str!("../../src/store/schema_v1.sql")).unwrap();
+    connection.pragma_update(None, "user_version", 1).unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects(key, name, created_at) VALUES ('DEMO', 'Demo', '2026-12-02T03:04:05.678Z')",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+
+    drop(Store::open(&path).unwrap());
+
+    assert_eq!(user_version(&path), 2);
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(
+        connection
+            .query_row("SELECT name FROM projects WHERE key = 'DEMO'", [], |row| row.get::<_, String>(0))
+            .unwrap(),
+        "Demo"
+    );
+    for table in ["project_aliases", "issue_key_aliases"] {
+        let exists = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap();
+        assert!(exists, "missing migrated table {table}");
+    }
 }
 
 #[test]

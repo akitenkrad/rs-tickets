@@ -322,10 +322,42 @@ pub enum ProjectCommand {
     Show { key: String },
     /// List projects.
     List,
+    /// Rename a project and all of its issue keys.
+    Rename {
+        old: String,
+        new: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Manage a project's issue types.
+    Type(ProjectTypeArgs),
     /// Mark fields as required for an issue type.
     Require(RequiredFieldsArgs),
     /// Stop requiring fields for an issue type.
     Unrequire(RequiredFieldsArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ProjectTypeArgs {
+    #[command(subcommand)]
+    pub command: ProjectTypeCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProjectTypeCommand {
+    /// Add an issue type.
+    Add {
+        project: String,
+        name: String,
+        #[arg(long, allow_hyphen_values = true, value_parser = clap::value_parser!(i64).range(-1..=1))]
+        hierarchy: i64,
+        #[arg(long)]
+        position: Option<i64>,
+    },
+    /// Rename an issue type while preserving its old name as an alias.
+    Rename { project: String, old: String, new: String },
 }
 
 #[derive(Debug, Args)]

@@ -31,6 +31,7 @@ pub struct Snapshot {
 pub struct SnapshotProject {
     pub key: String,
     pub name: String,
+    pub aliases: Vec<String>,
     pub issue_types: Vec<IssueTypeView>,
     pub statuses: Vec<StatusView>,
     pub required_fields: Vec<RequiredFieldView>,
@@ -40,6 +41,7 @@ pub struct SnapshotProject {
 pub struct SnapshotIssue {
     pub schema: &'static str,
     pub key: String,
+    pub aliases: Vec<String>,
     pub project: String,
     pub seq: i64,
     #[serde(rename = "type")]
@@ -138,9 +140,11 @@ pub fn build(store: &Store) -> AppResult<Snapshot> {
         .into_iter()
         .map(|key| {
             let project = store.project(&key)?;
+            let aliases = aliases_for(connection, "project_aliases", "project_key", &key)?;
             Ok(SnapshotProject {
                 key: project.key,
                 name: project.name,
+                aliases,
                 issue_types: project.issue_types,
                 statuses: project.statuses,
                 required_fields: project.required_fields,
@@ -156,7 +160,8 @@ pub fn build(store: &Store) -> AppResult<Snapshot> {
         .into_iter()
         .map(|key| {
             let count = connection.query_row("SELECT COUNT(*) FROM comments WHERE issue_key = ?1", [&key], |row| row.get(0))?;
-            snapshot_issue(store.issue(&key, false, false)?, count, today)
+            let aliases = aliases_for(connection, "issue_key_aliases", "issue_key", &key)?;
+            snapshot_issue(store.issue(&key, false, false)?, aliases, count, today)
         })
         .collect::<AppResult<Vec<_>>>()?;
 
@@ -192,11 +197,18 @@ pub fn build(store: &Store) -> AppResult<Snapshot> {
     })
 }
 
-fn snapshot_issue(issue: IssueView, comment_count: i64, today: chrono::NaiveDate) -> AppResult<SnapshotIssue> {
+fn aliases_for(connection: &rusqlite::Connection, table: &str, target_column: &str, target: &str) -> AppResult<Vec<String>> {
+    let sql = format!("SELECT alias FROM {table} WHERE {target_column} = ?1 ORDER BY alias");
+    let mut statement = connection.prepare(&sql)?;
+    Ok(statement.query_map([target], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn snapshot_issue(issue: IssueView, aliases: Vec<String>, comment_count: i64, today: chrono::NaiveDate) -> AppResult<SnapshotIssue> {
     let due_state = query::due_state(issue.due.as_deref(), today);
     Ok(SnapshotIssue {
         schema: "rs-tickets.issue/v1",
         key: issue.key,
+        aliases,
         project: issue.project,
         seq: issue.seq,
         issue_type: issue.issue_type,

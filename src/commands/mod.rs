@@ -3,7 +3,9 @@
 use std::io::{self, Read as _};
 use std::path::Path;
 
-use crate::cli::{Command, ImportCommand, LinkArgs, ProjectCommand, RenderCommand, SprintCommand, StatusCommand, WorkflowCommand};
+use crate::cli::{
+    Command, ImportCommand, LinkArgs, ProjectCommand, ProjectTypeCommand, RenderCommand, SprintCommand, StatusCommand, WorkflowCommand,
+};
 use crate::doctor;
 use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
@@ -33,6 +35,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 }
             }
             ProjectCommand::Show { key } => {
+                let key = store.resolve_project_key(&key)?;
                 let project = store.project(&key)?;
                 if json {
                     output::json_line(&project)
@@ -48,43 +51,83 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                     Ok(output::projects(&projects, lang))
                 }
             }
+            ProjectCommand::Rename { old, new, name, yes } => {
+                let old = store.resolve_project_key(&old)?;
+                if !yes {
+                    let preview = store.project_rename_counts(&old)?;
+                    return Err(AppError::Invalid(i18n::project_rename_confirmation(
+                        lang,
+                        &old,
+                        &new,
+                        preview.issues,
+                        preview.sprints,
+                        preview.comments,
+                        preview.labels,
+                        preview.links,
+                        preview.events,
+                    )));
+                }
+                let renamed = store.rename_project(&old, &new, name.as_deref(), actor)?;
+                if json {
+                    output::json_line(&renamed)
+                } else {
+                    Ok(i18n::project_renamed(lang, &renamed.old, &renamed.new))
+                }
+            }
+            ProjectCommand::Type(arguments) => match arguments.command {
+                ProjectTypeCommand::Add {
+                    project,
+                    name,
+                    hierarchy,
+                    position,
+                } => {
+                    let project = store.resolve_project_key(&project)?;
+                    let view = store.add_issue_type(&project, &name, hierarchy, position, actor)?;
+                    if json {
+                        output::json_line(&view)
+                    } else {
+                        Ok(i18n::issue_type_added(lang, &project, &name, hierarchy))
+                    }
+                }
+                ProjectTypeCommand::Rename { project, old, new } => {
+                    let project = store.resolve_project_key(&project)?;
+                    let view = store.rename_issue_type(&project, &old, &new, actor)?;
+                    if json {
+                        output::json_line(&view)
+                    } else {
+                        Ok(i18n::issue_type_renamed(lang, &project, &old, &new))
+                    }
+                }
+            },
             ProjectCommand::Require(arguments) => {
-                let project = store.set_required_fields(&arguments.key, &arguments.issue_type, &arguments.field, true, actor)?;
+                let key = store.resolve_project_key(&arguments.key)?;
+                let project = store.set_required_fields(&key, &arguments.issue_type, &arguments.field, true, actor)?;
                 if json {
                     output::json_line(&project)
                 } else {
-                    Ok(i18n::required_fields_changed(
-                        lang,
-                        &arguments.key,
-                        &arguments.issue_type,
-                        &arguments.field,
-                        true,
-                    ))
+                    Ok(i18n::required_fields_changed(lang, &key, &arguments.issue_type, &arguments.field, true))
                 }
             }
             ProjectCommand::Unrequire(arguments) => {
-                let project = store.set_required_fields(&arguments.key, &arguments.issue_type, &arguments.field, false, actor)?;
+                let key = store.resolve_project_key(&arguments.key)?;
+                let project = store.set_required_fields(&key, &arguments.issue_type, &arguments.field, false, actor)?;
                 if json {
                     output::json_line(&project)
                 } else {
-                    Ok(i18n::required_fields_changed(
-                        lang,
-                        &arguments.key,
-                        &arguments.issue_type,
-                        &arguments.field,
-                        false,
-                    ))
+                    Ok(i18n::required_fields_changed(lang, &key, &arguments.issue_type, &arguments.field, false))
                 }
             }
         },
         Command::Create(arguments) => {
             let description = text_argument(arguments.description, arguments.description_file.as_deref())?.unwrap_or_default();
+            let project = store.resolve_project_key(&arguments.project)?;
+            let parent = arguments.parent.as_deref().map(|key| store.resolve_issue_key(key)).transpose()?;
             let issue = store.create_issue(
                 CreateIssueInput {
-                    project: arguments.project,
+                    project,
                     issue_type: arguments.issue_type,
                     summary: arguments.summary,
-                    parent: arguments.parent,
+                    parent,
                     priority: arguments.priority,
                     start: arguments.start,
                     due: arguments.due,
@@ -101,13 +144,23 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
             }
         }
         Command::Show { key, comments, history } => {
+            let key = store.resolve_issue_key(&key)?;
             let issue = store.issue(&key, comments, history)?;
             if json { output::json_line(&issue) } else { output::issue(&issue, lang) }
         }
         Command::Edit(arguments) => {
-            let before = (!json).then(|| store.issue(&arguments.key, false, false)).transpose()?;
+            let key = store.resolve_issue_key(&arguments.key)?;
+            let before = (!json).then(|| store.issue(&key, false, false)).transpose()?;
             let description = text_argument(arguments.description, arguments.description_file.as_deref())?;
-            let parent = if arguments.no_parent { Some(None) } else { arguments.parent.map(Some) };
+            let parent = if arguments.no_parent {
+                Some(None)
+            } else {
+                arguments
+                    .parent
+                    .as_deref()
+                    .map(|parent| store.resolve_issue_key(parent).map(Some))
+                    .transpose()?
+            };
             let priority = if arguments.clear_priority {
                 Some(None)
             } else {
@@ -121,7 +174,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 arguments.points.map(Some)
             };
             let issue = store.edit_issue(
-                &arguments.key,
+                &key,
                 EditIssueInput {
                     summary: arguments.summary,
                     issue_type: arguments.issue_type,
@@ -146,6 +199,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
             }
         }
         Command::Transitions { key } => {
+            let key = store.resolve_issue_key(&key)?;
             let transitions = store.transitions(&key)?;
             if json {
                 output::json_line(&transitions)
@@ -154,6 +208,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
             }
         }
         Command::Transition { key, status, if_version } => {
+            let key = store.resolve_issue_key(&key)?;
             let before = (!json).then(|| store.issue(&key, false, false)).transpose()?;
             let issue = store.transition_issue(&key, &status, if_version, actor)?;
             if json {
@@ -169,9 +224,10 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
             }
         }
         Command::Comment(arguments) => {
+            let key = store.resolve_issue_key(&arguments.key)?;
             let body = text_argument(arguments.body, arguments.body_file.as_deref())?
                 .ok_or_else(|| AppError::Invalid("comment body is required".to_owned()))?;
-            let issue = store.add_comment(&arguments.key, &body, actor)?;
+            let issue = store.add_comment(&key, &body, actor)?;
             if json {
                 output::json_line(&issue)
             } else {
@@ -188,6 +244,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 pinned,
                 position,
             } => {
+                let key = store.resolve_project_key(&key)?;
                 let project = store.add_status(&key, &name, &category, pinned, position, actor)?;
                 if json {
                     output::json_line(&project)
@@ -196,6 +253,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 }
             }
             StatusCommand::Pin { key, name } => {
+                let key = store.resolve_project_key(&key)?;
                 let project = store.pin_status(&key, &name, true, actor)?;
                 if json {
                     output::json_line(&project)
@@ -204,6 +262,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 }
             }
             StatusCommand::Unpin { key, name } => {
+                let key = store.resolve_project_key(&key)?;
                 let project = store.pin_status(&key, &name, false, actor)?;
                 if json {
                     output::json_line(&project)
@@ -214,6 +273,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
         },
         Command::Workflow(arguments) => match arguments.command {
             WorkflowCommand::Allow { key, to, from, name } => {
+                let key = store.resolve_project_key(&key)?;
                 let project = store.allow_transition(&key, from.as_deref(), &to, name.as_deref(), actor)?;
                 if json {
                     output::json_line(&project)
@@ -222,6 +282,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 }
             }
             WorkflowCommand::Clear { key } => {
+                let key = store.resolve_project_key(&key)?;
                 let project = store.clear_workflow(&key, actor)?;
                 if json {
                     output::json_line(&project)
@@ -282,6 +343,9 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
         }
         Command::Import(arguments) => match arguments.command {
             ImportCommand::Jira(arguments) => {
+                if let Some(current) = store.project_alias_target(&arguments.project)? {
+                    return Err(AppError::Invalid(i18n::renamed_project_import(lang, &arguments.project, &current)));
+                }
                 let overrides = crate::jira::FieldOverrides {
                     start: arguments.start_field,
                     sprint: arguments.sprint_field,
@@ -363,6 +427,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
         },
         Command::Sprint(arguments) => match arguments.command {
             SprintCommand::List { project, state } => {
+                let project = store.resolve_project_key(&project)?;
                 let sprints = store.sprints(&project, &state)?;
                 if json {
                     output::json_line(&sprints)
@@ -385,6 +450,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 end,
                 goal,
             } => {
+                let project = store.resolve_project_key(&project)?;
                 let sprint = store.create_sprint(
                     CreateSprintInput {
                         project,
@@ -449,6 +515,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 }
             }
             SprintCommand::Add { id, keys } => {
+                let keys = keys.iter().map(|key| store.resolve_issue_key(key)).collect::<AppResult<Vec<_>>>()?;
                 let sprint = store.add_to_sprint(id, &keys, actor)?;
                 if json {
                     output::json_line(&sprint)
@@ -457,6 +524,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 }
             }
             SprintCommand::Remove { keys } => {
+                let keys = keys.iter().map(|key| store.resolve_issue_key(key)).collect::<AppResult<Vec<_>>>()?;
                 let removed = store.remove_from_sprints(&keys, actor)?;
                 if json {
                     output::json_line(&serde_json::json!({
@@ -577,8 +645,10 @@ fn change_link(store: &mut Store, arguments: LinkArgs, add: bool, actor: &str, j
     } else {
         return Err(AppError::Invalid("link type is required".to_owned()));
     };
-    let before = (!json).then(|| store.issue(&arguments.key, false, false)).transpose()?;
-    let issue = store.change_link(&arguments.key, &arguments.other, link_type, add, actor)?;
+    let key = store.resolve_issue_key(&arguments.key)?;
+    let other = store.resolve_issue_key(&arguments.other)?;
+    let before = (!json).then(|| store.issue(&key, false, false)).transpose()?;
+    let issue = store.change_link(&key, &other, link_type, add, actor)?;
     if json {
         output::json_line(&issue)
     } else if before.is_some_and(|before| before.links == issue.links) {
@@ -586,8 +656,8 @@ fn change_link(store: &mut Store, arguments: LinkArgs, add: bool, actor: &str, j
     } else {
         Ok(i18n::issue_linked(
             lang,
-            &arguments.key,
-            &arguments.other,
+            &key,
+            &other,
             link_type.database_name(),
             link_type.outward_verb(),
             add,

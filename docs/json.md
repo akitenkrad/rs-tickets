@@ -13,6 +13,7 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.pick/v1` | `schema`, `issues` | `pick` |
 | `rs-tickets.transitions/v1` | `schema`, `key`, `current`, `available` | `transitions` |
 | `rs-tickets.project/v1` | `schema`, `key`, `name`, `next_seq`, `issue_types`, `statuses`, `transitions`, `required_fields` | project configuration commands |
+| `rs-tickets.project-renamed/v1` | `schema`, `old`, `new`, `name`, `issues`, `sprints`, `comments`, `labels`, `links`, `events` | `project rename --yes` |
 | `rs-tickets.sprint/v1` | `schema`, `id`, `project`, `name`, `state`, `start`, `end`, `goal`, `created`, `completed`, `days_left`, `issues?` | sprint create/show/edit/start/complete/add |
 | `rs-tickets.sprints/v1` | `schema`, `sprints` | `sprint list` |
 | `rs-tickets.burndown/v1` | `schema`, `sprint`, `days` | `sprint burndown` |
@@ -26,7 +27,7 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
 | `rs-tickets.sprint-membership/v1` | `schema`, `removed` | `sprint remove` |
 
-The first 16 rows are the P5 schemas. The final three rows document additional schemas already emitted by P1–P4 commands.
+The first 18 rows are the P5 schemas. The final three rows document additional schemas already emitted by P1–P4 commands.
 
 ## Shared nested objects
 
@@ -96,6 +97,8 @@ Tree task objects are `{issue,extra,subtasks,subtask_progress}`. `subtask_progre
 
 Example: `{"schema":"rs-tickets.project/v1","key":"MYTASK","name":"My tasks","next_seq":1,"issue_types":[],"statuses":[],"transitions":[],"required_fields":[]}`.
 
+`rs-tickets.project-renamed/v1` reports the former and current keys, the resulting project name, and the affected issue, sprint, comment, label, link, and event counts. Its keys are emitted in the order listed in the contract table.
+
 ### Sprint schemas
 
 | Schema | Key | Type | Nullable | Notes or example |
@@ -116,12 +119,12 @@ Example: `{"schema":"rs-tickets.sprints/v1","sprints":[]}`.
 | `generated_at` | string | no | UTC generation timestamp |
 | `revision` | integer | no | maximum event id, or `0` |
 | `today` | string | no | local calendar date |
-| `projects` | object[] | no | `{key,name,issue_types,statuses,required_fields}`, key order |
+| `projects` | object[] | no | `{key,name,aliases,issue_types,statuses,required_fields}`, key order; aliases are sorted |
 | `issues` | object[] | no | all issues, including archived issues, in project-key and numeric-sequence order |
 | `sprints` | sprint[] | no | project then id order; no issue array |
 | `links` | object[] | no | `{type,source,target}`, type/source/target order |
 
-Snapshot issues retain `schema: "rs-tickets.issue/v1"`, omit `description`, and add `due_state: string`, `note_links: string[]`, `has_description: boolean`, and `comment_count: integer`; they retain `sprint` and `closed_sprints`. Snapshot sprints retain `schema: "rs-tickets.sprint/v1"`. `due_state` is one of `none`, `overdue`, `today`, `soon`, or `later`.
+Snapshot issues retain `schema: "rs-tickets.issue/v1"`, omit `description`, and add `aliases: string[]`, `due_state: string`, `note_links: string[]`, `has_description: boolean`, and `comment_count: integer`; they retain `sprint` and `closed_sprints`. Aliases are sorted. Snapshot sprints retain `schema: "rs-tickets.sprint/v1"`. `due_state` is one of `none`, `overdue`, `today`, `soon`, or `later`.
 
 Example: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05.678Z","revision":0,"today":"2026-12-02","projects":[],"issues":[],"sprints":[],"links":[]}`.
 
@@ -132,8 +135,8 @@ Example: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05
 | `import-report/v1` | map fields `issue_types`, `categories`, `sprints`; integer fields `comments`, `links`, `browse_links`, `unchanged`; array fields `lossy_adf`, `unmapped_priorities`, `unmapped_link_types`, `missing_parents`, `local_conflicts`, `deleted` | keys conditional | convert/all report |
 | `import-report/v1` | `phase: string`, `project: string` | keys conditional | fetch-only report |
 | `import-verify/v1` | `project: string`, `jira_total: integer`, `database_total: integer`, `jira_done: integer`, `database_done: integer`, `matches: boolean` | no | count comparison |
-| `export/v1` | `schema_version: integer`, `tables: object<string,integer>` | no | deterministic table row counts |
-| `doctor/v1` | `db: string`, `schema_version: integer`, `integrity: string`, `foreign_key_violations: integer` | no | database health |
+| `export/v1` | `schema_version: integer`, `tables: object<string,integer>` | no | deterministic table row counts; current exports use version 2, and restore accepts versions 1 and 2 |
+| `doctor/v1` | `db: string`, `schema_version: integer`, `integrity: string`, `foreign_key_violations: integer` | no | database health; a current database reports schema version 2 |
 
 Example: `{"schema":"rs-tickets.import-verify/v1","project":"MYTASK","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`.
 

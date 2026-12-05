@@ -147,6 +147,9 @@ struct RawIssue {
 
 impl Store {
     pub fn create_issue(&mut self, input: CreateIssueInput, actor: &str) -> AppResult<IssueView> {
+        let mut input = input;
+        input.project = self.resolve_project_key(&input.project)?;
+        input.parent = input.parent.as_deref().map(|key| self.resolve_issue_key(key)).transpose()?;
         model::validate_summary(&input.summary)?;
         model::validate_priority(input.priority.as_deref())?;
         model::validate_points(input.points)?;
@@ -186,7 +189,7 @@ impl Store {
             "INSERT INTO issues(key, project_key, seq, issue_type, parent_key, summary, description_md, status, priority, start_date, due_date, story_points, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
             params![
-                key,
+                &key,
                 input.project,
                 seq,
                 issue_type,
@@ -211,13 +214,14 @@ impl Store {
     }
 
     pub fn issue(&self, key: &str, include_comments: bool, include_history: bool) -> AppResult<IssueView> {
-        let raw = raw_issue(&self.connection, key)?;
-        let labels = labels(&self.connection, key)?;
+        let key = self.resolve_issue_key(key)?;
+        let raw = raw_issue(&self.connection, &key)?;
+        let labels = labels(&self.connection, &key)?;
         let mut link_statement = self
             .connection
             .prepare("SELECT link_type, source_key, target_key FROM links WHERE source_key = ?1 OR target_key = ?1")?;
         let mut links = link_statement
-            .query_map([key], |row| {
+            .query_map([&key], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
             })?
             .map(|result| {
@@ -233,10 +237,10 @@ impl Store {
             })
             .collect::<AppResult<Vec<_>>>()?;
         links.sort_by(|left, right| (&left.link_type, &left.key).cmp(&(&right.link_type, &right.key)));
-        let comments = include_comments.then(|| comments(&self.connection, key)).transpose()?;
-        let history = include_history.then(|| history(&self.connection, key)).transpose()?;
-        let mut sprint_values = issue_sprints(&self.connection, std::iter::once((key, raw.parent.as_deref(), raw.hierarchy)))?;
-        let sprint_values = sprint_values.remove(key).unwrap_or_default();
+        let comments = include_comments.then(|| comments(&self.connection, &key)).transpose()?;
+        let history = include_history.then(|| history(&self.connection, &key)).transpose()?;
+        let mut sprint_values = issue_sprints(&self.connection, std::iter::once((key.as_str(), raw.parent.as_deref(), raw.hierarchy)))?;
+        let sprint_values = sprint_values.remove(&key).unwrap_or_default();
         Ok(IssueView {
             schema: "rs-tickets.issue/v1",
             key: raw.key,
@@ -270,12 +274,18 @@ impl Store {
     }
 
     pub fn edit_issue(&mut self, key: &str, input: EditIssueInput, actor: &str) -> AppResult<IssueView> {
+        let key = self.resolve_issue_key(key)?;
+        let mut input = input;
+        input.parent = input
+            .parent
+            .map(|parent| parent.as_deref().map(|value| self.resolve_issue_key(value)).transpose())
+            .transpose()?;
         for label in input.add_labels.iter().chain(&input.remove_labels) {
             model::validate_label(label)?;
         }
         let now = clock::format_timestamp(clock::now()?);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let old = raw_issue(&transaction, key)?;
+        let old = raw_issue(&transaction, &key)?;
         check_version(&old, input.if_version)?;
         let (issue_type, hierarchy) = match input.issue_type.as_deref() {
             Some(value) => resolve_issue_type(&transaction, &old.project, value)?,
@@ -315,7 +325,7 @@ impl Store {
                 description: &description,
             },
         )?;
-        let old_labels = labels(&transaction, key)?.into_iter().collect::<BTreeSet<_>>();
+        let old_labels = labels(&transaction, &key)?.into_iter().collect::<BTreeSet<_>>();
         let mut new_labels = old_labels.clone();
         new_labels.extend(input.add_labels);
         for label in input.remove_labels {
@@ -336,7 +346,7 @@ impl Store {
         let removed = old_labels.difference(&new_labels).cloned().collect::<Vec<_>>();
         if changes.is_empty() && added.is_empty() && removed.is_empty() {
             transaction.commit()?;
-            return self.issue(key, false, false);
+            return self.issue(&key, false, false);
         }
         transaction.execute(
             "UPDATE issues SET issue_type = ?2, parent_key = ?3, summary = ?4, description_md = ?5, priority = ?6,
@@ -348,7 +358,7 @@ impl Store {
                 &transaction,
                 &now,
                 actor,
-                key,
+                &key,
                 EventSpec::new("field_changed")
                     .with_field(field)
                     .with_values(old_value.as_deref(), new_value.as_deref()),
@@ -360,7 +370,7 @@ impl Store {
                 &transaction,
                 &now,
                 actor,
-                key,
+                &key,
                 EventSpec::new("label_added").with_field("labels").with_new(label),
             )?;
         }
@@ -370,16 +380,17 @@ impl Store {
                 &transaction,
                 &now,
                 actor,
-                key,
+                &key,
                 EventSpec::new("label_removed").with_field("labels").with_old(label),
             )?;
         }
         transaction.commit()?;
-        self.issue(key, false, false)
+        self.issue(&key, false, false)
     }
 
     pub fn transitions(&self, key: &str) -> AppResult<TransitionsView> {
-        let issue = raw_issue(&self.connection, key)?;
+        let key = self.resolve_issue_key(key)?;
+        let issue = raw_issue(&self.connection, &key)?;
         let constrained: i64 = self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM transitions WHERE project_key = ?1)",
             [&issue.project],
@@ -407,22 +418,23 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(TransitionsView {
             schema: "rs-tickets.transitions/v1",
-            key: key.to_owned(),
+            key,
             current: issue.status,
             available,
         })
     }
 
     pub fn transition_issue(&mut self, key: &str, requested_status: &str, if_version: Option<i64>, actor: &str) -> AppResult<IssueView> {
+        let key = self.resolve_issue_key(key)?;
         let now = clock::format_timestamp(clock::now()?);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let old = raw_issue(&transaction, key)?;
+        let old = raw_issue(&transaction, &key)?;
         check_version(&old, if_version)?;
         let (new_status, new_category) =
             status(&transaction, &old.project, requested_status)?.ok_or_else(|| AppError::NotFound(format!("status {requested_status}")))?;
         if new_status == old.status {
             transaction.commit()?;
-            return self.issue(key, false, false);
+            return self.issue(&key, false, false);
         }
         let constrained: i64 = transaction.query_row("SELECT EXISTS(SELECT 1 FROM transitions WHERE project_key = ?1)", [&old.project], |row| {
             row.get(0)
@@ -453,13 +465,13 @@ impl Store {
             &transaction,
             &now,
             actor,
-            key,
+            &key,
             EventSpec::new("transitioned")
                 .with_field("status")
                 .with_values(Some(&old.status), Some(&new_status)),
         )?;
         transaction.commit()?;
-        self.issue(key, false, false)
+        self.issue(&key, false, false)
     }
 
     pub fn add_comment(&mut self, key: &str, body: &str, actor: &str) -> AppResult<IssueView> {
@@ -467,32 +479,35 @@ impl Store {
     }
 
     pub fn add_comment_if_version(&mut self, key: &str, body: &str, if_version: Option<i64>, actor: &str) -> AppResult<IssueView> {
+        let key = self.resolve_issue_key(key)?;
         let now = clock::format_timestamp(clock::now()?);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let issue = raw_issue(&transaction, key)?;
+        let issue = raw_issue(&transaction, &key)?;
         check_version(&issue, if_version)?;
         transaction.execute(
             "INSERT INTO comments(issue_key, body_md, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
             params![key, body, now],
         )?;
         let id = transaction.last_insert_rowid().to_string();
-        insert_event(&transaction, &now, actor, key, EventSpec::new("commented").with_new(&id))?;
+        insert_event(&transaction, &now, actor, &key, EventSpec::new("commented").with_new(&id))?;
         transaction.commit()?;
-        self.issue(key, true, false)
+        self.issue(&key, true, false)
     }
 
     pub fn change_link(&mut self, key: &str, other: &str, link_type: LinkType, add: bool, actor: &str) -> AppResult<IssueView> {
+        let key = self.resolve_issue_key(key)?;
+        let other = self.resolve_issue_key(other)?;
         if key == other {
             return Err(AppError::Invalid("an issue cannot link to itself".to_owned()));
         }
         let now = clock::format_timestamp(clock::now()?);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let left = raw_issue(&transaction, key)?;
-        let right = raw_issue(&transaction, other)?;
+        let left = raw_issue(&transaction, &key)?;
+        let right = raw_issue(&transaction, &other)?;
         let (source, target) = if link_type == LinkType::Relates && (&left.project, left.seq) > (&right.project, right.seq) {
-            (other, key)
+            (&other, &key)
         } else {
-            (key, other)
+            (&key, &other)
         };
         let changed = if add {
             transaction.execute(
@@ -511,15 +526,33 @@ impl Store {
                 &transaction,
                 &now,
                 actor,
-                key,
+                &key,
                 EventSpec::new(if add { "linked" } else { "unlinked" })
                     .with_field(link_type.database_name())
                     .with_values(if add { None } else { Some(&description) }, if add { Some(&description) } else { None }),
             )?;
         }
         transaction.commit()?;
-        self.issue(key, false, false)
+        self.issue(&key, false, false)
     }
+
+    pub fn resolve_issue_key(&self, key: &str) -> AppResult<String> {
+        resolve_issue_key(&self.connection, key)
+    }
+}
+
+pub(crate) fn resolve_issue_key(connection: &Connection, key: &str) -> AppResult<String> {
+    connection
+        .query_row(
+            "SELECT key FROM issues WHERE key = ?1
+             UNION ALL
+             SELECT issue_key FROM issue_key_aliases WHERE alias = ?1
+             LIMIT 1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("issue {key}")))
 }
 
 fn raw_issue(connection: &Connection, key: &str) -> AppResult<RawIssue> {

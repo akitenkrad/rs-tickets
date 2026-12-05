@@ -49,6 +49,8 @@ Entering `/` accepts JQL. Text that is not JQL becomes a case-insensitive summar
 
 Dialogs use `Tab` to move between fields, `Enter` to apply, and `Esc` to cancel.
 
+For `n`, the initial child type comes from hierarchy rather than a type name: hierarchy `0` beneath hierarchy `1`, and hierarchy `-1` beneath hierarchy `0`. If several types share that hierarchy, the type with the smallest configured position is selected. Renaming `Task` or `Subtask` therefore does not change this behavior.
+
 The sprint screen uses `[` and `]` to switch sprints, `N` to create one, `S` to start it, `C` to complete it and choose a carry-over target, `m` to move the selected issue to another open sprint or the backlog, and `o` to cycle issue sorting. Pinned issues sort first.
 
 The WBS screen uses `←` and `→` to move the calendar window by seven days, `+` and `-` to select the 30, 60, 90, 180, or 365-day scale, `a` for the full dated range with seven-day margins, and `t` to return to today. `d` edits the selected issue dates and `Enter` opens its details.

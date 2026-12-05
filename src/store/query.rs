@@ -145,12 +145,14 @@ struct TreeItem {
 
 impl Store {
     pub(crate) fn issue_summary(&self, key: &str) -> AppResult<String> {
+        let key = self.resolve_issue_key(key)?;
         Ok(self
             .connection()
             .query_row("SELECT summary FROM issues WHERE key = ?1", [key], |row| row.get(0))?)
     }
 
     pub(crate) fn parent_candidates(&self, project: &str, hierarchy: i64, include_done: bool) -> AppResult<Vec<(String, String, bool)>> {
+        let project = self.resolve_project_key(project)?;
         let mut statement = self.connection().prepare(
             "SELECT i.key, i.summary, s.category = 'done'
              FROM issues i
@@ -364,7 +366,13 @@ impl Store {
                    JOIN issue_types it ON it.project_key = i.project_key AND it.name = i.issue_type
                    JOIN statuses s ON s.project_key = i.project_key AND s.name = i.status
                    WHERE i.archived_at IS NULL
-                     AND (SUBSTR(LOWER(i.key), 1, LENGTH(?1)) = LOWER(?1) OR INSTR(LOWER(i.summary), LOWER(?1)) > 0)
+                     AND (SUBSTR(LOWER(i.key), 1, LENGTH(?1)) = LOWER(?1)
+                          OR EXISTS (
+                              SELECT 1 FROM issue_key_aliases ika
+                              WHERE ika.issue_key = i.key
+                                AND SUBSTR(LOWER(ika.alias), 1, LENGTH(?1)) = LOWER(?1)
+                          )
+                          OR INSTR(LOWER(i.summary), LOWER(?1)) > 0)
                    ORDER BY (s.category = 'done') ASC, i.updated_at DESC, i.project_key ASC, i.seq ASC
                    LIMIT ?2";
         let mut statement = self.connection().prepare(sql)?;
