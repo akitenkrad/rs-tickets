@@ -294,6 +294,135 @@ fn filter_sort_fixture() -> (TempDir, App) {
     (temp, app)
 }
 
+fn top_level_type_filter_fixture() -> (TempDir, App) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Top-level filters", "test").unwrap();
+    store.add_issue_type("MYTASK", "THEME", 1, None, "test").unwrap();
+    store.add_issue_type("MYTASK", "EMPTY", 1, None, "test").unwrap();
+
+    let theme = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "THEME".into(),
+                summary: "Fictional theme".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let theme_task = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Theme task".into(),
+                parent: Some(theme.key),
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store
+        .transition_issue(&theme_task.key, "In Progress", Some(theme_task.version), "test")
+        .unwrap();
+    store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Subtask".into(),
+                summary: "Theme subtask".into(),
+                parent: Some(theme_task.key),
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let epic = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Epic".into(),
+                summary: "Fictional epic".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let epic_task = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Epic task".into(),
+                parent: Some(epic.key),
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store
+        .transition_issue(&epic_task.key, "In Progress", Some(epic_task.version), "test")
+        .unwrap();
+    store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Orphan task".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    drop(store);
+
+    let app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK ORDER BY key ASC".into()),
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    (temp, app)
+}
+
 #[test]
 fn list_headings_align_with_issue_columns_in_english_and_japanese() {
     let temp = TempDir::new().unwrap();
@@ -826,12 +955,15 @@ fn space_toggles_the_selected_row_open_and_closed_on_the_list() {
 }
 
 #[test]
-fn list_filter_by_type_keeps_matching_bugs_and_parent_headings_and_counts_matches() {
+fn list_filter_by_label_keeps_parent_headings_and_counts_matches() {
     let (_temp, mut app) = filter_sort_fixture();
     let original_query = app.query().to_owned();
 
     app.handle_key(Key::Char('f')).unwrap();
-    app.handle_key(Key::Down).unwrap();
+    for _ in 0..3 {
+        app.handle_key(Key::Tab).unwrap();
+    }
+    type_text(&mut app, "rev");
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Char(' ')).unwrap();
     app.handle_key(Key::Enter).unwrap();
@@ -841,7 +973,7 @@ fn list_filter_by_type_keeps_matching_bugs_and_parent_headings_and_counts_matche
     assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-2", "MYTASK-8", "MYTASK-9"]);
     let screen = render(&app, 110, 28);
     assert!(screen.lines().next().unwrap().contains("2 issues"), "{screen}");
-    assert!(screen.contains("Filter: Type Bug"), "{screen}");
+    assert!(screen.contains("Filter: Labels review"), "{screen}");
 
     // The parent headings are extras, but custom sorting still uses each parent's own priority.
     app.handle_key(Key::Char('o')).unwrap();
@@ -850,6 +982,80 @@ fn list_filter_by_type_keeps_matching_bugs_and_parent_headings_and_counts_matche
     app.handle_key(Key::Enter).unwrap();
     app.handle_key(Key::Char('Z')).unwrap();
     assert_eq!(app.visible_keys(), vec!["MYTASK-8", "MYTASK-9", "MYTASK-1", "MYTASK-2"]);
+}
+
+#[test]
+fn top_level_type_filter_keeps_only_selected_subtrees_and_excludes_orphans() {
+    let (_temp, mut app) = top_level_type_filter_fixture();
+
+    app.handle_key(Key::Char('f')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('Z')).unwrap();
+
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-2", "MYTASK-3"]);
+    let theme_only = render(&app, 110, 28);
+    assert!(theme_only.contains("Filter: Type THEME"), "{theme_only}");
+    assert!(!theme_only.contains("MYTASK-4"), "{theme_only}");
+    assert!(!theme_only.contains("MYTASK-5"), "{theme_only}");
+    assert!(!theme_only.contains("MYTASK-6"), "{theme_only}");
+
+    app.handle_key(Key::Char('f')).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('Z')).unwrap();
+
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-2", "MYTASK-3", "MYTASK-4", "MYTASK-5"]);
+    assert!(!render(&app, 110, 28).contains("MYTASK-6"));
+}
+
+#[test]
+fn type_filter_candidates_include_only_hierarchy_one_types_in_project_order() {
+    let (_temp, mut app) = top_level_type_filter_fixture();
+    app.handle_key(Key::Char('f')).unwrap();
+
+    let screen = render(&app, 80, 24);
+    let epic = screen.find("[ ] Epic").unwrap();
+    let theme = screen.find("[ ] THEME").unwrap();
+    let empty = screen.find("[ ] EMPTY").unwrap();
+    assert!(epic < theme && theme < empty, "{screen}");
+    assert!(!screen.contains("[ ] Task"), "{screen}");
+    assert!(!screen.contains("[ ] Bug"), "{screen}");
+    assert!(!screen.contains("[ ] Subtask"), "{screen}");
+}
+
+#[test]
+fn top_level_type_filter_with_no_issues_matches_nothing() {
+    let (_temp, mut app) = top_level_type_filter_fixture();
+    app.handle_key(Key::Char('f')).unwrap();
+    for _ in 0..2 {
+        app.handle_key(Key::Down).unwrap();
+    }
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+
+    assert!(app.visible_keys().is_empty());
+    assert!(render(&app, 110, 28).contains("Filter: Type EMPTY"));
+}
+
+#[test]
+fn top_level_type_filter_combines_with_status_without_other_root_headings() {
+    let (_temp, mut app) = top_level_type_filter_fixture();
+    app.handle_key(Key::Char('f')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Tab).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('Z')).unwrap();
+
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-2"]);
+    let screen = render(&app, 110, 28);
+    assert!(screen.contains("Filter: Type THEME · Status In Progress"), "{screen}");
+    assert!(!screen.contains("MYTASK-4"), "{screen}");
+    assert!(!screen.contains("MYTASK-5"), "{screen}");
 }
 
 #[test]
@@ -1018,19 +1224,22 @@ fn filter_modal_scrolls_many_label_candidates_to_the_selection() {
 fn list_filter_survives_backlog_done_and_search_changes_and_c_clears_it() {
     let (_temp, mut app) = filter_sort_fixture();
     app.handle_key(Key::Char('f')).unwrap();
-    app.handle_key(Key::Down).unwrap();
+    for _ in 0..3 {
+        app.handle_key(Key::Tab).unwrap();
+    }
+    type_text(&mut app, "rev");
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Char(' ')).unwrap();
     app.handle_key(Key::Enter).unwrap();
 
     app.handle_key(Key::Char('b')).unwrap();
-    assert!(render(&app, 110, 28).contains("Filter: Type Bug"));
+    assert!(render(&app, 110, 28).contains("Filter: Labels review"));
     app.handle_key(Key::Char('x')).unwrap();
-    assert!(render(&app, 110, 28).contains("Filter: Type Bug"));
+    assert!(render(&app, 110, 28).contains("Filter: Labels review"));
     app.handle_key(Key::Char('/')).unwrap();
     type_text(&mut app, "project = MYTASK ORDER BY key DESC");
     app.handle_key(Key::Enter).unwrap();
-    assert!(render(&app, 110, 28).contains("Filter: Type Bug"));
+    assert!(render(&app, 110, 28).contains("Filter: Labels review"));
 
     app.handle_key(Key::Char('f')).unwrap();
     app.handle_key(Key::Char('c')).unwrap();
@@ -1095,7 +1304,10 @@ fn resetting_list_sort_restores_the_search_order_by() {
 fn applying_filter_reveals_matches_once_and_selects_the_first_match() {
     let (_temp, mut app) = filter_sort_fixture();
     app.handle_key(Key::Char('f')).unwrap();
-    app.handle_key(Key::Down).unwrap();
+    for _ in 0..3 {
+        app.handle_key(Key::Tab).unwrap();
+    }
+    type_text(&mut app, "rev");
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Char(' ')).unwrap();
     app.handle_key(Key::Enter).unwrap();

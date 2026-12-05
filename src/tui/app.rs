@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::{Days, NaiveDate};
+use rusqlite::params_from_iter;
 use term_graphics::graphics::{GraphicsDetection, GraphicsMode, GraphicsPreference, GraphicsReason};
 
 use crate::config;
@@ -214,9 +215,15 @@ impl ListFilter {
             && self.text.is_empty()
     }
 
-    fn jql(&self, today: NaiveDate, matching_keys: &BTreeSet<String>) -> String {
+    fn jql(&self, today: NaiveDate, matching_keys: &BTreeSet<String>, type_subtree_keys: &BTreeSet<String>) -> String {
         let mut clauses = Vec::new();
-        push_set_clause(&mut clauses, "issuetype", &self.issue_types);
+        if !self.issue_types.is_empty() {
+            clauses.push(if type_subtree_keys.is_empty() {
+                "key = \"__RS_TICKETS_NO_TYPE_SUBTREE_MATCH__\"".to_owned()
+            } else {
+                set_clause("key", type_subtree_keys)
+            });
+        }
         push_set_clause(&mut clauses, "status", &self.statuses);
         if !self.priorities.is_empty() || self.priority_none {
             let priorities = (!self.priorities.is_empty()).then(|| set_clause("priority", &self.priorities));
@@ -2485,7 +2492,12 @@ impl App {
         self.modal = Some(Modal::Filter(FilterEditor {
             draft: self.list_filter.clone(),
             candidates: FilterCandidates {
-                issue_types: project.issue_types.into_iter().map(|issue_type| issue_type.name).collect(),
+                issue_types: project
+                    .issue_types
+                    .into_iter()
+                    .filter(|issue_type| issue_type.hierarchy == 1)
+                    .map(|issue_type| issue_type.name)
+                    .collect(),
                 statuses: project.statuses.into_iter().map(|status| status.name).collect(),
                 priorities: ["Highest", "High", "Medium", "Low", "Lowest"]
                     .into_iter()
@@ -2551,9 +2563,43 @@ impl App {
 
     fn effective_query_with(&self, query: &str, filter: &ListFilter, sort: ListSort) -> AppResult<String> {
         let matching_keys = self.matching_keys(&filter.text)?;
-        let filter = (!filter.is_empty()).then(|| filter.jql(self.today, &matching_keys));
+        let type_subtree_keys = self.type_subtree_keys(&filter.issue_types)?;
+        let filter = (!filter.is_empty()).then(|| filter.jql(self.today, &matching_keys, &type_subtree_keys));
         let order = sort.order_by();
         crate::query::compose(query, filter.as_deref(), order.as_deref())
+    }
+
+    fn type_subtree_keys(&self, issue_types: &BTreeSet<String>) -> AppResult<BTreeSet<String>> {
+        if issue_types.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let project = self.current_project()?;
+        let placeholders = (0..issue_types.len()).map(|_| "?").collect::<Vec<_>>().join(", ");
+        let sql = format!(
+            "WITH RECURSIVE type_subtree(key, project_key) AS (
+                 SELECT issues.key, issues.project_key
+                 FROM issues
+                 JOIN issue_types
+                   ON issue_types.project_key = issues.project_key
+                  AND issue_types.name = issues.issue_type
+                 WHERE issues.project_key = ?
+                   AND issues.parent_key IS NULL
+                   AND issue_types.hierarchy = 1
+                   AND issues.issue_type IN ({placeholders})
+                 UNION ALL
+                 SELECT child.key, child.project_key
+                 FROM issues child
+                 JOIN type_subtree parent
+                   ON child.parent_key = parent.key
+                  AND child.project_key = parent.project_key
+             )
+             SELECT key FROM type_subtree"
+        );
+        let parameters = std::iter::once(project).chain(issue_types.iter().cloned()).collect::<Vec<_>>();
+        let mut statement = self.store.connection().prepare(&sql)?;
+        Ok(statement
+            .query_map(params_from_iter(parameters.iter()), |row| row.get(0))?
+            .collect::<Result<BTreeSet<String>, _>>()?)
     }
 
     fn matching_keys(&self, needle: &str) -> AppResult<BTreeSet<String>> {

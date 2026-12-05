@@ -767,8 +767,6 @@ fn footer_headings_are_padded_and_pairs_line_up_across_rows() {
 fn list_filter_and_sort_summary_appears_disappears_and_fits_eighty_columns() {
     let (_temp, mut app) = fixture_with_lang(Lang::En);
     app.handle_key(Key::Char('f')).unwrap();
-    app.handle_key(Key::Down).unwrap();
-    app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Char(' ')).unwrap();
     app.handle_key(Key::Enter).unwrap();
     app.handle_key(Key::Char('o')).unwrap();
@@ -780,7 +778,7 @@ fn list_filter_and_sort_summary_appears_disappears_and_fits_eighty_columns() {
     let height = 24;
     let active = draw(&app, width, height);
     let summary = line_text(&active, width, 2);
-    assert!(summary.contains("Filter: Type Bug"), "{summary:?}");
+    assert!(summary.contains("Filter: Type Epic"), "{summary:?}");
     assert!(summary.contains("Sort: Priority ↓"), "{summary:?}");
     assert!(unicode_width::UnicodeWidthStr::width(summary.as_str()) <= usize::from(width));
 
