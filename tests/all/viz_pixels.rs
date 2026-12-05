@@ -2,7 +2,7 @@ use chrono::NaiveDate;
 use term_graphics::graphics::{CellPixels, GraphicsDetection, GraphicsMode, GraphicsReason};
 
 use rs_tickets::viz::burndown::{BurndownPoint, render_burndown};
-use rs_tickets::viz::cache::ChartImageCache;
+use rs_tickets::viz::cache::{ChartImageCache, TERMINAL_IMAGE_BUDGET_BYTES};
 use rs_tickets::viz::gantt::{GanttItem, bar_vertical_range, render_gantt};
 use rs_tickets::viz::geometry::Window;
 use rs_tickets::viz::palette;
@@ -70,6 +70,37 @@ fn gantt_pixels_draw_today_weekends_week_boundaries_and_overdue() {
     assert_eq!(rgba(&pixmap, 1, 1), palette::WEEKEND);
     assert_eq!(rgba(&pixmap, 20, 1), palette::WEEK_GRID);
     assert_eq!(rgba(&pixmap, 25, 10), palette::OVERDUE);
+}
+
+#[test]
+fn gantt_pixels_draw_day_boundaries_only_when_days_are_at_least_two_cells_wide() {
+    let cell = CellPixels::new(10, 20);
+    let close = render_gantt(
+        &[],
+        Window {
+            from: day("2026-01-01"),
+            to: day("2026-01-14"),
+        },
+        day("2025-12-31"),
+        280,
+        cell,
+    );
+    assert_eq!(rgba(&close, 100, 0), palette::GRID, "Tuesday boundary should use the day grid colour");
+
+    let distant = render_gantt(
+        &[],
+        Window {
+            from: day("2026-01-01"),
+            to: day("2026-06-29"),
+        },
+        day("2025-12-31"),
+        280,
+        cell,
+    );
+    assert!(
+        (0..distant.width()).all(|x| rgba(&distant, x, 0) != palette::GRID),
+        "180-day charts must not draw daily grid lines"
+    );
 }
 
 #[test]
@@ -214,6 +245,50 @@ fn progress_images_for_a_full_screen_are_built_once_and_reused_on_the_next_frame
         }
     }
     assert_eq!(cache.build_count(), rows);
+}
+
+#[test]
+fn image_cache_purges_after_the_terminal_image_budget_and_rebuilds_old_keys() {
+    let detection = GraphicsDetection {
+        mode: GraphicsMode::Iterm2,
+        cell_pixels: Some(CellPixels::new(100, 100)),
+        reason: GraphicsReason::Explicit(GraphicsMode::Iterm2),
+    };
+    let mut cache = ChartImageCache::new();
+    let counts = ProgressCounts {
+        done: 1,
+        in_progress: 1,
+        not_started: 1,
+    };
+    let bytes_per_image = 100_u64 * 100 * 100 * 4;
+    let images_within_budget = TERMINAL_IMAGE_BUDGET_BYTES / bytes_per_image;
+
+    for index in 0..images_within_budget {
+        assert!(
+            cache
+                .progress_protocol(&detection, (format!("A-{index}"), 1), counts, day("2026-08-15"), 100,)
+                .is_some()
+        );
+    }
+    assert!(!cache.needs_purge(), "the exact budget boundary must remain usable");
+
+    let first_over_budget = images_within_budget;
+    assert!(
+        cache
+            .progress_protocol(&detection, (format!("A-{first_over_budget}"), 1), counts, day("2026-08-15"), 100,)
+            .is_some()
+    );
+    assert!(cache.needs_purge());
+    let builds_before_purge = cache.build_count();
+
+    cache.purge();
+    assert!(!cache.needs_purge());
+    assert!(
+        cache
+            .progress_protocol(&detection, ("A-0".into(), 1), counts, day("2026-08-15"), 100)
+            .is_some()
+    );
+    assert_eq!(cache.build_count(), builds_before_purge + 1, "purged keys must be rebuilt");
 }
 
 #[test]

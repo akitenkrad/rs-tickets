@@ -1,3 +1,4 @@
+use chrono::Datelike as _;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tempfile::TempDir;
@@ -170,6 +171,56 @@ fn sprint_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App, i64) {
     )
     .unwrap();
     (temp, db, app, sprint.sprint.id)
+}
+
+fn year_boundary_fixture(lang: Lang) -> (TempDir, App) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    let issue = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "架空の年またぎ作業".into(),
+                parent: None,
+                priority: None,
+                start: Some("2020-12-28".into()),
+                due: Some("2021-01-10".into()),
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let sprint = store
+        .create_sprint(
+            CreateSprintInput {
+                project: "MYTASK".into(),
+                name: Some("Year boundary".into()),
+                start: Some("2020-12-28".into()),
+                end: Some("2021-01-10".into()),
+                goal: None,
+            },
+            "test",
+        )
+        .unwrap();
+    store.add_to_sprint(sprint.sprint.id, &[issue.key], "test").unwrap();
+    store.start_sprint(sprint.sprint.id, "test").unwrap();
+    drop(store);
+    let mut app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK ORDER BY key ASC".into()),
+        GraphicsPreference::Off,
+        lang,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('v')).unwrap();
+    (temp, app)
 }
 
 fn folding_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
@@ -608,6 +659,43 @@ fn wbs_moves_zooms_shows_all_and_returns_to_today() {
     app.handle_key(Key::Char('t')).unwrap();
     assert!(app.wbs_window().from <= rs_tickets::clock::today().unwrap());
     assert!(app.wbs_window().to >= rs_tickets::clock::today().unwrap());
+}
+
+#[test]
+fn wbs_zoom_reaches_fourteen_days_and_only_then_draws_the_day_header() {
+    let (_temp, _db, mut app) = fixture();
+    app.handle_key(Key::Char('3')).unwrap();
+    assert_eq!((app.wbs_window().to - app.wbs_window().from).num_days(), 180);
+    let distant = render(&app);
+    assert!(
+        distant.lines().nth(4).unwrap().trim().is_empty(),
+        "180-day day header must be empty:\n{distant}"
+    );
+
+    for _ in 0..4 {
+        app.handle_key(Key::Char('+')).unwrap();
+    }
+    assert_eq!((app.wbs_window().to - app.wbs_window().from).num_days(), 14);
+    let close = render(&app);
+    let days = close.lines().nth(4).unwrap();
+    assert!(
+        days.contains(&app.wbs_window().from.day().to_string()),
+        "first day missing from header: {close}"
+    );
+    assert!(days.chars().filter(char::is_ascii_digit).count() >= 15, "daily labels missing: {close}");
+}
+
+#[test]
+fn wbs_week_header_uses_iso_week_numbers_at_monday_columns_across_years() {
+    for lang in [Lang::Ja, Lang::En] {
+        let (_temp, app) = year_boundary_fixture(lang);
+        let screen = render(&app);
+        let weeks = screen.lines().nth(3).unwrap();
+        assert!(weeks.contains("W53 12/28"), "W53 Monday label missing: {screen}");
+        assert!(weeks.contains("W01 1/4"), "W01 Monday label missing: {screen}");
+        assert_eq!(display_column(weeks, "W53"), 60);
+        assert_eq!(display_column(weeks, "W01"), 85);
+    }
 }
 
 #[test]

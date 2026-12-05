@@ -23,7 +23,7 @@ use crate::viz::progress::ProgressCounts;
 use super::editor::{CrosstermTerminalMode, Editor, ProcessEditor};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
-const WBS_ZOOM_DAYS: [i64; 5] = [30, 60, 90, 180, 365];
+const WBS_ZOOM_DAYS: [i64; 6] = [14, 30, 60, 90, 180, 365];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Key {
@@ -288,7 +288,7 @@ impl App {
             wbs_selected: 0,
             wbs_collapsed: BTreeSet::new(),
             wbs_window: gantt_window("3m", today, &[]),
-            wbs_zoom: 3,
+            wbs_zoom: 4,
             graphics_detection: GraphicsDetection {
                 mode: GraphicsMode::Off,
                 cell_pixels: None,

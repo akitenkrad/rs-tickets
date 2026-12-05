@@ -2,6 +2,7 @@
 
 use crate::i18n::{self, Lang};
 use crate::text::{pad_to_width, truncate_to_width};
+use chrono::{Datelike as _, Weekday};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -297,8 +298,8 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let labels = i18n::tui_labels(app.lang);
     let left_width = area.width.min(60).min(area.width.saturating_sub(20));
     let [left, right] = Layout::horizontal([Constraint::Length(left_width), Constraint::Fill(1)]).areas(area);
-    let [right_header, right_rows, right_footer] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(right);
-    let [left_header, left_rows, _left_footer] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(left);
+    let [right_header, right_rows, right_footer] = Layout::vertical([Constraint::Length(3), Constraint::Fill(1), Constraint::Length(1)]).areas(right);
+    let [left_header, left_rows, _left_footer] = Layout::vertical([Constraint::Length(3), Constraint::Fill(1), Constraint::Length(1)]).areas(left);
     frame.render_widget(
         Paragraph::new(vec![
             Line::styled(app.wbs_title(), Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
@@ -309,6 +310,7 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 pad_to_width(labels.col_status, 10),
                 labels.summary
             )),
+            Line::raw(""),
         ]),
         left_header,
     );
@@ -353,14 +355,15 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(left_lines), left_rows);
 
     let window = app.wbs_window();
-    let span = (window.to - window.from).num_days() as f64 + 1.0;
     let chart_width = usize::from(right_rows.width);
+    let today = crate::clock::today().unwrap_or(window.from);
     let mut months = vec![' '; chart_width];
     let mut month_end = None::<usize>;
     for tick in crate::viz::geometry::month_ticks(window.from, window.to) {
-        let column = ((tick.left / span) * chart_width as f64)
-            .floor()
-            .clamp(0.0, chart_width.saturating_sub(1) as f64) as usize;
+        let Some(position) = crate::viz::geometry::timeline_position(tick.date, window, chart_width as f64) else {
+            continue;
+        };
+        let column = position.floor().clamp(0.0, chart_width.saturating_sub(1) as f64) as usize;
         let characters = tick.label.chars().collect::<Vec<_>>();
         if column + characters.len() <= months.len() && month_end.is_none_or(|end| column > end) {
             months[column..column + characters.len()].copy_from_slice(&characters);
@@ -369,23 +372,61 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
     }
     let mut weeks = vec![' '; chart_width];
     let mut week_end = None::<usize>;
-    for tick in crate::viz::geometry::week_ticks(window.from, window.to, Some(chart_width / 6))
+    let full_week_labels = crate::viz::geometry::timeline_day_width(window, chart_width as f64) * 7.0 >= 9.0;
+    let week_label_width = if full_week_labels { 9 } else { 3 };
+    for tick in crate::viz::geometry::week_ticks(window.from, window.to, Some((chart_width / week_label_width).max(1)))
         .into_iter()
         .filter(|tick| tick.show_label)
     {
-        let column = ((tick.left / span) * chart_width as f64)
-            .floor()
-            .clamp(0.0, chart_width.saturating_sub(1) as f64) as usize;
-        let characters = tick.label.chars().collect::<Vec<_>>();
+        let Some(position) = crate::viz::geometry::timeline_position(tick.date, window, chart_width as f64) else {
+            continue;
+        };
+        let column = position.floor().clamp(0.0, chart_width.saturating_sub(1) as f64) as usize;
+        let week = tick.date.iso_week().week();
+        let label = if full_week_labels {
+            format!("W{week:02} {}/{}", tick.date.month(), tick.date.day())
+        } else {
+            format!("W{week:02}")
+        };
+        let characters = label.chars().collect::<Vec<_>>();
         if column + characters.len() <= weeks.len() && week_end.is_none_or(|end| column > end) {
             weeks[column..column + characters.len()].copy_from_slice(&characters);
             week_end = Some(column + characters.len() - 1);
+        }
+    }
+    let mut days = vec![(" ".to_owned(), Style::new()); chart_width];
+    if crate::viz::geometry::timeline_day_width(window, chart_width as f64) >= 2.0 {
+        let mut date = window.from;
+        loop {
+            let position = crate::viz::geometry::timeline_position(date, window, chart_width as f64).unwrap_or_default();
+            let column = position.floor().clamp(0.0, chart_width.saturating_sub(1) as f64) as usize;
+            let label = date.day().to_string();
+            let style = if date == today {
+                Style::new().fg(Color::Red)
+            } else if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+                Style::new().fg(Color::DarkGray)
+            } else {
+                Style::new()
+            };
+            if column + label.len() <= days.len() {
+                for (offset, character) in label.chars().enumerate() {
+                    days[column + offset] = (character.to_string(), style);
+                }
+            }
+            if date == window.to {
+                break;
+            }
+            let Some(next) = date.succ_opt() else {
+                break;
+            };
+            date = next;
         }
     }
     frame.render_widget(
         Paragraph::new(vec![
             Line::raw(months.into_iter().collect::<String>()),
             Line::raw(weeks.into_iter().collect::<String>()),
+            Line::from(days.into_iter().map(|(symbol, style)| Span::styled(symbol, style)).collect::<Vec<_>>()),
         ]),
         right_header,
     );
@@ -403,7 +444,6 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
             is_epic: row.hierarchy == 1,
         })
         .collect::<Vec<_>>();
-    let today = crate::clock::today().unwrap_or(window.from);
     let mut cache = app.chart_images.borrow_mut();
     if let Some(protocol) = cache.gantt_protocol(&app.graphics_detection, &items, window, today, right_rows.width, right_rows.height) {
         let mut regions = ImageRegions::new();

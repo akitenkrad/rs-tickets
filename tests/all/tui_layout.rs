@@ -390,7 +390,7 @@ fn list_detail_sprint_and_wbs_keep_columns_and_borders_at_110_and_80_cells() {
             assert!((1..=2).contains(&month.len()), "partial month label: {month_header:?}");
         }
         let today_column = (48..width).find(|&x| wbs[(x, short)].symbol() == "│").expect("today line");
-        for y in 4..(4 + 10).min(height - 3) {
+        for y in 5..(5 + 10).min(height - 3) {
             assert_eq!(wbs[(today_column, y)].symbol(), "│", "today line moved at row {y}");
         }
     }

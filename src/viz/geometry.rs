@@ -200,6 +200,21 @@ pub fn today_mark(today: NaiveDate, from: NaiveDate, to: NaiveDate) -> Option<f6
     Some((today - from).num_days() as f64)
 }
 
+pub fn timeline_day_width(window: Window, width: f64) -> f64 {
+    if !width.is_finite() || width <= 0.0 || window.to < window.from {
+        return 0.0;
+    }
+    width / ((window.to - window.from).num_days() as f64 + 1.0)
+}
+
+pub fn timeline_position(date: NaiveDate, window: Window, width: f64) -> Option<f64> {
+    if date < window.from || date > window.to {
+        return None;
+    }
+    let day_width = timeline_day_width(window, width);
+    (day_width > 0.0).then(|| (date - window.from).num_days() as f64 * day_width)
+}
+
 pub fn month_ticks(from: NaiveDate, to: NaiveDate) -> Vec<MonthTick> {
     if to < from {
         return Vec::new();

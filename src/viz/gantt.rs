@@ -4,7 +4,7 @@ use chrono::{Datelike as _, NaiveDate, Weekday};
 use term_graphics::graphics::CellPixels;
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 
-use super::geometry::{BarKind, Window, bar_rect, today_mark};
+use super::geometry::{BarKind, Window, bar_rect, timeline_day_width, timeline_position, today_mark};
 use super::palette;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -34,6 +34,7 @@ pub fn render_gantt(items: &[GanttItem], window: Window, today: NaiveDate, width
         return pixmap;
     }
     let pixels_per_day = width_pixels as f32 / span;
+    let draw_day_grid = timeline_day_width(window, f64::from(width_pixels)) >= 2.0 * f64::from(cell.width);
 
     for offset in 0..span as i64 {
         let date = window.from + chrono::Duration::days(offset);
@@ -46,6 +47,10 @@ pub fn render_gantt(items: &[GanttItem], window: Window, today: NaiveDate, width
                 height as f32,
                 palette::WEEKEND,
             );
+        }
+        if draw_day_grid {
+            let x = timeline_position(date, window, f64::from(width_pixels)).unwrap_or_default() as f32;
+            fill(&mut pixmap, x, 0.0, x + 1.0, height as f32, palette::GRID);
         }
         if date.weekday() == Weekday::Mon {
             fill(
