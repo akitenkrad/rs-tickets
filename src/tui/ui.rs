@@ -79,10 +79,18 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
         header.push(Span::raw(" ".repeat(available - header_width - count_width)));
         header.push(Span::raw(count));
     }
-    frame.render_widget(
-        Paragraph::new(vec![Line::from(header), Line::styled(query, Style::new().fg(Color::DarkGray))]),
-        area,
-    );
+    let query_line = if app.is_backlog() {
+        let marker = format!("{}  ", labels.backlog);
+        let marker_width = unicode_width::UnicodeWidthStr::width(marker.as_str());
+        let query = truncate_to_width(&query, usize::from(area.width).saturating_sub(marker_width));
+        Line::from(vec![
+            Span::styled(marker, Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(query, Style::new().fg(Color::DarkGray)),
+        ])
+    } else {
+        Line::styled(query, Style::new().fg(Color::DarkGray))
+    };
+    frame.render_widget(Paragraph::new(vec![Line::from(header), query_line]), area);
 }
 
 fn draw_settings(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -697,6 +705,7 @@ fn draw_detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
         field(labels.priority, issue.priority.as_deref().unwrap_or("-")),
         field(labels.start, issue.start.as_deref().unwrap_or("-")),
         field(labels.due, issue.due.as_deref().unwrap_or("-")),
+        field(labels.sprint, issue.sprint.as_ref().map_or("-", |sprint| sprint.name.as_str())),
         field(
             labels.points,
             &issue.story_points.map_or_else(|| "-".to_owned(), |value| value.to_string()),

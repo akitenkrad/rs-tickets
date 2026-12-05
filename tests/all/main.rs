@@ -41,6 +41,7 @@ mod support;
 mod transition;
 mod tree;
 mod tui_actions;
+mod tui_backlog;
 mod tui_detail;
 mod tui_layout;
 mod tui_list;

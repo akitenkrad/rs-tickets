@@ -284,6 +284,7 @@ pub struct App {
     pub(crate) lang: Lang,
     pub(crate) graphics: GraphicsPreference,
     query: String,
+    backlog_previous_query: Option<String>,
     show_done: bool,
     tree: TreeView,
     rows: Vec<Row>,
@@ -369,6 +370,7 @@ impl App {
             graphics,
             show_done: !has_done_filter(&query),
             query,
+            backlog_previous_query: None,
             tree: tree.clone(),
             rows: Vec::new(),
             selected: None,
@@ -527,6 +529,10 @@ impl App {
 
     pub fn query(&self) -> &str {
         &self.query
+    }
+
+    pub(crate) fn is_backlog(&self) -> bool {
+        self.backlog_previous_query.is_some()
     }
 
     pub fn status_message(&self) -> Option<&str> {
@@ -689,6 +695,8 @@ impl App {
             Key::Char('s') => self.open_status()?,
             Key::Char('d') => self.open_dates()?,
             Key::Char('n') => self.open_create()?,
+            Key::Char('m') => self.open_issue_sprint_move()?,
+            Key::Char('b') => self.toggle_backlog()?,
             Key::Char('/') => self.modal = Some(Modal::Search { value: String::new() }),
             Key::Char('x') => self.toggle_done()?,
             Key::Char('z') => {
@@ -718,6 +726,7 @@ impl App {
             Key::Char('s') => self.open_status()?,
             Key::Char('d') => self.open_dates()?,
             Key::Char('p') => self.open_properties()?,
+            Key::Char('m') => self.open_issue_sprint_move()?,
             Key::Char('e') => self.edit_description()?,
             Key::Char('c') => self.add_comment()?,
             Key::Char('r') => {
@@ -1404,6 +1413,58 @@ impl App {
         });
     }
 
+    fn open_issue_sprint_move(&mut self) -> AppResult<()> {
+        let Some((key, _)) = self.selected_identity() else {
+            return Ok(());
+        };
+        let issue = self.store.issue(&key, false, false)?;
+        let labels = i18n::tui_labels(self.lang);
+        match issue.hierarchy {
+            -1 => {
+                self.status = Some(labels.subtask_sprint_reason.to_owned());
+                return Ok(());
+            }
+            1 => {
+                self.status = Some(labels.epic_sprint_reason.to_owned());
+                return Ok(());
+            }
+            _ => {}
+        }
+
+        let sprints = self
+            .store
+            .sprints(&issue.project, &[])?
+            .sprints
+            .into_iter()
+            .filter(|sprint| matches!(sprint.state.as_str(), "future" | "active"))
+            .collect::<Vec<_>>();
+        if sprints.is_empty() {
+            self.status = Some(labels.no_available_sprints.to_owned());
+            return Ok(());
+        }
+
+        let current_id = issue.sprint.as_ref().map(|sprint| sprint.id);
+        let mut options = Vec::new();
+        if current_id.is_some() {
+            options.push((labels.move_to_backlog.to_owned(), None));
+        }
+        options.extend(sprints.into_iter().map(|sprint| {
+            let name = if current_id == Some(sprint.id) {
+                format!("{} {}", sprint.name, labels.current_sprint)
+            } else {
+                sprint.name
+            };
+            (name, Some(sprint.id))
+        }));
+        self.modal = Some(Modal::SprintChoice {
+            kind: SprintChoiceKind::Move,
+            issue_key: Some(issue.key),
+            options,
+            selected: 0,
+        });
+        Ok(())
+    }
+
     fn enter_sprint_issue(&mut self) -> AppResult<()> {
         let Some(issue) = self.sprint_rows.get(self.sprint_selected) else {
             return Ok(());
@@ -1689,7 +1750,10 @@ impl App {
         } else {
             format!("summary ~ \"{}\"", escape_query_string(input))
         };
-        self.set_query(query)
+        if self.set_query(query)? {
+            self.backlog_previous_query = None;
+        }
+        Ok(())
     }
 
     fn toggle_done(&mut self) -> AppResult<()> {
@@ -1698,20 +1762,40 @@ impl App {
         } else {
             add_done_filter(&self.query)
         };
-        self.set_query(query)
+        self.set_query(query).map(|_| ())
     }
 
-    fn set_query(&mut self, query: String) -> AppResult<()> {
+    fn toggle_backlog(&mut self) -> AppResult<()> {
+        if let Some(previous) = self.backlog_previous_query.clone() {
+            if self.set_query(previous)? {
+                self.backlog_previous_query = None;
+            }
+            return Ok(());
+        }
+
+        let previous = self.query.clone();
+        let project = self.current_project()?;
+        let query = format!("project = {project} AND sprint is EMPTY AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC");
+        if self.set_query(query)? {
+            self.backlog_previous_query = Some(previous);
+        }
+        Ok(())
+    }
+
+    fn set_query(&mut self, query: String) -> AppResult<bool> {
         match self.store.issue_tree(&query, None, false) {
             Ok(tree) => {
                 self.query = query;
                 self.show_done = !has_done_filter(&self.query);
                 self.tree = tree;
                 self.rebuild_rows()?;
+                Ok(true)
             }
-            Err(error) => self.status = Some(error.render(false, self.lang)),
+            Err(error) => {
+                self.status = Some(error.render(false, self.lang));
+                Ok(false)
+            }
         }
-        Ok(())
     }
 
     fn reload(&mut self) -> AppResult<()> {
