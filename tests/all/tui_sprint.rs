@@ -610,3 +610,32 @@ fn move_targets_exclude_closed_sprints_while_viewing_one_from_search() {
     assert!(choices.contains("Future Target"), "{choices}");
     assert_eq!(choices.matches("Closed Source").count(), 1, "{choices}");
 }
+
+#[test]
+fn new_sprint_defaults_to_iso_week_name_today_and_one_week_later() {
+    use chrono::NaiveDate;
+    use rs_tickets::tui::app::default_sprint_fields;
+    // 2026-12-05 is a Saturday in ISO week 49; the end is seven days later.
+    let (name, start, end) = default_sprint_fields(NaiveDate::from_ymd_opt(2026, 12, 5).unwrap());
+    assert_eq!((name.as_str(), start.as_str(), end.as_str()), ("Sprint-49", "2026-12-05", "2026-12-12"));
+    // ISO week 1 can start in the previous calendar year.
+    let (name, _, end) = default_sprint_fields(NaiveDate::from_ymd_opt(2026, 12, 28).unwrap());
+    assert_eq!((name.as_str(), end.as_str()), ("Sprint-53", "2027-01-04"));
+    let (name, _, _) = default_sprint_fields(NaiveDate::from_ymd_opt(2027, 1, 1).unwrap());
+    assert_eq!(name, "Sprint-53");
+}
+
+#[test]
+fn new_sprint_modal_is_prefilled_and_goal_is_empty() {
+    let (_temp, db, mut app, _id) = fixture(Lang::En);
+    app.handle_key(Key::Char('2')).unwrap();
+    app.handle_key(Key::Char('N')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    let today = rs_tickets::clock::today().unwrap();
+    let (name, start, end) = rs_tickets::tui::app::default_sprint_fields(today);
+    let sprints = Store::open(&db).unwrap().sprints("MYTASK", &[]).unwrap().sprints;
+    let created = sprints.iter().find(|sprint| sprint.name == name).expect("created sprint");
+    assert_eq!(created.start.as_deref(), Some(start.as_str()));
+    assert_eq!(created.end.as_deref(), Some(end.as_str()));
+    assert!(created.goal.is_empty());
+}

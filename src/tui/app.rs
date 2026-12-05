@@ -754,10 +754,11 @@ impl App {
                 });
             }
             Key::Char('N') => {
+                let (name, start, end) = default_sprint_fields(crate::clock::today()?);
                 self.modal = Some(Modal::SprintCreate {
-                    name: String::new(),
-                    start: String::new(),
-                    end: String::new(),
+                    name,
+                    start,
+                    end,
                     goal: String::new(),
                     field: SprintCreateField::Name,
                 });
@@ -2164,6 +2165,13 @@ fn update_properties_after_save(
         PropertyWriteOutcome::Rejected => true,
         PropertyWriteOutcome::Conflict => false,
     }
+}
+
+/// Defaults for a new sprint: `Sprint-<ISO week>`, starting today and ending a week later.
+pub fn default_sprint_fields(today: NaiveDate) -> (String, String, String) {
+    use chrono::Datelike as _;
+    let end = today.checked_add_days(Days::new(7)).unwrap_or(today);
+    (format!("Sprint-{}", today.iso_week().week()), today.to_string(), end.to_string())
 }
 
 fn default_query(store: &Store) -> AppResult<String> {
