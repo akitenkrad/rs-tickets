@@ -1580,7 +1580,10 @@ impl App {
         match self.screen {
             Screen::Sprint => self.sprint_rows.get(self.sprint_selected).map(|issue| (issue.key.clone(), issue.version)),
             Screen::Wbs => self.wbs_rows.get(self.wbs_selected).map(|row| (row.key.clone(), row.version)),
-            Screen::List | Screen::Detail => self.selected_row().map(|row| (row.key.clone(), row.version)),
+            // The detail screen acts on the issue it shows. It may have been opened from the
+            // sprint or WBS screen, where the issue is often not a visible row of the list.
+            Screen::Detail => self.detail.as_ref().map(|issue| (issue.key.clone(), issue.version)),
+            Screen::List => self.selected_row().map(|row| (row.key.clone(), row.version)),
         }
     }
 }

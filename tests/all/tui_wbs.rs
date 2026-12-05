@@ -1022,3 +1022,42 @@ fn wbs_footer_and_help_describe_fold_keys_in_both_languages() {
         assert!(help.contains(all), "{help}");
     }
 }
+
+struct FixedEditor(&'static str);
+
+impl rs_tickets::tui::editor::Editor for FixedEditor {
+    fn edit(&mut self, _initial: &str) -> rs_tickets::error::AppResult<Option<String>> {
+        Ok(Some(self.0.to_owned()))
+    }
+}
+
+#[test]
+fn detail_opened_from_wbs_edits_and_comments_on_the_shown_issue() {
+    let (_temp, db, _app) = fixture();
+    for (key, editor_text) in [('c', "架空のコメント"), ('e', "架空の説明")] {
+        let mut app = App::open_with_editor(
+            &db,
+            Some("project = MYTASK".into()),
+            GraphicsPreference::Off,
+            Lang::Ja,
+            Box::new(FixedEditor(editor_text)),
+        )
+        .unwrap();
+        // The task sits under a collapsed epic on the list screen, so it is not a list row.
+        app.handle_key(Key::Char('3')).unwrap();
+        app.handle_key(Key::Down).unwrap();
+        app.handle_key(Key::Enter).unwrap();
+        app.handle_key(Key::Char(key)).unwrap();
+    }
+    let store = Store::open(&db).unwrap();
+    let task = store.issue("MYTASK-2", true, true).unwrap();
+    assert_eq!(task.description, "架空の説明");
+    let comments = task.comments.unwrap_or_default();
+    assert!(
+        comments.iter().any(|comment| comment.body == "架空のコメント"),
+        "comments: {}",
+        comments.len()
+    );
+    let epic = store.issue("MYTASK-1", true, true).unwrap();
+    assert!(epic.description.is_empty() && epic.comments.unwrap_or_default().is_empty());
+}
