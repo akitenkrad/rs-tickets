@@ -872,19 +872,6 @@ impl VisibleHelpGroup {
         }
         indices
     }
-
-    fn width(self) -> usize {
-        if self.dropped {
-            return 0;
-        }
-        let indices = self.pair_indices();
-        unicode_width::UnicodeWidthStr::width(self.heading)
-            + indices
-                .iter()
-                .enumerate()
-                .map(|(position, index)| usize::from(position > 0) * 2 + key_help_pair_width(self.pairs[*index]))
-                .sum::<usize>()
-    }
 }
 
 fn grouped_key_help_lines(groups: &'static [i18n::KeyHelpGroup], width: usize) -> [Line<'static>; 2] {
@@ -941,30 +928,98 @@ fn grouped_key_help_lines(groups: &'static [i18n::KeyHelpGroup], width: usize) -
     [render_grouped_help_row(&visible, 0), render_grouped_help_row(&visible, 1)]
 }
 
-fn footer_max_width(groups: &[VisibleHelpGroup; 4]) -> usize {
-    let left_width = left_column_width(groups);
-    (0..2)
-        .map(|row| {
-            let left = groups[row * 2];
-            let right = groups[row * 2 + 1];
-            let relocated_help = relocated_help(groups, row);
-            let left_content_width = left.width() + relocated_help.map_or(0, |pair| usize::from(left.width() > 0) * 2 + key_help_pair_width(pair));
-            let content_width = if right.has_content() && !right.dropped {
-                left_width + 4 + right.width()
-            } else {
-                left_content_width
-            };
-            content_width + usize::from(left.omitted || right.omitted) * 3
-        })
-        .max()
-        .unwrap_or(0)
+/// Pairs shown in one cell of the 2 x 2 footer grid (`column` 0 = left, 1 = right).
+/// A `? help` pair whose right-hand group was dropped moves to the end of the left cell.
+fn cell_pairs(groups: &[VisibleHelpGroup; 4], row: usize, column: usize) -> Vec<i18n::KeyHelpPair> {
+    let group = groups[row * 2 + column];
+    let mut pairs = if group.dropped {
+        Vec::new()
+    } else {
+        group.pair_indices().into_iter().map(|index| group.pairs[index]).collect::<Vec<_>>()
+    };
+    if column == 0
+        && let Some(pair) = relocated_help(groups, row)
+    {
+        pairs.push(pair);
+    }
+    pairs
 }
 
-fn left_column_width(groups: &[VisibleHelpGroup; 4]) -> usize {
+fn cell_heading(groups: &[VisibleHelpGroup; 4], row: usize, column: usize) -> &'static str {
+    let group = groups[row * 2 + column];
+    if group.dropped { "" } else { group.heading }
+}
+
+/// Widths shared by both rows of one footer column, so headings and pairs line up like a table.
+struct FooterColumn {
+    heading: usize,
+    slots: Vec<usize>,
+}
+
+impl FooterColumn {
+    fn new(groups: &[VisibleHelpGroup; 4], column: usize) -> Self {
+        let heading = (0..2)
+            .map(|row| unicode_width::UnicodeWidthStr::width(cell_heading(groups, row, column)))
+            .max()
+            .unwrap_or(0);
+        let mut slots: Vec<usize> = Vec::new();
+        for row in 0..2 {
+            for (index, pair) in cell_pairs(groups, row, column).into_iter().enumerate() {
+                let width = key_help_pair_width(pair);
+                match slots.get_mut(index) {
+                    Some(slot) => *slot = (*slot).max(width),
+                    None => slots.push(width),
+                }
+            }
+        }
+        Self { heading, slots }
+    }
+
+    fn width(&self) -> usize {
+        let heading = if self.heading > 0 { self.heading + 1 } else { 0 };
+        heading + self.slots.iter().sum::<usize>() + self.slots.len().saturating_sub(1) * 2
+    }
+
+    fn spans(&self, heading: &'static str, pairs: &[i18n::KeyHelpPair]) -> Vec<Span<'static>> {
+        let mut spans = Vec::new();
+        if self.heading > 0 {
+            spans.push(Span::styled(
+                pad_to_width(heading, self.heading + 1),
+                Style::new().fg(Color::DarkGray).add_modifier(Modifier::BOLD),
+            ));
+        }
+        for (index, slot) in self.slots.iter().enumerate() {
+            if index > 0 {
+                spans.push(Span::raw("  "));
+            }
+            match pairs.get(index) {
+                Some(pair) => {
+                    spans.extend(key_help_pair_spans(*pair));
+                    let padding = slot.saturating_sub(key_help_pair_width(*pair));
+                    if padding > 0 {
+                        spans.push(Span::raw(" ".repeat(padding)));
+                    }
+                }
+                None => spans.push(Span::raw(" ".repeat(*slot))),
+            }
+        }
+        spans
+    }
+}
+
+fn right_cell_visible(groups: &[VisibleHelpGroup; 4], row: usize) -> bool {
+    let right = groups[row * 2 + 1];
+    right.has_content() && !right.dropped
+}
+
+fn footer_max_width(groups: &[VisibleHelpGroup; 4]) -> usize {
+    let left = FooterColumn::new(groups, 0).width();
+    let right = FooterColumn::new(groups, 1).width();
     (0..2)
         .map(|row| {
-            let left = groups[row * 2];
-            left.width() + relocated_help(groups, row).map_or(0, |pair| usize::from(left.width() > 0) * 2 + key_help_pair_width(pair))
+            let content = if right_cell_visible(groups, row) { left + 4 + right } else { left };
+            let omitted = groups[row * 2].omitted || groups[row * 2 + 1].omitted;
+            content + usize::from(omitted) * 3
         })
         .max()
         .unwrap_or(0)
@@ -976,53 +1031,19 @@ fn relocated_help(groups: &[VisibleHelpGroup; 4], row: usize) -> Option<i18n::Ke
 }
 
 fn render_grouped_help_row(groups: &[VisibleHelpGroup; 4], row: usize) -> Line<'static> {
-    let left = groups[row * 2];
-    let right = groups[row * 2 + 1];
-    let mut spans = group_spans(left);
-    if let Some(pair) = relocated_help(groups, row) {
-        if !spans.is_empty() {
-            spans.push(Span::raw("  "));
-        }
-        spans.extend(key_help_pair_spans(pair));
-    }
-    if right.has_content() && !right.dropped {
-        let padding = left_column_width(groups).saturating_sub(spans_width(&spans));
-        if padding > 0 {
-            spans.push(Span::raw(pad_to_width("", padding)));
-        }
+    let left_column = FooterColumn::new(groups, 0);
+    let mut spans = left_column.spans(cell_heading(groups, row, 0), &cell_pairs(groups, row, 0));
+    if right_cell_visible(groups, row) {
         spans.push(Span::raw("  "));
         spans.push(Span::styled("│", Style::new().fg(Color::DarkGray)));
         spans.push(Span::raw(" "));
-        spans.extend(group_spans(right));
+        let right_column = FooterColumn::new(groups, 1);
+        spans.extend(right_column.spans(cell_heading(groups, row, 1), &cell_pairs(groups, row, 1)));
     }
-    if left.omitted || right.omitted {
+    if groups[row * 2].omitted || groups[row * 2 + 1].omitted {
         spans.push(Span::styled("  …", Style::new().fg(Color::DarkGray)));
     }
     Line::from(spans)
-}
-
-fn group_spans(group: VisibleHelpGroup) -> Vec<Span<'static>> {
-    if group.dropped {
-        return Vec::new();
-    }
-    let mut spans = Vec::new();
-    if !group.heading.is_empty() {
-        spans.push(Span::styled(group.heading, Style::new().fg(Color::DarkGray).add_modifier(Modifier::BOLD)));
-    }
-    for (position, index) in group.pair_indices().into_iter().enumerate() {
-        if position > 0 {
-            spans.push(Span::raw("  "));
-        }
-        spans.extend(key_help_pair_spans(group.pairs[index]));
-    }
-    spans
-}
-
-fn spans_width(spans: &[Span<'_>]) -> usize {
-    spans
-        .iter()
-        .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()))
-        .sum()
 }
 
 fn key_help_pair_spans((key, description): i18n::KeyHelpPair) -> [Span<'static>; 2] {

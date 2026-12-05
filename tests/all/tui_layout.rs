@@ -696,3 +696,34 @@ fn every_modal_keeps_its_right_border_at_110_and_80_cells() {
         }
     }
 }
+
+#[test]
+fn footer_headings_are_padded_and_pairs_line_up_across_rows() {
+    let (_temp, mut app) = fixture_with_lang(Lang::En);
+    app.handle_key(Key::Char('2')).unwrap();
+    let (width, height) = (160, 28);
+    let buffer = draw(&app, width, height);
+    let (first, second) = (height - 2, height - 1);
+
+    // Each heading is followed by at least one blank before the first key cap,
+    // and both rows of a column start their key caps at the same position.
+    let move_end = find_ascii(&buffer, width, first, "Move").unwrap() + 4;
+    let sprint_end = find_ascii(&buffer, width, second, "Sprint").unwrap() + 6;
+    assert_eq!(buffer[(move_end, first)].symbol(), " ");
+    assert_eq!(buffer[(sprint_end, second)].symbol(), " ");
+    let first_key = find_symbol(&buffer, width, first, "↑").unwrap();
+    let second_key = find_ascii(&buffer, width, second, " N ").unwrap();
+    assert_eq!(first_key - 1, second_key, "first key caps of the left column");
+    assert!(first_key > sprint_end, "key cap must not touch the heading");
+
+    // The second and third pairs of each row start in the same column.
+    assert_eq!(find_ascii(&buffer, width, first, " [] "), find_ascii(&buffer, width, second, " S "));
+    assert_eq!(find_ascii(&buffer, width, first, " / "), find_ascii(&buffer, width, second, " C "));
+
+    // Right column: headings padded to the same width, pairs aligned.
+    let issue = find_ascii(&buffer, width, first, "Issue").unwrap();
+    let general = find_ascii(&buffer, width, second, "General").unwrap();
+    assert_eq!(issue, general);
+    assert_eq!(find_ascii(&buffer, width, first, " Enter "), find_ascii(&buffer, width, second, " r "));
+    assert_eq!(find_ascii(&buffer, width, first, " m "), find_ascii(&buffer, width, second, " ? "));
+}
