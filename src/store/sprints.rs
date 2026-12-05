@@ -224,6 +224,41 @@ impl Store {
         self.sprint(id, false)
     }
 
+    /// Completes an active sprint and carries its open issues into a new future sprint, in one
+    /// transaction. The new sprint runs for seven days from the day after the completed sprint's
+    /// end (today when it has none) and is named `Sprint-<ISO week of its start>`.
+    pub fn complete_sprint_into_new(&mut self, id: i64, actor: &str) -> AppResult<(SprintView, SprintView)> {
+        let now_value = clock::now()?;
+        let today = now_value.with_timezone(&Local).date_naive();
+        let now = clock::format_timestamp(now_value);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sprint = raw_sprint(&transaction, id)?;
+        if sprint.state != "active" {
+            return Err(AppError::Workflow("only active sprints can be completed".to_owned()));
+        }
+        let (name, start, end) = next_sprint_fields(sprint.end.as_deref().map(parse_date).transpose()?, today);
+        transaction.execute(
+            "INSERT INTO sprints(project_key, name, state, start_date, end_date, goal, created_at) VALUES (?1, ?2, 'future', ?3, ?4, '', ?5)",
+            params![sprint.project, name, start.to_string(), end.to_string(), now],
+        )?;
+        let new_id = transaction.last_insert_rowid();
+        insert_sprint_event(
+            &transaction,
+            &now,
+            actor,
+            None,
+            new_id,
+            "sprint_created",
+            None,
+            None,
+            Some(&new_id.to_string()),
+        )?;
+        let target = raw_sprint(&transaction, new_id)?;
+        close_sprint(&transaction, &sprint, Some(&target), &now, actor)?;
+        transaction.commit()?;
+        Ok((self.sprint(id, false)?, self.sprint(new_id, false)?))
+    }
+
     pub fn complete_sprint(&mut self, id: i64, carry_over: &str, actor: &str) -> AppResult<SprintView> {
         let now = clock::format_timestamp(clock::now()?);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -249,55 +284,7 @@ impl Store {
             }
             Some(target)
         };
-
-        let mut statement = transaction.prepare(
-            "SELECT si.issue_key
-             FROM sprint_issues si
-             JOIN issues i ON i.key = si.issue_key
-             JOIN statuses st ON st.project_key = i.project_key AND st.name = i.status
-             WHERE si.sprint_id = ?1 AND si.removed_at IS NULL AND st.category <> 'done'
-             ORDER BY i.seq",
-        )?;
-        let incomplete = statement.query_map([id], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
-        drop(statement);
-        for issue_key in incomplete {
-            transaction.execute(
-                "UPDATE sprint_issues SET removed_at = ?3 WHERE sprint_id = ?1 AND issue_key = ?2 AND removed_at IS NULL",
-                params![id, issue_key, now],
-            )?;
-            let new_value = if let Some(target) = &target {
-                transaction.execute(
-                    "INSERT INTO sprint_issues(sprint_id, issue_key, added_at) VALUES (?1, ?2, ?3)",
-                    params![target.id, issue_key, now],
-                )?;
-                target.id.to_string()
-            } else {
-                "backlog".to_owned()
-            };
-            insert_sprint_event(
-                &transaction,
-                &now,
-                actor,
-                Some(&issue_key),
-                id,
-                "sprint_moved",
-                None,
-                Some(&id.to_string()),
-                Some(&new_value),
-            )?;
-        }
-        transaction.execute("UPDATE sprints SET state = 'closed', completed_at = ?2 WHERE id = ?1", params![id, now])?;
-        insert_sprint_event(
-            &transaction,
-            &now,
-            actor,
-            None,
-            id,
-            "sprint_completed",
-            None,
-            Some("active"),
-            Some("closed"),
-        )?;
+        close_sprint(&transaction, &sprint, target.as_ref(), &now, actor)?;
         transaction.commit()?;
         self.sprint(id, false)
     }
@@ -801,4 +788,67 @@ fn json_id(value: &Value) -> Option<String> {
         .as_str()
         .map(str::to_owned)
         .or_else(|| value.as_i64().map(|value| value.to_string()))
+}
+
+/// Moves the sprint's open issues to `target` (or the backlog) and closes it, inside `transaction`.
+fn close_sprint(transaction: &rusqlite::Transaction<'_>, sprint: &RawSprint, target: Option<&RawSprint>, now: &str, actor: &str) -> AppResult<()> {
+    let id = sprint.id;
+    let mut statement = transaction.prepare(
+        "SELECT si.issue_key
+         FROM sprint_issues si
+         JOIN issues i ON i.key = si.issue_key
+         JOIN statuses st ON st.project_key = i.project_key AND st.name = i.status
+         WHERE si.sprint_id = ?1 AND si.removed_at IS NULL AND st.category <> 'done'
+         ORDER BY i.seq",
+    )?;
+    let incomplete = statement
+        .query_map([sprint.id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(statement);
+    for issue_key in incomplete {
+        transaction.execute(
+            "UPDATE sprint_issues SET removed_at = ?3 WHERE sprint_id = ?1 AND issue_key = ?2 AND removed_at IS NULL",
+            params![id, issue_key, now],
+        )?;
+        let new_value = if let Some(target) = target {
+            transaction.execute(
+                "INSERT INTO sprint_issues(sprint_id, issue_key, added_at) VALUES (?1, ?2, ?3)",
+                params![target.id, issue_key, now],
+            )?;
+            target.id.to_string()
+        } else {
+            "backlog".to_owned()
+        };
+        insert_sprint_event(
+            transaction,
+            now,
+            actor,
+            Some(&issue_key),
+            id,
+            "sprint_moved",
+            None,
+            Some(&id.to_string()),
+            Some(&new_value),
+        )?;
+    }
+    transaction.execute("UPDATE sprints SET state = 'closed', completed_at = ?2 WHERE id = ?1", params![id, now])?;
+    insert_sprint_event(
+        transaction,
+        now,
+        actor,
+        None,
+        id,
+        "sprint_completed",
+        None,
+        Some("active"),
+        Some("closed"),
+    )?;
+    Ok(())
+}
+
+/// Name and dates for the sprint that follows one ending on `previous_end`.
+pub fn next_sprint_fields(previous_end: Option<NaiveDate>, today: NaiveDate) -> (String, NaiveDate, NaiveDate) {
+    let start = previous_end.map_or(today, |end| end + Duration::days(1));
+    let end = start + Duration::days(6);
+    (format!("Sprint-{}", start.iso_week().week()), start, end)
 }

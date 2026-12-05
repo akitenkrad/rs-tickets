@@ -255,9 +255,14 @@ fn assert_modal_border(app: &App, width: u16, height: u16) {
             }
         }
     }
-    let (left, top) = *corners.iter().max_by_key(|(x, _)| *x).expect("modal top-left border");
-    let right = left + 63_u16.min(width - 1 - left);
-    assert_eq!(buffer[(right, top)].symbol(), "┐");
+    // The modal is centred, so its corner is the lowest one off the left edge (panels such as
+    // the burndown start higher up or at column 0).
+    let (left, top) = *corners.iter().max_by_key(|(x, y)| (*y, *x)).expect("modal top-left border");
+    // Most windows are 64 columns; the sprint choice widens to fit its longest option.
+    let right = ((left + 1)..width)
+        .find(|&x| buffer[(x, top)].symbol() == "┐")
+        .expect("modal top-right border");
+    assert!(right >= left + 63_u16.min(width - 1 - left), "modal narrower than 64 columns");
     let bottom = ((top + 1)..height)
         .find(|&y| buffer[(left, y)].symbol() == "└")
         .expect("modal bottom-left border");

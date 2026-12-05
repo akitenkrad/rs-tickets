@@ -639,3 +639,62 @@ fn new_sprint_modal_is_prefilled_and_goal_is_empty() {
     assert_eq!(created.end.as_deref(), Some(end.as_str()));
     assert!(created.goal.is_empty());
 }
+
+#[test]
+fn completing_a_sprint_by_default_creates_the_next_week_and_carries_open_issues() {
+    let (_temp, db, mut app, id) = fixture(Lang::Ja);
+    {
+        let mut store = Store::open(&db).unwrap();
+        store.start_sprint(id, "test").unwrap();
+    }
+    app.handle_key(Key::Char('r')).unwrap();
+    app.handle_key(Key::Char('2')).unwrap();
+    app.handle_key(Key::Char('C')).unwrap();
+    // The first choice names the new sprint and its dates: the day after 2026-12-07, for seven days.
+    let screen = render(&app, 140, 40);
+    assert!(
+        screen.contains("新しいスプリント Sprint-50（2026-12-08 〜 2026-12-14）を作って移す"),
+        "{screen}"
+    );
+    app.handle_key(Key::Enter).unwrap();
+
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.sprint(id, false).unwrap().sprint.state, "closed");
+    let sprints = store.sprints("MYTASK", &[]).unwrap().sprints;
+    let created = sprints.iter().find(|sprint| sprint.name == "Sprint-50").expect("new sprint");
+    assert_eq!(created.state, "future", "the new sprint is left for the user to start");
+    assert_eq!(created.start.as_deref(), Some("2026-12-08"));
+    assert_eq!(created.end.as_deref(), Some("2026-12-14"));
+    assert!(created.goal.is_empty());
+    let carried = store.issue("MYTASK-1", false, false).unwrap().sprint.expect("carried issue");
+    assert_eq!(carried.id, created.id);
+}
+
+#[test]
+fn completing_into_a_new_sprint_leaves_done_issues_behind() {
+    let (_temp, db, _app, id) = fixture(Lang::En);
+    let mut store = Store::open(&db).unwrap();
+    let done = create_issue(&mut store, "Task", "Finished work", None);
+    store.add_to_sprint(id, std::slice::from_ref(&done), "test").unwrap();
+    let done_status = store
+        .transitions(&done)
+        .unwrap()
+        .available
+        .into_iter()
+        .find(|transition| transition.category == "done")
+        .expect("done transition")
+        .status;
+    store.transition_issue(&done, &done_status, None, "test").unwrap();
+    store.start_sprint(id, "test").unwrap();
+
+    let (closed, created) = store.complete_sprint_into_new(id, "test").unwrap();
+    assert_eq!(closed.sprint.state, "closed");
+    assert_eq!(created.sprint.name, "Sprint-50");
+    assert!(store.issue(&done, false, false).unwrap().sprint.is_none());
+    assert_eq!(store.issue("MYTASK-1", false, false).unwrap().sprint.unwrap().id, created.sprint.id);
+
+    // Only an active sprint can be completed, and nothing is created when it is refused.
+    let before = store.sprints("MYTASK", &[]).unwrap().sprints.len();
+    assert!(store.complete_sprint_into_new(id, "test").is_err());
+    assert_eq!(store.sprints("MYTASK", &[]).unwrap().sprints.len(), before);
+}

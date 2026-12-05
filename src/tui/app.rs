@@ -273,9 +273,18 @@ pub(crate) enum Modal {
     SprintChoice {
         kind: SprintChoiceKind,
         issue_key: Option<String>,
-        options: Vec<(String, Option<i64>)>,
+        options: Vec<(String, SprintTarget)>,
         selected: usize,
     },
+}
+
+/// Where a sprint choice sends issues.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SprintTarget {
+    Backlog,
+    Sprint(i64),
+    /// Create the next sprint (the day after the completed one, seven days) and carry over into it.
+    NewSprint,
 }
 
 pub struct App {
@@ -1140,15 +1149,16 @@ impl App {
                 Key::Enter if !options.is_empty() => {
                     let target = options[*selected].1;
                     let result = match *kind {
-                        SprintChoiceKind::Complete(id) => {
-                            let carry = target.map_or_else(|| "backlog".to_owned(), |id| id.to_string());
-                            self.store.complete_sprint(id, &carry, "tui").map(|_| ())
-                        }
+                        SprintChoiceKind::Complete(id) => match target {
+                            SprintTarget::NewSprint => self.store.complete_sprint_into_new(id, "tui").map(|_| ()),
+                            SprintTarget::Backlog => self.store.complete_sprint(id, "backlog", "tui").map(|_| ()),
+                            SprintTarget::Sprint(target) => self.store.complete_sprint(id, &target.to_string(), "tui").map(|_| ()),
+                        },
                         SprintChoiceKind::Move => {
                             let keys = vec![issue_key.clone().unwrap_or_default()];
                             match target {
-                                Some(id) => self.store.add_to_sprint(id, &keys, "tui").map(|_| ()),
-                                None => self.store.remove_from_sprints(&keys, "tui").map(|_| ()),
+                                SprintTarget::Sprint(id) => self.store.add_to_sprint(id, &keys, "tui").map(|_| ()),
+                                SprintTarget::Backlog | SprintTarget::NewSprint => self.store.remove_from_sprints(&keys, "tui").map(|_| ()),
                             }
                         }
                     };
@@ -1380,12 +1390,31 @@ impl App {
 
     fn open_sprint_complete(&mut self) {
         let Some(id) = self.selected_sprint_id() else { return };
-        let mut options = vec![(i18n::tui_labels(self.lang).backlog.to_owned(), None)];
+        let labels = i18n::tui_labels(self.lang);
+        let previous_end = self
+            .sprints
+            .iter()
+            .find(|sprint| sprint.id == id)
+            .and_then(|sprint| sprint.end.as_deref())
+            .and_then(|end| NaiveDate::parse_from_str(end, "%Y-%m-%d").ok());
+        let today = crate::clock::today().unwrap_or_default();
+        let (name, start, end) = crate::store::sprints::next_sprint_fields(previous_end, today);
+        let mut options = vec![
+            (
+                labels
+                    .carry_to_new_sprint
+                    .replace("{name}", &name)
+                    .replace("{start}", &start.to_string())
+                    .replace("{end}", &end.to_string()),
+                SprintTarget::NewSprint,
+            ),
+            (labels.backlog.to_owned(), SprintTarget::Backlog),
+        ];
         options.extend(
             self.sprints
                 .iter()
                 .filter(|sprint| sprint.id != id && sprint.state == "future")
-                .map(|sprint| (sprint.name.clone(), Some(sprint.id))),
+                .map(|sprint| (sprint.name.clone(), SprintTarget::Sprint(sprint.id))),
         );
         self.modal = Some(Modal::SprintChoice {
             kind: SprintChoiceKind::Complete(id),
@@ -1399,12 +1428,12 @@ impl App {
         let Some(issue) = self.sprint_rows.get(self.sprint_selected) else {
             return;
         };
-        let mut options = vec![(i18n::tui_labels(self.lang).backlog.to_owned(), None)];
+        let mut options = vec![(i18n::tui_labels(self.lang).backlog.to_owned(), SprintTarget::Backlog)];
         options.extend(
             self.sprints
                 .iter()
                 .filter(|sprint| matches!(sprint.state.as_str(), "future" | "active"))
-                .map(|sprint| (sprint.name.clone(), Some(sprint.id))),
+                .map(|sprint| (sprint.name.clone(), SprintTarget::Sprint(sprint.id))),
         );
         self.modal = Some(Modal::SprintChoice {
             kind: SprintChoiceKind::Move,
@@ -1447,7 +1476,7 @@ impl App {
         let current_id = issue.sprint.as_ref().map(|sprint| sprint.id);
         let mut options = Vec::new();
         if current_id.is_some() {
-            options.push((labels.move_to_backlog.to_owned(), None));
+            options.push((labels.move_to_backlog.to_owned(), SprintTarget::Backlog));
         }
         options.extend(sprints.into_iter().map(|sprint| {
             let name = if current_id == Some(sprint.id) {
@@ -1455,7 +1484,7 @@ impl App {
             } else {
                 sprint.name
             };
-            (name, Some(sprint.id))
+            (name, SprintTarget::Sprint(sprint.id))
         }));
         self.modal = Some(Modal::SprintChoice {
             kind: SprintChoiceKind::Move,

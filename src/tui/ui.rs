@@ -1239,8 +1239,27 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             (options.len() as u16 + 2).clamp(4, 14),
         ),
     };
-    let area = centered(frame.area(), 64, height);
+    // Sprint choices can name a new sprint with its dates, so that list widens past the usual
+    // 64 columns to fit its longest option. Other windows keep their fixed width.
+    let width = if matches!(modal, Modal::SprintChoice { .. }) {
+        let content = lines.iter().map(Line::width).max().unwrap_or(0);
+        u16::try_from(content + 2).unwrap_or(u16::MAX).max(64)
+    } else {
+        64
+    };
+    let area = centered(frame.area(), width, height);
     frame.render_widget(Clear, area);
+    // A full-width character just left of the window spills into its first column and would hide
+    // the left border, so blank such characters.
+    if area.x > 0 {
+        let buffer = frame.buffer_mut();
+        for y in area.top()..area.bottom() {
+            let cell = &mut buffer[(area.x - 1, y)];
+            if unicode_width::UnicodeWidthStr::width(cell.symbol()) > 1 {
+                cell.set_symbol(" ");
+            }
+        }
+    }
     frame.render_widget(
         Paragraph::new(lines)
             .block(Block::new().borders(Borders::ALL).title(format!(" {title} ")))
