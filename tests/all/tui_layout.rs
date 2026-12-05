@@ -511,13 +511,13 @@ fn help_modal_contains_every_footer_group_and_pair_for_each_screen_and_language(
         (
             &[],
             &[
-                ("Move", &[("↑↓/jk", "move"), ("Enter/l", "open"), ("h", "back")]),
+                ("Move", &[("↑↓/jk", "move"), ("Space", "fold"), ("Enter/l", "open"), ("h", "back")]),
                 ("Issue", &[("s", "status"), ("d", "dates"), ("n", "new")]),
                 ("View", &[("/", "search"), ("x", "completed"), ("z/Z", "fold/open all")]),
                 ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
             ],
             &[
-                ("移動", &[("↑↓/jk", "移動"), ("Enter/l", "開く"), ("h", "戻る")]),
+                ("移動", &[("↑↓/jk", "移動"), ("Space", "折畳"), ("Enter/l", "開く"), ("h", "戻る")]),
                 ("課題", &[("s", "状態"), ("d", "日付"), ("n", "作成")]),
                 ("表示", &[("/", "検索"), ("x", "完了済み"), ("z/Z", "全部畳む/開く")]),
                 ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),

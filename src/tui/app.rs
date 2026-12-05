@@ -707,6 +707,7 @@ impl App {
             Key::Right | Key::Char('l') => self.expand_selected()?,
             Key::Enter => self.enter_selected()?,
             Key::Left | Key::Char('h') => self.collapse_or_parent()?,
+            Key::Char(' ') => self.toggle_selected_fold()?,
             Key::Esc => {}
             Key::Char('s') => self.open_status()?,
             Key::Char('d') => self.open_dates()?,
@@ -1255,6 +1256,18 @@ impl App {
         self.detail_scroll = 0;
         self.detail_return = Screen::List;
         self.screen = Screen::Detail;
+        Ok(())
+    }
+
+    /// Space on the list: open a closed parent row, close an open one; other rows are left alone.
+    fn toggle_selected_fold(&mut self) -> AppResult<()> {
+        let Some(row) = self.selected_row().cloned() else { return Ok(()) };
+        if self.expanded.remove(&row.key) {
+            self.rebuild_rows()?;
+        } else if row.expandable {
+            self.expanded.insert(row.key);
+            self.rebuild_rows()?;
+        }
         Ok(())
     }
 

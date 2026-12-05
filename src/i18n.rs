@@ -169,7 +169,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             tab_settings: "Settings",
             tab_switch: "Tab switch",
             list_help: &[
-                ("Move", &[("↑↓/jk", "move"), ("Enter/l", "open"), ("h", "back")]),
+                ("Move", &[("↑↓/jk", "move"), ("Space", "fold"), ("Enter/l", "open"), ("h", "back")]),
                 ("Issue", &[("s", "status"), ("d", "dates"), ("n", "new"), ("m", "sprint")]),
                 ("View", &[("/", "search"), ("x", "completed"), ("z/Z", "fold/open all"), ("b", "Backlog")]),
                 ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
@@ -290,7 +290,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             tab_settings: "設定",
             tab_switch: "Tab 切替",
             list_help: &[
-                ("移動", &[("↑↓/jk", "移動"), ("Enter/l", "開く"), ("h", "戻る")]),
+                ("移動", &[("↑↓/jk", "移動"), ("Space", "折畳"), ("Enter/l", "開く"), ("h", "戻る")]),
                 ("課題", &[("s", "状態"), ("d", "日付"), ("n", "作成"), ("m", "スプリント")]),
                 ("表示", &[("/", "検索"), ("x", "完了済み"), ("z/Z", "全部畳む/開く"), ("b", "バックログ")]),
                 ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),

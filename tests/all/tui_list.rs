@@ -647,3 +647,29 @@ fn configured_default_query_is_used_and_explicit_query_wins() {
     .unwrap();
     assert_eq!(explicit.query(), "summary ~ explicit");
 }
+
+#[test]
+fn space_toggles_the_selected_row_open_and_closed_on_the_list() {
+    let (_temp, mut app) = fixture();
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1"]);
+    app.handle_key(Key::Char(' ')).unwrap();
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-2"]);
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-2", "MYTASK-3"]);
+    // Closing an open row keeps the selection on it.
+    app.handle_key(Key::Char(' ')).unwrap();
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-2"]);
+    assert_eq!(app.selected_key(), Some("MYTASK-2"));
+    // A leaf row is left alone: no selection jump to the parent, nothing opens.
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    assert_eq!(app.selected_key(), Some("MYTASK-3"));
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-2", "MYTASK-3"]);
+    assert!(!app.is_detail());
+    app.handle_key(Key::Up).unwrap();
+    app.handle_key(Key::Up).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1"]);
+}
