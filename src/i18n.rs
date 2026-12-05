@@ -82,6 +82,9 @@ pub struct TuiLabels {
     pub key_help: &'static str,
     pub help_body: &'static str,
     pub status: &'static str,
+    pub completion_confirm: &'static str,
+    pub completion_question: &'static str,
+    pub completion_confirm_hint: &'static str,
     pub dates: &'static str,
     pub properties: &'static str,
     pub choose_parent: &'static str,
@@ -220,6 +223,9 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             key_help: "Key help",
             help_body: "↑↓/jk move or scroll\nEnter/l open or show details\nh/← collapse, parent, or back\nSpace fold (WBS)\nh/l fold, open, or parent (WBS)\ns transition  d dates  e description  c comment\np properties (details)  m sprint (issues/details)\nn create  / search  f filter  o sort  x completed  b Backlog\nz/Z fold/open all  r refresh  q quit\nSprint: [] switch  / search\nv WBS source\nx completed (WBS sprint source)\nSettings: ↑↓/jk move  Enter/e change\n4 Settings\n1/2/3 switch screen (Issues, Sprint, WBS)  Tab next screen",
             status: "Select status",
+            completion_confirm: "Confirm completion",
+            completion_question: "Complete it?",
+            completion_confirm_hint: "y: complete · n/Esc: cancel",
             dates: "Edit dates",
             properties: "Properties",
             choose_parent: "Choose parent",
@@ -289,7 +295,10 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             viewed_from_search: "Viewed from search",
             sprint_help: &[
                 ("Move", &[("↑↓", "row"), ("[]", "sprint"), ("/", "search")]),
-                ("Issue", &[("Enter", "details"), ("m", "move"), ("x", "completed"), ("o", "sort")]),
+                (
+                    "Issue",
+                    &[("Enter", "details"), ("m", "move"), ("s", "status"), ("x", "completed"), ("o", "sort")],
+                ),
                 (
                     "Sprint",
                     &[("N", "new"), ("E", "edit"), ("S", "start"), ("C", "complete"), ("D", "delete")],
@@ -299,13 +308,13 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             wbs_help: &[
                 ("Move", &[("↑↓", "row"), ("Space", "fold"), ("Enter", "details")]),
                 ("Period", &[("←→", "7 days"), ("+/-", "zoom"), ("a", "all"), ("t", "today")]),
-                ("Edit", &[("d", "dates"), ("v", "source")]),
+                ("Edit", &[("s", "status"), ("d", "dates"), ("v", "source")]),
                 ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
             ],
             wbs_sprint_help: &[
                 ("Move", &[("↑↓", "row"), ("Space", "fold"), ("Enter", "details")]),
                 ("Period", &[("←→", "7 days"), ("+/-", "zoom"), ("a", "all"), ("t", "today")]),
-                ("View", &[("v", "source"), ("x", "completed"), ("d", "dates")]),
+                ("View", &[("s", "status"), ("v", "source"), ("x", "completed"), ("d", "dates")]),
                 ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
             ],
             settings_help: &[
@@ -378,6 +387,9 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             key_help: "キー一覧",
             help_body: "↑↓/jk 移動・スクロール\nEnter/l 開く・詳細\nh/← 畳む・親・戻る\nSpace 折畳（WBS）\nh/l 畳む・開く・親（WBS）\ns 遷移  d 日付  e 説明  c コメント\np プロパティ（詳細）  m スプリント（課題・詳細）\nn 作成  / 検索  f フィルタ  o 並び  x 完了済み  b バックログ\nz/Z 全て畳む・開く  r 再読込  q 終了\nスプリント: [] 切替  / 検索\nv 対象切替\nx 完了済み（WBS のスプリント対象）\n設定: ↑↓/jk 移動  Enter/e 変更\n4 設定\n1/2/3 画面切替（課題・スプリント・WBS）  Tab 次の画面",
             status: "ステータスの選択",
+            completion_confirm: "完了の確認",
+            completion_question: "完了にしますか？",
+            completion_confirm_hint: "y: 完了にする · n/Esc: やめる",
             dates: "日付の編集",
             properties: "プロパティ",
             choose_parent: "親の選択",
@@ -447,20 +459,23 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             viewed_from_search: "検索から表示中",
             sprint_help: &[
                 ("移動", &[("↑↓", "行"), ("[]", "スプリント"), ("/", "検索")]),
-                ("課題", &[("Enter", "詳細"), ("m", "出し入れ"), ("x", "完了済み"), ("o", "並べ替え")]),
+                (
+                    "課題",
+                    &[("Enter", "詳細"), ("m", "出し入れ"), ("s", "状態"), ("x", "完了済み"), ("o", "並べ替え")],
+                ),
                 ("スプリント", &[("N", "作成"), ("E", "編集"), ("S", "開始"), ("C", "終了"), ("D", "削除")]),
                 ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
             ],
             wbs_help: &[
                 ("移動", &[("↑↓", "行"), ("Space", "折畳"), ("Enter", "詳細")]),
                 ("期間", &[("←→", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("t", "今日")]),
-                ("編集", &[("d", "日付"), ("v", "対象")]),
+                ("編集", &[("s", "状態"), ("d", "日付"), ("v", "対象")]),
                 ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
             ],
             wbs_sprint_help: &[
                 ("移動", &[("↑↓", "行"), ("Space", "折畳"), ("Enter", "詳細")]),
                 ("期間", &[("←→", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("t", "今日")]),
-                ("表示", &[("v", "対象"), ("x", "完了済み"), ("d", "日付")]),
+                ("表示", &[("s", "状態"), ("v", "対象"), ("x", "完了済み"), ("d", "日付")]),
                 ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
             ],
             settings_help: &[
@@ -646,6 +661,28 @@ pub fn no_changes(lang: Lang) -> &'static str {
 
 pub fn issue_transitioned(key: &str, old: &str, new: &str) -> String {
     format!("{key}: {old} → {new}")
+}
+
+pub fn unfinished_descendants_warning(lang: Lang, key: &str, descendants: &[(String, String)]) -> String {
+    let keys = descendants.iter().take(3).map(|(key, _)| key.as_str()).collect::<Vec<_>>().join(", ");
+    let count = descendants.len();
+    match lang {
+        Lang::En => {
+            let noun = if count == 1 { "issue" } else { "issues" };
+            format!("warning: {key} has {count} unfinished child {noun} ({keys})")
+        }
+        Lang::Ja => format!("警告: {key} には未完了の子課題が {count} 件あります（{keys}）"),
+    }
+}
+
+pub fn tui_completion_message(lang: Lang, key: &str, count: usize) -> String {
+    match lang {
+        Lang::En => {
+            let noun = if count == 1 { "issue" } else { "issues" };
+            format!("{key} has {count} unfinished child {noun}.")
+        }
+        Lang::Ja => format!("{key} には未完了の子課題が {count} 件あります．"),
+    }
 }
 
 pub fn issue_commented(lang: Lang, key: &str) -> String {

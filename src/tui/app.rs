@@ -553,8 +553,15 @@ pub(crate) enum Modal {
     Status {
         key: String,
         version: i64,
-        options: Vec<String>,
+        current_category: String,
+        options: Vec<(String, String)>,
         selected: usize,
+    },
+    CompletionConfirm {
+        key: String,
+        version: i64,
+        status: String,
+        descendants: Vec<(String, String)>,
     },
     Dates {
         key: String,
@@ -1183,6 +1190,7 @@ impl App {
             Key::Char('C') => self.open_sprint_complete(),
             Key::Char('D') => self.open_sprint_delete()?,
             Key::Char('m') => self.open_sprint_move(),
+            Key::Char('s') => self.open_status()?,
             Key::Char('o') => {
                 self.sprint_sort = self.sprint_sort.next();
                 self.sort_sprint_rows();
@@ -1232,6 +1240,7 @@ impl App {
             Key::Char('v') => self.toggle_wbs_source()?,
             Key::Char('x') if self.wbs_source == WbsSource::Sprint => self.toggle_sprint_done()?,
             Key::Char('d') => self.open_dates()?,
+            Key::Char('s') => self.open_status()?,
             Key::Enter => self.enter_wbs_issue()?,
             Key::Char('r') => {
                 self.reload()?;
@@ -1280,6 +1289,7 @@ impl App {
             Modal::Status {
                 key: issue_key,
                 version,
+                current_category,
                 options,
                 selected,
             } => match key {
@@ -1292,10 +1302,39 @@ impl App {
                     true
                 }
                 Key::Enter if !options.is_empty() => {
-                    let result = self.store.transition_issue(issue_key, &options[*selected], Some(*version), "tui");
+                    let (status, category) = &options[*selected];
+                    let descendants = if current_category != "done" && category == "done" {
+                        self.store.unfinished_descendants(issue_key)?
+                    } else {
+                        Vec::new()
+                    };
+                    if descendants.is_empty() {
+                        let result = self.store.transition_issue(issue_key, status, Some(*version), "tui");
+                        self.finish_write(result.map(|_| ()))?;
+                    } else {
+                        self.modal = Some(Modal::CompletionConfirm {
+                            key: issue_key.clone(),
+                            version: *version,
+                            status: status.clone(),
+                            descendants,
+                        });
+                    }
+                    false
+                }
+                _ => true,
+            },
+            Modal::CompletionConfirm {
+                key: issue_key,
+                version,
+                status,
+                ..
+            } => match key {
+                Key::Char('y') => {
+                    let result = self.store.transition_issue(issue_key, status, Some(*version), "tui");
                     self.finish_write(result.map(|_| ()))?;
                     false
                 }
+                Key::Char('n') => false,
                 _ => true,
             },
             Modal::Dates {
@@ -2175,11 +2214,17 @@ impl App {
 
     fn open_status(&mut self) -> AppResult<()> {
         let Some((key, version)) = self.selected_identity() else { return Ok(()) };
+        let issue = self.store.issue(&key, false, false)?;
         let transitions = self.store.transitions(&key)?;
         self.modal = Some(Modal::Status {
             key,
             version,
-            options: transitions.available.into_iter().map(|transition| transition.status).collect(),
+            current_category: issue.category,
+            options: transitions
+                .available
+                .into_iter()
+                .map(|transition| (transition.status, transition.category))
+                .collect(),
             selected: 0,
         });
         Ok(())

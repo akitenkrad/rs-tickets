@@ -424,6 +424,28 @@ impl Store {
         })
     }
 
+    pub fn unfinished_descendants(&self, key: &str) -> AppResult<Vec<(String, String)>> {
+        let key = self.resolve_issue_key(key)?;
+        let mut statement = self.connection.prepare(
+            "WITH RECURSIVE descendants(key, status, category) AS (
+                 SELECT issue.key, issue.status, status.category
+                 FROM issues issue
+                 JOIN statuses status ON status.project_key = issue.project_key AND status.name = issue.status
+                 WHERE issue.parent_key = ?1
+                 UNION ALL
+                 SELECT issue.key, issue.status, status.category
+                 FROM issues issue
+                 JOIN descendants parent ON issue.parent_key = parent.key
+                 JOIN statuses status ON status.project_key = issue.project_key AND status.name = issue.status
+             )
+             SELECT key, status FROM descendants WHERE category <> 'done' ORDER BY key",
+        )?;
+        statement
+            .query_map([key], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::from)
+    }
+
     pub fn transition_issue(&mut self, key: &str, requested_status: &str, if_version: Option<i64>, actor: &str) -> AppResult<IssueView> {
         let key = self.resolve_issue_key(key)?;
         let now = clock::format_timestamp(clock::now()?);

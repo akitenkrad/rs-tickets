@@ -54,12 +54,13 @@ Press `o` to choose the primary ordering and `Tab` or `r` to reverse it. Selecti
 | `q` | Quit | Return to the list |
 
 Dialogs use `Tab` to move between fields, `Enter` to apply, and `Esc` to cancel.
+Selecting a done-category status for an issue with unfinished descendants opens a confirmation dialog; cancelling leaves every issue unchanged, and confirming completes only the selected issue.
 
 For `n`, the initial child type comes from hierarchy rather than a type name: hierarchy `0` beneath hierarchy `1`, and hierarchy `-1` beneath hierarchy `0`. If several types share that hierarchy, the type with the smallest configured position is selected. Renaming `Task` or `Subtask` therefore does not change this behavior.
 
-The sprint screen uses `[` and `]` to switch sprints, `N` to create one, `S` to start it, `C` to complete it and choose a carry-over target, `m` to move the selected issue to another open sprint or the backlog, and `o` to cycle issue sorting. Pinned issues sort first.
+The sprint screen uses `[` and `]` to switch sprints, `N` to create one, `S` to start it, `C` to complete it and choose a carry-over target, `s` to change the selected issue's status, `m` to move the selected issue to another open sprint or the backlog, and `o` to cycle issue sorting. Pinned issues sort first.
 
-The WBS screen uses `←` and `→` to move the calendar window by seven days, `+` and `-` to select the 30, 60, 90, 180, or 365-day scale, `a` for the full dated range with seven-day margins, and `t` to return to today. `d` edits the selected issue dates and `Enter` opens its details.
+The WBS screen uses `←` and `→` to move the calendar window by seven days, `+` and `-` to select the 30, 60, 90, 180, or 365-day scale, `a` for the full dated range with seven-day margins, and `t` to return to today. `s` changes the selected issue's status, `d` edits its dates, and `Enter` opens its details.
 
 ## PNG export
 

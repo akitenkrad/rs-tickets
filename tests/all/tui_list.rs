@@ -6,7 +6,7 @@ use term_graphics::graphics::{CellPixels, GraphicsDetection, GraphicsMode, Graph
 
 use rs_tickets::i18n::Lang;
 use rs_tickets::store::Store;
-use rs_tickets::store::issues::CreateIssueInput;
+use rs_tickets::store::issues::{CreateIssueInput, EditIssueInput};
 use rs_tickets::tui::app::{App, Key};
 use rs_tickets::tui::{editor::NoopEditor, ui};
 
@@ -141,6 +141,85 @@ fn type_text(app: &mut App, text: &str) {
     for character in text.chars() {
         app.handle_key(Key::Char(character)).unwrap();
     }
+}
+
+fn completion_fixture(child_done: bool, with_grandchild: bool) -> (TempDir, std::path::PathBuf, App) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Completion", "test").unwrap();
+    let epic = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Epic".into(),
+                summary: "Parent epic".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let child = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Child task".into(),
+                parent: Some(epic.key),
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    if with_grandchild {
+        store
+            .create_issue(
+                CreateIssueInput {
+                    project: "MYTASK".into(),
+                    issue_type: "Subtask".into(),
+                    summary: "Grandchild subtask".into(),
+                    parent: Some(child.key.clone()),
+                    priority: None,
+                    start: None,
+                    due: None,
+                    points: None,
+                    labels: vec![],
+                    description: String::new(),
+                },
+                "test",
+            )
+            .unwrap();
+    }
+    if child_done {
+        store.transition_issue(&child.key, "Done", Some(child.version), "test").unwrap();
+    }
+    drop(store);
+    let app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK".into()),
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    (temp, db, app)
+}
+
+fn choose_done(app: &mut App) {
+    app.handle_key(Key::Char('s')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Enter).unwrap();
 }
 
 fn filter_sort_fixture() -> (TempDir, App) {
@@ -1320,4 +1399,85 @@ fn applying_filter_reveals_matches_once_and_selects_the_first_match() {
 
     app.handle_key(Key::Char('r')).unwrap();
     assert_eq!(app.visible_keys(), vec!["MYTASK-1", "MYTASK-8"]);
+}
+
+#[test]
+fn completing_with_an_unfinished_child_requires_confirmation_and_preserves_the_child() {
+    let (_temp, db, mut app) = completion_fixture(false, false);
+    assert_eq!(app.selected_key(), Some("MYTASK-1"));
+
+    choose_done(&mut app);
+    let confirmation = render(&app, 80, 24);
+    assert!(confirmation.contains("Confirm completion"), "{confirmation}");
+    assert!(confirmation.contains("MYTASK-1 has 1 unfinished child issue"), "{confirmation}");
+    assert!(confirmation.contains("MYTASK-2 To Do"), "{confirmation}");
+    assert!(confirmation.contains("y: complete"), "{confirmation}");
+    app.handle_key(Key::Char('n')).unwrap();
+    assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().status, "To Do");
+
+    choose_done(&mut app);
+    app.handle_key(Key::Char('y')).unwrap();
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.issue("MYTASK-1", false, false).unwrap().status, "Done");
+    assert_eq!(store.issue("MYTASK-2", false, false).unwrap().status, "To Do");
+}
+
+#[test]
+fn completing_with_only_an_unfinished_grandchild_requires_confirmation() {
+    let (_temp, db, mut app) = completion_fixture(true, true);
+
+    choose_done(&mut app);
+    let confirmation = render(&app, 80, 24);
+    assert!(confirmation.contains("1 unfinished child issue"), "{confirmation}");
+    assert!(confirmation.contains("MYTASK-3 To Do"), "{confirmation}");
+    app.handle_key(Key::Char('y')).unwrap();
+
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.issue("MYTASK-1", false, false).unwrap().status, "Done");
+    assert_eq!(store.issue("MYTASK-2", false, false).unwrap().status, "Done");
+    assert_eq!(store.issue("MYTASK-3", false, false).unwrap().status, "To Do");
+}
+
+#[test]
+fn completing_without_unfinished_descendants_transitions_immediately() {
+    let (_temp, db, mut app) = completion_fixture(true, false);
+
+    choose_done(&mut app);
+
+    assert!(!render(&app, 80, 24).contains("Confirm completion"));
+    assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().status, "Done");
+}
+
+#[test]
+fn moving_to_a_non_done_status_never_asks_for_confirmation() {
+    let (_temp, db, mut app) = completion_fixture(false, false);
+
+    app.handle_key(Key::Char('s')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+
+    assert!(!render(&app, 80, 24).contains("Confirm completion"));
+    assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().status, "In Progress");
+}
+
+#[test]
+fn completion_confirmation_keeps_the_original_version_for_conflict_detection() {
+    let (_temp, db, mut app) = completion_fixture(false, false);
+    choose_done(&mut app);
+    let mut outside = Store::open(&db).unwrap();
+    outside
+        .edit_issue(
+            "MYTASK-1",
+            EditIssueInput {
+                summary: Some("Changed elsewhere".into()),
+                if_version: Some(1),
+                ..EditIssueInput::default()
+            },
+            "outside",
+        )
+        .unwrap();
+
+    app.handle_key(Key::Char('y')).unwrap();
+
+    assert_eq!(app.status_message(), Some("Issue changed elsewhere; reloaded"));
+    assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().status, "To Do");
 }

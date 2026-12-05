@@ -209,18 +209,22 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
         }
         Command::Transition { key, status, if_version } => {
             let key = store.resolve_issue_key(&key)?;
-            let before = (!json).then(|| store.issue(&key, false, false)).transpose()?;
+            let before = store.issue(&key, false, false)?;
             let issue = store.transition_issue(&key, &status, if_version, actor)?;
+            if before.category != "done" && issue.category == "done" {
+                let descendants = store.unfinished_descendants(&key)?;
+                if !descendants.is_empty() {
+                    eprintln!("{}", i18n::unfinished_descendants_warning(lang, &issue.key, &descendants));
+                }
+            }
             if json {
                 output::json_line(&issue)
-            } else if let Some(before) = before {
+            } else {
                 if before.version == issue.version {
                     Ok(i18n::no_changes(lang).to_owned())
                 } else {
                     Ok(i18n::issue_transitioned(&issue.key, &before.status, &issue.status))
                 }
-            } else {
-                unreachable!("human output always captures the previous issue")
             }
         }
         Command::Comment(arguments) => {
