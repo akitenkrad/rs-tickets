@@ -295,17 +295,18 @@ fn burndown_date_axis(points: &[crate::viz::burndown::BurndownPoint], width: usi
 
 fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let labels = i18n::tui_labels(app.lang);
-    let left_width = area.width.min(48).min(area.width.saturating_sub(20));
+    let left_width = area.width.min(60).min(area.width.saturating_sub(20));
     let [left, right] = Layout::horizontal([Constraint::Length(left_width), Constraint::Fill(1)]).areas(area);
     let [right_header, right_rows, right_footer] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(right);
     let [left_header, left_rows, _left_footer] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1), Constraint::Length(1)]).areas(left);
     frame.render_widget(
         Paragraph::new(vec![
-            Line::styled(labels.wbs, Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Line::styled(app.wbs_title(), Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
             Line::raw(format!(
-                "{}  {}  {}",
-                i18n::wbs_number(app.lang),
-                i18n::query_labels(app.lang).key,
+                "  {} {} {} {}",
+                pad_to_width(i18n::wbs_number(app.lang), 6),
+                pad_to_width(i18n::query_labels(app.lang).key, 11),
+                pad_to_width(labels.col_status, 10),
                 labels.summary
             )),
         ]),
@@ -322,24 +323,26 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .take(visible_rows)
         .map(|(index, row)| {
             let selected = index == app.wbs_selected();
-            let text = truncate_to_width(
-                &format!(
-                    "{} {} {} {}",
-                    if selected { ">" } else { " " },
-                    pad_to_width(app.wbs_numbers().get(index).map_or("", String::as_str), 6),
-                    pad_to_width(&row.key, 11),
-                    row.summary
+            let row_style = if selected {
+                Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            let status = pad_to_width(&truncate_to_width(&row.status, 10), 10);
+            let summary = truncate_to_width(&row.summary, usize::from(left_rows.width).saturating_sub(32));
+            Line::from(vec![
+                Span::styled(
+                    format!(
+                        "{} {} {} ",
+                        if selected { ">" } else { " " },
+                        pad_to_width(app.wbs_numbers().get(index).map_or("", String::as_str), 6),
+                        pad_to_width(&row.key, 11),
+                    ),
+                    row_style,
                 ),
-                usize::from(left_rows.width),
-            );
-            Line::styled(
-                text,
-                if selected {
-                    Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-                } else {
-                    Style::new()
-                },
-            )
+                Span::styled(status, if selected { row_style } else { category_style(&row.category) }),
+                Span::styled(format!(" {summary}"), row_style),
+            ])
         })
         .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(left_lines), left_rows);
@@ -669,6 +672,7 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Screen::List => labels.list_help,
         Screen::Detail => labels.detail_help,
         Screen::Sprint => labels.sprint_help,
+        Screen::Wbs if app.wbs_uses_sprint() => labels.wbs_sprint_help,
         Screen::Wbs => labels.wbs_help,
     };
     let status = app.status_message().unwrap_or("");

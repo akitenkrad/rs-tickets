@@ -6,6 +6,7 @@ use term_graphics::graphics::GraphicsPreference;
 use rs_tickets::i18n::Lang;
 use rs_tickets::store::Store;
 use rs_tickets::store::issues::CreateIssueInput;
+use rs_tickets::store::sprints::CreateSprintInput;
 use rs_tickets::tui::app::{App, Key};
 use rs_tickets::tui::{editor::NoopEditor, ui};
 
@@ -84,6 +85,93 @@ fn render(app: &App) -> String {
         .join("\n")
 }
 
+fn display_column(line: &str, needle: &str) -> usize {
+    let byte = line.find(needle).unwrap_or_else(|| panic!("{needle:?} not found in {line:?}"));
+    unicode_width::UnicodeWidthStr::width(&line[..byte])
+}
+
+fn sprint_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App, i64) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    let epic = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Epic".into(),
+                summary: "スプリントの親".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let sprint_issue = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "スプリント内の課題".into(),
+                parent: Some(epic.key),
+                priority: None,
+                start: Some("2026-11-25".into()),
+                due: Some("2026-11-30".into()),
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "スプリント外の課題".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let sprint = store
+        .create_sprint(
+            CreateSprintInput {
+                project: "MYTASK".into(),
+                name: Some("Week-48".into()),
+                start: Some("2026-11-24".into()),
+                end: Some("2026-11-30".into()),
+                goal: None,
+            },
+            "test",
+        )
+        .unwrap();
+    store.add_to_sprint(sprint.sprint.id, &[sprint_issue.key], "test").unwrap();
+    store.start_sprint(sprint.sprint.id, "test").unwrap();
+    drop(store);
+    let app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK ORDER BY key ASC".into()),
+        GraphicsPreference::Off,
+        lang,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    (temp, db, app, sprint.sprint.id)
+}
+
 #[test]
 fn wbs_screen_draws_terminal_headings_numbers_and_text_gantt() {
     let (_temp, _db, mut app) = fixture();
@@ -106,6 +194,242 @@ fn wbs_header_count_matches_all_issue_rows() {
     let screen = render(&app);
     assert!(screen.lines().next().unwrap().contains("2 件"), "{screen}");
     assert!(screen.contains("MYTASK-1") && screen.contains("MYTASK-2"), "{screen}");
+}
+
+#[test]
+fn wbs_v_switches_between_issue_list_and_selected_sprint_tree() {
+    let (_temp, _db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
+    app.handle_key(Key::Char('3')).unwrap();
+    let issues = render(&app);
+    assert!(issues.contains("MYTASK-1"), "{issues}");
+    assert!(issues.contains("MYTASK-2"), "{issues}");
+    assert!(issues.contains("MYTASK-3"), "{issues}");
+
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char('v')).unwrap();
+    let sprint = render(&app);
+    assert!(sprint.contains("MYTASK-1"), "{sprint}");
+    assert!(sprint.contains("MYTASK-2"), "{sprint}");
+    assert!(!sprint.contains("MYTASK-3"), "{sprint}");
+    assert!(
+        sprint.lines().find(|line| line.starts_with("> ")).unwrap().contains("MYTASK-1"),
+        "{sprint}"
+    );
+
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Char('v')).unwrap();
+    let issues_again = render(&app);
+    assert!(issues_again.contains("MYTASK-3"), "{issues_again}");
+    assert!(
+        issues_again.lines().find(|line| line.starts_with("> ")).unwrap().contains("MYTASK-1"),
+        "{issues_again}"
+    );
+}
+
+#[test]
+fn wbs_sprint_source_follows_sprint_screen_selection() {
+    let (_temp, db, mut app, first_id) = sprint_fixture(Lang::Ja);
+    let mut store = Store::open(&db).unwrap();
+    let issue = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "次のスプリントだけ".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let second = store
+        .create_sprint(
+            CreateSprintInput {
+                project: "MYTASK".into(),
+                name: Some("Week-49".into()),
+                start: Some("2026-12-01".into()),
+                end: Some("2026-12-07".into()),
+                goal: None,
+            },
+            "test",
+        )
+        .unwrap();
+    store.add_to_sprint(second.sprint.id, &[issue.key], "test").unwrap();
+    drop(store);
+
+    app.handle_key(Key::Char('r')).unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('v')).unwrap();
+    app.handle_key(Key::Char('2')).unwrap();
+    assert_eq!(app.selected_sprint_id(), Some(first_id));
+    app.handle_key(Key::Char(']')).unwrap();
+    assert_eq!(app.selected_sprint_id(), Some(second.sprint.id));
+    app.handle_key(Key::Char('3')).unwrap();
+
+    let screen = render(&app);
+    assert!(screen.contains("WBS · スプリント: Week-49"), "{screen}");
+    assert!(screen.contains("次のスプリントだけ"), "{screen}");
+    assert!(!screen.contains("スプリント内の課題"), "{screen}");
+    assert_eq!(app.wbs_window().from.to_string(), "2026-12-01");
+    assert_eq!(app.wbs_window().to.to_string(), "2026-12-07");
+}
+
+#[test]
+fn wbs_sprint_source_survives_refresh_and_date_edit_reload() {
+    let (_temp, db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
+    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('v')).unwrap();
+    app.handle_key(Key::Char('r')).unwrap();
+    assert!(render(&app).contains("WBS · スプリント: Week-48"));
+
+    app.handle_key(Key::Char('d')).unwrap();
+    for character in "2026-11-24".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+
+    let screen = render(&app);
+    assert!(screen.contains("WBS · スプリント: Week-48"), "{screen}");
+    assert!(screen.contains("スプリント内の課題"), "{screen}");
+    assert_eq!(
+        Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().start.as_deref(),
+        Some("2026-11-24")
+    );
+}
+
+#[test]
+fn wbs_sprint_done_visibility_is_shared_with_sprint_screen() {
+    let (_temp, db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
+    let mut store = Store::open(&db).unwrap();
+    let issue = store.issue("MYTASK-2", false, false).unwrap();
+    store.transition_issue(&issue.key, "Done", Some(issue.version), "test").unwrap();
+    drop(store);
+
+    app.handle_key(Key::Char('r')).unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('v')).unwrap();
+    let hidden = render(&app);
+    assert!(!hidden.contains("スプリント内の課題"), "{hidden}");
+
+    app.handle_key(Key::Char('x')).unwrap();
+    let shown = render(&app);
+    assert!(shown.contains("スプリント内の課題"), "{shown}");
+
+    app.handle_key(Key::Char('2')).unwrap();
+    let sprint_shown = render(&app);
+    assert!(sprint_shown.contains("スプリント内の課題"), "{sprint_shown}");
+
+    app.handle_key(Key::Char('x')).unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
+    let hidden_again = render(&app);
+    assert!(!hidden_again.contains("スプリント内の課題"), "{hidden_again}");
+}
+
+#[test]
+fn wbs_sprint_source_uses_sprint_start_and_end_as_window() {
+    let (_temp, _db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
+    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('v')).unwrap();
+
+    assert_eq!(app.wbs_window().from.to_string(), "2026-11-24");
+    assert_eq!(app.wbs_window().to.to_string(), "2026-11-30");
+}
+
+#[test]
+fn wbs_v_without_sprints_keeps_issue_source_and_reports_reason() {
+    let (_temp, _db, mut app) = fixture();
+    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('v')).unwrap();
+
+    assert_eq!(app.status_message(), Some("スプリントがないため，対象を切り替えられません"));
+    let screen = render(&app);
+    assert!(screen.contains("MYTASK-1") && screen.contains("MYTASK-2"), "{screen}");
+}
+
+#[test]
+fn wbs_status_header_and_row_values_share_a_display_column() {
+    let (_temp, _db, mut app) = fixture();
+    app.handle_key(Key::Char('3')).unwrap();
+    let screen = render(&app);
+    let header = screen
+        .lines()
+        .find(|line| line.contains("ステータス"))
+        .unwrap_or_else(|| panic!("{screen}"));
+    let row = screen
+        .lines()
+        .find(|line| line.contains("MYTASK-1"))
+        .unwrap_or_else(|| panic!("{screen}"));
+
+    assert!(row.contains("To Do"), "{screen}");
+    assert_eq!(display_column(header, "ステータス"), display_column(row, "To Do"));
+}
+
+#[test]
+fn wbs_sprint_header_count_matches_sprint_tree_rows() {
+    let (_temp, _db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
+    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('v')).unwrap();
+    let screen = render(&app);
+
+    assert!(screen.lines().next().unwrap().contains("2 件"), "{screen}");
+    assert_eq!(screen.lines().filter(|line| line.contains("MYTASK-")).count(), 2, "{screen}");
+}
+
+#[test]
+fn wbs_heading_names_issue_and_sprint_sources_in_both_languages() {
+    for (lang, issues_title, sprint_title) in [
+        (Lang::Ja, "WBS · 課題一覧", "WBS · スプリント: Week-48"),
+        (Lang::En, "WBS · Issues", "WBS · Sprint: Week-48"),
+    ] {
+        let (_temp, _db, mut app, _sprint_id) = sprint_fixture(lang);
+        app.handle_key(Key::Char('3')).unwrap();
+        let issues = render(&app);
+        assert!(issues.contains(issues_title), "{issues}");
+
+        app.handle_key(Key::Char('v')).unwrap();
+        let sprint = render(&app);
+        assert!(sprint.contains(sprint_title), "{sprint}");
+    }
+}
+
+#[test]
+fn wbs_footer_shows_source_and_only_offers_done_for_sprint_source() {
+    let (_temp, _db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
+    app.handle_key(Key::Char('3')).unwrap();
+    let issues = render(&app);
+    let issues_footer = issues.lines().last().unwrap();
+    assert!(issues_footer.contains("v  対象"), "{issues}");
+    assert!(!issues_footer.contains("x  完了済み"), "{issues}");
+
+    app.handle_key(Key::Char('x')).unwrap();
+    assert_eq!(render(&app), issues);
+
+    app.handle_key(Key::Char('v')).unwrap();
+    let sprint = render(&app);
+    let sprint_footer = sprint.lines().last().unwrap();
+    assert!(sprint_footer.contains("v  対象"), "{sprint}");
+    assert!(sprint_footer.contains("x  完了済み"), "{sprint}");
+}
+
+#[test]
+fn wbs_help_mentions_source_and_sprint_done_keys_in_both_languages() {
+    for (lang, source, done) in [
+        (Lang::Ja, "v 対象切替", "x 完了済み（WBS のスプリント対象）"),
+        (Lang::En, "v WBS source", "x completed (WBS sprint source)"),
+    ] {
+        let (_temp, _db, mut app, _sprint_id) = sprint_fixture(lang);
+        app.handle_key(Key::Char('3')).unwrap();
+        app.handle_key(Key::Char('?')).unwrap();
+        let screen = render(&app);
+        assert!(screen.contains(source), "{screen}");
+        assert!(screen.contains(done), "{screen}");
+    }
 }
 
 #[test]

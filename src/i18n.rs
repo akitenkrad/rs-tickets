@@ -100,6 +100,7 @@ pub struct TuiLabels {
     pub backlog: &'static str,
     pub sprint_help: &'static [(&'static str, &'static str)],
     pub wbs_help: &'static [(&'static str, &'static str)],
+    pub wbs_sprint_help: &'static [(&'static str, &'static str)],
     pub sprint_create: &'static str,
     pub carry_over: &'static str,
     pub move_issue: &'static str,
@@ -146,7 +147,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("?", "help"),
             ],
             key_help: "Key help",
-            help_body: "↑↓/jk move or scroll\nEnter/l open or show details\nh/← collapse, parent, or back\ns transition  d dates  e description  c comment\nn create  / search  x completed\nz/Z fold/open all  r refresh  q quit\n1/2/3 switch screen (Issues, Sprint, WBS)  Tab next screen",
+            help_body: "↑↓/jk move or scroll\nEnter/l open or show details\nh/← collapse, parent, or back\ns transition  d dates  e description  c comment\nn create  / search  x completed\nz/Z fold/open all  r refresh  q quit\nv WBS source\nx completed (WBS sprint source)\n1/2/3 switch screen (Issues, Sprint, WBS)  Tab next screen",
             status: "Select status",
             dates: "Edit dates",
             create: "Create issue",
@@ -186,6 +187,19 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("←→", "7 days"),
                 ("Enter", "details"),
                 ("+/-", "zoom"),
+                ("v", "source"),
+                ("a", "all"),
+                ("t", "today"),
+                ("d", "dates"),
+                ("q", "quit"),
+                ("?", "help"),
+            ],
+            wbs_sprint_help: &[
+                ("←→", "7 days"),
+                ("Enter", "details"),
+                ("+/-", "zoom"),
+                ("v", "source"),
+                ("x", "completed"),
                 ("a", "all"),
                 ("t", "today"),
                 ("d", "dates"),
@@ -235,7 +249,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("?", "ヘルプ"),
             ],
             key_help: "キー一覧",
-            help_body: "↑↓/jk 移動・スクロール\nEnter/l 開く・詳細\nh/← 畳む・親・戻る\ns 遷移  d 日付  e 説明  c コメント\nn 作成  / 検索  x 完了済み\nz/Z 全て畳む・開く  r 再読込  q 終了\n1/2/3 画面切替（課題・スプリント・WBS）  Tab 次の画面",
+            help_body: "↑↓/jk 移動・スクロール\nEnter/l 開く・詳細\nh/← 畳む・親・戻る\ns 遷移  d 日付  e 説明  c コメント\nn 作成  / 検索  x 完了済み\nz/Z 全て畳む・開く  r 再読込  q 終了\nv 対象切替\nx 完了済み（WBS のスプリント対象）\n1/2/3 画面切替（課題・スプリント・WBS）  Tab 次の画面",
             status: "ステータスの選択",
             dates: "日付の編集",
             create: "課題の作成",
@@ -275,6 +289,19 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("←→", "7日移動"),
                 ("Enter", "詳細"),
                 ("+/-", "拡大縮小"),
+                ("v", "対象"),
+                ("a", "全期間"),
+                ("t", "今日"),
+                ("d", "日付"),
+                ("q", "終了"),
+                ("?", "ヘルプ"),
+            ],
+            wbs_sprint_help: &[
+                ("←→", "7日移動"),
+                ("Enter", "詳細"),
+                ("+/-", "拡大縮小"),
+                ("v", "対象"),
+                ("x", "完了済み"),
                 ("a", "全期間"),
                 ("t", "今日"),
                 ("d", "日付"),
@@ -659,6 +686,22 @@ pub fn wbs_number(lang: Lang) -> &'static str {
     match lang {
         Lang::En => "No.",
         Lang::Ja => "番号",
+    }
+}
+
+pub fn wbs_no_sprint(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "No sprint is available; WBS source was not changed",
+        Lang::Ja => "スプリントがないため，対象を切り替えられません",
+    }
+}
+
+pub fn tui_wbs_title(lang: Lang, sprint: Option<&str>) -> String {
+    match (lang, sprint) {
+        (Lang::En, Some(name)) => format!("WBS · Sprint: {name}"),
+        (Lang::Ja, Some(name)) => format!("WBS · スプリント: {name}"),
+        (Lang::En, None) => "WBS · Issues".to_owned(),
+        (Lang::Ja, None) => "WBS · 課題一覧".to_owned(),
     }
 }
 

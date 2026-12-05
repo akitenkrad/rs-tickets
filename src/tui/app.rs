@@ -97,6 +97,12 @@ enum SprintSort {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WbsSource {
+    Issues,
+    Sprint,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SprintCreateField {
     Name,
     Start,
@@ -203,9 +209,12 @@ pub struct App {
     sprints: Vec<SprintData>,
     sprint_index: usize,
     sprint_rows: Vec<ListIssue>,
-    sprint_show_done: bool,
+    sprint_show_done: BTreeSet<i64>,
     sprint_selected: usize,
     sprint_sort: SprintSort,
+    wbs_source: WbsSource,
+    wbs_sprint_id: Option<i64>,
+    wbs_tree: TreeView,
     wbs_rows: Vec<Row>,
     wbs_numbers: Vec<String>,
     wbs_selected: usize,
@@ -247,7 +256,7 @@ impl App {
             graphics,
             show_done: !has_done_filter(&query),
             query,
-            tree,
+            tree: tree.clone(),
             rows: Vec::new(),
             selected: None,
             expanded: BTreeSet::new(),
@@ -264,9 +273,12 @@ impl App {
             sprints: Vec::new(),
             sprint_index: 0,
             sprint_rows: Vec::new(),
-            sprint_show_done: false,
+            sprint_show_done: BTreeSet::new(),
             sprint_selected: 0,
             sprint_sort: SprintSort::Key,
+            wbs_source: WbsSource::Issues,
+            wbs_sprint_id: None,
+            wbs_tree: tree.clone(),
             wbs_rows: Vec::new(),
             wbs_numbers: Vec::new(),
             wbs_selected: 0,
@@ -470,6 +482,17 @@ impl App {
         self.wbs_selected
     }
 
+    pub(crate) fn wbs_title(&self) -> String {
+        let sprint = (self.wbs_source == WbsSource::Sprint)
+            .then(|| self.selected_sprint().map(|sprint| sprint.name.as_str()))
+            .flatten();
+        i18n::tui_wbs_title(self.lang, sprint)
+    }
+
+    pub(crate) fn wbs_uses_sprint(&self) -> bool {
+        self.wbs_source == WbsSource::Sprint
+    }
+
     pub(crate) fn burndown_points(&self) -> Vec<crate::viz::burndown::BurndownPoint> {
         self.selected_sprint_id()
             .and_then(|id| self.store.burndown(id).ok())
@@ -578,8 +601,7 @@ impl App {
                 self.sort_sprint_rows();
             }
             Key::Char('x') => {
-                self.sprint_show_done = !self.sprint_show_done;
-                self.reload_sprint_rows()?;
+                self.toggle_sprint_done()?;
             }
             Key::Enter => self.enter_sprint_issue()?,
             Key::Char('r') => {
@@ -609,6 +631,8 @@ impl App {
             }
             Key::Char('a') => self.set_wbs_all(),
             Key::Char('t') => self.center_wbs_window(crate::clock::today()?),
+            Key::Char('v') => self.toggle_wbs_source()?,
+            Key::Char('x') if self.wbs_source == WbsSource::Sprint => self.toggle_sprint_done()?,
             Key::Char('d') => self.open_dates()?,
             Key::Enter => self.enter_wbs_issue()?,
             Key::Char('r') => {
@@ -889,6 +913,9 @@ impl App {
         self.screen = screen;
         if screen == Screen::Sprint {
             self.reload_sprints()?;
+        } else if screen == Screen::Wbs && self.wbs_source == WbsSource::Sprint {
+            self.reload_wbs_tree()?;
+            self.rebuild_wbs_rows()?;
         }
         Ok(())
     }
@@ -939,7 +966,7 @@ impl App {
             .issues
             .unwrap_or_default()
             .into_iter()
-            .filter(|issue| issue.hierarchy == 0 && (self.sprint_show_done || issue.category != "done"))
+            .filter(|issue| issue.hierarchy == 0 && (self.sprint_show_done.contains(&id) || issue.category != "done"))
             .map(|issue| list_issue_from_view(issue, today))
             .collect();
         self.sort_sprint_rows();
@@ -979,6 +1006,21 @@ impl App {
                 }
             }
         }
+    }
+
+    fn toggle_sprint_done(&mut self) -> AppResult<()> {
+        let Some(id) = self.selected_sprint_id() else {
+            return Ok(());
+        };
+        if !self.sprint_show_done.remove(&id) {
+            self.sprint_show_done.insert(id);
+        }
+        self.reload_sprint_rows()?;
+        if self.wbs_source == WbsSource::Sprint {
+            self.reload_wbs_tree()?;
+            self.rebuild_wbs_rows()?;
+        }
+        Ok(())
     }
 
     fn open_sprint_complete(&mut self) {
@@ -1224,6 +1266,7 @@ impl App {
         let selected = self.selected.clone();
         self.tree = self.store.issue_tree(&self.query, None, false)?;
         self.rebuild_rows()?;
+        self.reload_wbs_tree()?;
         self.rebuild_wbs_rows()?;
         self.reload_sprints()?;
         if selected.as_ref().is_some_and(|key| self.rows.iter().any(|row| &row.key == key)) {
@@ -1275,10 +1318,10 @@ impl App {
     }
 
     fn rebuild_wbs_rows(&mut self) -> AppResult<()> {
-        let progress = self.store.descendant_category_counts(&self.progress_parent_keys())?;
+        let progress = self.store.descendant_category_counts(&self.wbs_progress_parent_keys())?;
         let mut rows = Vec::new();
         let mut numbers = Vec::new();
-        for (group_index, group) in self.tree.groups.iter().enumerate() {
+        for (group_index, group) in self.wbs_tree.groups.iter().enumerate() {
             let top = (group_index + 1).to_string();
             if let Some(epic) = &group.epic {
                 let mut row = row_from_issue(epic, 0, false, progress.get(&epic.key).copied().map(progress_counts));
@@ -1322,8 +1365,90 @@ impl App {
         Ok(())
     }
 
+    fn toggle_wbs_source(&mut self) -> AppResult<()> {
+        match self.wbs_source {
+            WbsSource::Issues => {
+                let Some(sprint_id) = self.selected_sprint_id() else {
+                    self.status = Some(i18n::wbs_no_sprint(self.lang).to_owned());
+                    return Ok(());
+                };
+                let project = self.current_project()?;
+                let query = self.wbs_sprint_query(&project, sprint_id);
+                self.wbs_tree = self.store.issue_tree(&query, None, false)?;
+                self.wbs_source = WbsSource::Sprint;
+                self.wbs_sprint_id = Some(sprint_id);
+                self.align_wbs_window_to_sprint();
+            }
+            WbsSource::Sprint => {
+                self.wbs_tree = self.tree.clone();
+                self.wbs_source = WbsSource::Issues;
+                self.wbs_sprint_id = None;
+            }
+        }
+        self.wbs_selected = 0;
+        self.rebuild_wbs_rows()
+    }
+
+    fn reload_wbs_tree(&mut self) -> AppResult<()> {
+        match self.wbs_source {
+            WbsSource::Issues => self.wbs_tree = self.tree.clone(),
+            WbsSource::Sprint => {
+                let Some(sprint_id) = self.selected_sprint_id() else {
+                    self.wbs_source = WbsSource::Issues;
+                    self.wbs_sprint_id = None;
+                    self.wbs_tree = self.tree.clone();
+                    return Ok(());
+                };
+                if self.wbs_sprint_id != Some(sprint_id) {
+                    self.wbs_sprint_id = Some(sprint_id);
+                    self.align_wbs_window_to_sprint();
+                }
+                let project = self.current_project()?;
+                let query = self.wbs_sprint_query(&project, sprint_id);
+                self.wbs_tree = self.store.issue_tree(&query, None, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn align_wbs_window_to_sprint(&mut self) {
+        let Some(sprint) = self.selected_sprint() else {
+            return;
+        };
+        let (Some(from), Some(to)) = (
+            sprint.start.as_deref().and_then(crate::viz::geometry::parse_day),
+            sprint.end.as_deref().and_then(crate::viz::geometry::parse_day),
+        ) else {
+            return;
+        };
+        self.wbs_window = Window { from, to };
+    }
+
+    fn wbs_sprint_query(&self, project: &str, sprint_id: i64) -> String {
+        let done_filter = if self.sprint_show_done.contains(&sprint_id) {
+            ""
+        } else {
+            " AND statusCategory != Done"
+        };
+        format!("project = {project} AND sprint = {sprint_id}{done_filter} ORDER BY due ASC, priority DESC, created DESC")
+    }
+
     fn progress_parent_keys(&self) -> Vec<String> {
         self.tree
+            .groups
+            .iter()
+            .flat_map(|group| {
+                group
+                    .epic
+                    .iter()
+                    .map(|epic| epic.key.clone())
+                    .chain(group.tasks.iter().map(|task| task.issue.key.clone()))
+            })
+            .collect()
+    }
+
+    fn wbs_progress_parent_keys(&self) -> Vec<String> {
+        self.wbs_tree
             .groups
             .iter()
             .flat_map(|group| {
