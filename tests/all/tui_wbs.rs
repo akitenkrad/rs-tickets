@@ -717,12 +717,14 @@ fn wbs_date_edit_writes_through_store_with_tui_actor() {
 }
 
 #[test]
-fn tab_cycles_list_sprint_and_wbs() {
+fn tab_cycles_list_sprint_wbs_settings_and_list() {
     let (_temp, _db, mut app) = fixture();
     app.handle_key(Key::Tab).unwrap();
     assert!(app.is_sprint());
     app.handle_key(Key::Tab).unwrap();
     assert!(app.is_wbs());
+    app.handle_key(Key::Tab).unwrap();
+    assert!(app.is_settings());
     app.handle_key(Key::Tab).unwrap();
     assert!(!app.is_sprint() && !app.is_wbs());
 }

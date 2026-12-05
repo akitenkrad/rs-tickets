@@ -21,6 +21,7 @@ fn config_is_loaded_beside_the_selected_database_and_missing_config_uses_default
     let defaults = config::load(&second_db).unwrap();
     assert!(defaults.backup.mirrors.is_empty());
     assert!(defaults.snapshot.path.is_none());
+    assert!(defaults.tui.editor.is_none());
     assert!(defaults.render.font.is_none());
 }
 
@@ -60,8 +61,41 @@ fn invalid_config_value_types_are_rejected_instead_of_using_defaults() {
         "snapshot = \"not a table\"\n",
         "[snapshot]\npath = 1\n",
         "[render]\nfont = 1\n",
+        "[tui]\neditor = 1\n",
     ] {
         fs::write(&path, invalid).unwrap();
         assert!(config::load(&db).is_err(), "accepted invalid config: {invalid}");
     }
+}
+
+#[test]
+fn editor_write_and_removal_preserve_existing_sections_and_comments() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    let path = directory.path().join("config.toml");
+    fs::write(
+        &path,
+        "# owner note\n[backup]\n# backup note\nmirrors = [\"/tmp/one\"]\n\n[snapshot]\n# snapshot note\npath = \"/tmp/snapshot.json\"\n",
+    )
+    .unwrap();
+
+    let mut loaded = config::load(&db).unwrap();
+    loaded.tui.editor = Some("code --wait".to_owned());
+    config::save(&db, &loaded).unwrap();
+    assert_eq!(config::load(&db).unwrap().tui.editor.as_deref(), Some("code --wait"));
+
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(written.contains("# owner note"));
+    assert!(written.contains("# backup note"));
+    assert!(written.contains("# snapshot note"));
+    assert!(written.contains("[backup]"));
+    assert!(written.contains("[snapshot]"));
+
+    loaded.tui.editor = None;
+    config::save(&db, &loaded).unwrap();
+    let written = fs::read_to_string(path).unwrap();
+    assert!(!written.contains("editor ="));
+    assert!(written.contains("# owner note"));
+    assert!(written.contains("# backup note"));
+    assert!(written.contains("# snapshot note"));
 }

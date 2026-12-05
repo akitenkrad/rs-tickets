@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use term_graphics::image_cache::{ImageRegions, place_image};
 
 use super::app::{App, CreateField, DateField, Modal, Row, Screen, SprintChoiceKind, SprintCreateField};
+use super::editor::EditorCommandSource;
 
 const TREE_WIDTH: usize = 20;
 const TYPE_WIDTH: usize = 9;
@@ -27,6 +28,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         Screen::Detail => draw_detail(frame, app, content),
         Screen::Sprint => draw_sprint(frame, app, content),
         Screen::Wbs => draw_wbs(frame, app, content),
+        Screen::Settings => draw_settings(frame, app, content),
     }
     draw_footer(frame, app, footer);
     if let Some(modal) = &app.modal {
@@ -43,6 +45,7 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
         (Screen::List, "1", labels.tab_issues),
         (Screen::Sprint, "2", labels.tab_sprint),
         (Screen::Wbs, "3", labels.tab_wbs),
+        (Screen::Settings, "4", labels.tab_settings),
     ];
     for (index, (screen, number, label)) in tabs.into_iter().enumerate() {
         if index > 0 {
@@ -78,6 +81,43 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Paragraph::new(vec![Line::from(header), Line::styled(query, Style::new().fg(Color::DarkGray))]),
         area,
     );
+}
+
+fn draw_settings(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let labels = i18n::tui_labels(app.lang);
+    let choice = app.editor_setting();
+    let source = match choice.source {
+        EditorCommandSource::Config => labels.source_config,
+        EditorCommandSource::Visual => labels.source_visual,
+        EditorCommandSource::Editor => labels.source_editor,
+        EditorCommandSource::Default => labels.source_default,
+    };
+    let items = [(labels.editor, choice.command.as_str(), source)];
+    let lines = items
+        .iter()
+        .enumerate()
+        .map(|(index, (name, value, source))| {
+            let mark = if index == app.settings_selected() { ">" } else { " " };
+            let line = Line::raw(format!("{mark} {name}   {value}   {source}"));
+            if index == app.settings_selected() {
+                line.style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::new().borders(Borders::ALL).title(format!(" {} ", labels.settings))),
+        area,
+    );
+    if area.height > 2 {
+        let path_area = Rect::new(area.x.saturating_add(1), area.bottom().saturating_sub(2), area.width.saturating_sub(2), 1);
+        let path = format!("{}: {}", labels.config_path, app.config_path().display());
+        frame.render_widget(
+            Paragraph::new(truncate_to_width(&path, usize::from(path_area.width))).style(Style::new().fg(Color::DarkGray)),
+            path_area,
+        );
+    }
 }
 
 fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -731,6 +771,7 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Screen::Sprint => labels.sprint_help,
         Screen::Wbs if app.wbs_uses_sprint() => labels.wbs_sprint_help,
         Screen::Wbs => labels.wbs_help,
+        Screen::Settings => labels.settings_help,
     };
     let status = app.status_message().unwrap_or("");
     frame.render_widget(
@@ -781,7 +822,7 @@ fn key_help_pair_width((key, description): (&str, &str)) -> usize {
 fn draw_modal(frame: &mut Frame<'_>, lang: Lang, modal: &Modal) {
     let labels = i18n::tui_labels(lang);
     let (title, lines, height) = match modal {
-        Modal::Help => (labels.key_help, labels.help_body.lines().map(Line::raw).collect::<Vec<_>>(), 13),
+        Modal::Help => (labels.key_help, labels.help_body.lines().map(Line::raw).collect::<Vec<_>>(), 15),
         Modal::Status { options, selected, .. } => (
             labels.status,
             options
@@ -811,6 +852,14 @@ fn draw_modal(frame: &mut Frame<'_>, lang: Lang, modal: &Modal) {
         Modal::Search { value } => (
             labels.search,
             vec![Line::raw(value), Line::styled(labels.search_hint, Style::new().fg(Color::DarkGray))],
+            4,
+        ),
+        Modal::EditorSetting { value } => (
+            labels.editor,
+            vec![
+                Line::raw(value),
+                Line::styled(labels.editor_setting_hint, Style::new().fg(Color::DarkGray)),
+            ],
             4,
         ),
         Modal::Create {

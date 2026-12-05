@@ -45,6 +45,7 @@ mod tui_detail;
 mod tui_layout;
 mod tui_list;
 mod tui_refresh;
+mod tui_settings;
 mod tui_sprint;
 mod tui_wbs;
 mod version;

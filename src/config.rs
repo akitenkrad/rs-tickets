@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use toml_edit::{Array, DocumentMut, Item, Value, value};
+use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
 
 use crate::error::{AppError, AppResult};
 
@@ -27,6 +27,7 @@ pub struct SnapshotConfig {
 #[derive(Debug, Default)]
 pub struct TuiConfig {
     pub default_jql: Option<String>,
+    pub editor: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -79,6 +80,15 @@ pub fn load(database: &Path) -> AppResult<Config> {
                 .ok_or_else(|| AppError::Invalid(format!("invalid {}: tui.default_jql must be a string", path.display())))?,
         ),
     };
+    let editor = match tui.and_then(|table| table.get("editor")) {
+        None => None,
+        Some(item) => Some(
+            item.as_value()
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| AppError::Invalid(format!("invalid {}: tui.editor must be a string", path.display())))?,
+        ),
+    };
     let render = table(&document, "render", &path)?;
     let font = match render.and_then(|table| table.get("font")) {
         None => None,
@@ -92,7 +102,7 @@ pub fn load(database: &Path) -> AppResult<Config> {
     Ok(Config {
         backup: BackupConfig { mirrors },
         snapshot: SnapshotConfig { path: snapshot_path },
-        tui: TuiConfig { default_jql },
+        tui: TuiConfig { default_jql, editor },
         render: RenderConfig { font },
     })
 }
@@ -110,9 +120,9 @@ pub fn save(database: &Path, config: &Config) -> AppResult<()> {
     for mirror in &config.backup.mirrors {
         mirrors.push(mirror.as_str());
     }
-    replace_preserving_decor(&mut document["backup"]["mirrors"], value(mirrors));
+    replace_preserving_decor(table_key_mut(&mut document, "backup", "mirrors", &path)?, value(mirrors));
     match &config.snapshot.path {
-        Some(snapshot_path) => replace_preserving_decor(&mut document["snapshot"]["path"], value(snapshot_path)),
+        Some(snapshot_path) => replace_preserving_decor(table_key_mut(&mut document, "snapshot", "path", &path)?, value(snapshot_path)),
         None => {
             if let Some(table) = document.get_mut("snapshot").and_then(Item::as_table_mut) {
                 table.remove("path");
@@ -120,15 +130,23 @@ pub fn save(database: &Path, config: &Config) -> AppResult<()> {
         }
     }
     match &config.tui.default_jql {
-        Some(default_jql) => replace_preserving_decor(&mut document["tui"]["default_jql"], value(default_jql)),
+        Some(default_jql) => replace_preserving_decor(table_key_mut(&mut document, "tui", "default_jql", &path)?, value(default_jql)),
         None => {
             if let Some(table) = document.get_mut("tui").and_then(Item::as_table_mut) {
                 table.remove("default_jql");
             }
         }
     }
+    match &config.tui.editor {
+        Some(editor) => replace_preserving_decor(table_key_mut(&mut document, "tui", "editor", &path)?, value(editor)),
+        None => {
+            if let Some(table) = document.get_mut("tui").and_then(Item::as_table_mut) {
+                table.remove("editor");
+            }
+        }
+    }
     match &config.render.font {
-        Some(font) => replace_preserving_decor(&mut document["render"]["font"], value(font)),
+        Some(font) => replace_preserving_decor(table_key_mut(&mut document, "render", "font", &path)?, value(font)),
         None => {
             if let Some(table) = document.get_mut("render").and_then(Item::as_table_mut) {
                 table.remove("font");
@@ -163,4 +181,15 @@ fn replace_preserving_decor(item: &mut Item, mut replacement: Item) {
         next.decor_mut().clone_from(current.decor());
     }
     *item = replacement;
+}
+
+fn table_key_mut<'a>(document: &'a mut DocumentMut, table_name: &str, key: &str, path: &Path) -> AppResult<&'a mut Item> {
+    if !document.contains_key(table_name) {
+        document.insert(table_name, Item::Table(Table::new()));
+    }
+    let table = document
+        .get_mut(table_name)
+        .and_then(Item::as_table_mut)
+        .ok_or_else(|| AppError::Invalid(format!("invalid {}: {table_name} must be a table", path.display())))?;
+    Ok(&mut table[key])
 }

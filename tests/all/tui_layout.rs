@@ -184,8 +184,8 @@ fn screen_text(buffer: &Buffer, width: u16, height: u16) -> String {
 
 fn assert_header_tabs(buffer: &Buffer, width: u16, lang: Lang, active: usize) {
     let tabs = match lang {
-        Lang::En => ["1 Issues", "2 Sprint", "3 WBS"],
-        Lang::Ja => ["1 課題", "2 スプリント", "3 WBS"],
+        Lang::En => ["1 Issues", "2 Sprint", "3 WBS", "4 Settings"],
+        Lang::Ja => ["1 課題", "2 スプリント", "3 WBS", "4 設定"],
     };
     for (index, tab) in tabs.into_iter().enumerate() {
         let column = find_text(buffer, width, 0, tab).unwrap_or_else(|| panic!("missing tab {tab:?}: {}", line_text(buffer, width, 0)));
@@ -273,6 +273,7 @@ fn header_tabs_mark_current_screen_and_detail_origin_in_both_languages() {
             (vec![], 0),
             (vec![Key::Char('2')], 1),
             (vec![Key::Char('3')], 2),
+            (vec![Key::Char('4')], 3),
             (vec![Key::Enter], 0),
             (vec![Key::Char('2'), Key::Enter], 1),
             (vec![Key::Char('3'), Key::Enter], 2),
@@ -323,9 +324,9 @@ fn narrow_footer_omits_whole_pairs_and_keeps_help() {
 
 #[test]
 fn help_modal_mentions_screen_switching_in_both_languages() {
-    for (lang, expected) in [
-        (Lang::En, "1/2/3 switch screen (Issues, Sprint, WBS)  Tab next screen"),
-        (Lang::Ja, "1/2/3 画面切替（課題・スプリント・WBS）  Tab 次の画面"),
+    for (lang, expected_switching, expected_settings) in [
+        (Lang::En, "1/2/3 switch screen (Issues, Sprint, WBS)  Tab next screen", "4 Settings"),
+        (Lang::Ja, "1/2/3 画面切替（課題・スプリント・WBS）  Tab 次の画面", "4 設定"),
     ] {
         let (_temp, mut app) = fixture_with_lang(lang);
         app.handle_key(Key::Char('?')).unwrap();
@@ -333,7 +334,8 @@ fn help_modal_mentions_screen_switching_in_both_languages() {
         let height = 28;
         let buffer = draw(&app, width, height);
         let screen = screen_text(&buffer, width, height);
-        assert!(screen.contains(expected), "missing {expected:?}:\n{screen}");
+        assert!(screen.contains(expected_switching), "missing {expected_switching:?}:\n{screen}");
+        assert!(screen.contains(expected_settings), "missing {expected_settings:?}:\n{screen}");
     }
 }
 

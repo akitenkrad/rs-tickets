@@ -4,6 +4,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use ratatui::backend::Backend as _;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use term_graphics::graphics::{GraphicsMode, GraphicsPreference};
 use term_graphics::terminal;
@@ -30,14 +31,15 @@ pub fn run(database: &Path, jql: Option<String>, graphics: GraphicsPreference, l
 
 fn run_loop(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> std::io::Result<()> {
     while !app.should_quit() {
+        if app.take_full_redraw() {
+            purge_chart_images(&app)?;
+            terminal.backend_mut().clear()?;
+            terminal.swap_buffers();
+            terminal.swap_buffers();
+        }
         terminal.draw(|frame| ui::draw(frame, &app))?;
         if app.chart_images.borrow().needs_purge() {
-            if app.graphics_detection.mode == GraphicsMode::Kitty {
-                let mut stdout = std::io::stdout();
-                stdout.write_all(terminal::KITTY_DELETE_ALL)?;
-                stdout.flush()?;
-            }
-            app.chart_images.borrow_mut().purge();
+            purge_chart_images(&app)?;
             // No terminal.clear(): it asks the terminal for the cursor position, and the
             // rebuilt images get fresh random ids, so the normal diff redraws every image cell.
             terminal.draw(|frame| ui::draw(frame, &app))?;
@@ -54,6 +56,16 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> std::io::R
         }
         app.refresh_if_due(Instant::now()).map_err(std::io::Error::other)?;
     }
+    Ok(())
+}
+
+fn purge_chart_images(app: &App) -> std::io::Result<()> {
+    if app.graphics_detection.mode == GraphicsMode::Kitty {
+        let mut stdout = std::io::stdout();
+        stdout.write_all(terminal::KITTY_DELETE_ALL)?;
+        stdout.flush()?;
+    }
+    app.chart_images.borrow_mut().purge();
     Ok(())
 }
 

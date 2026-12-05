@@ -2,7 +2,9 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::Path;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::{Days, NaiveDate};
@@ -20,7 +22,7 @@ use crate::viz::cache::ChartImageCache;
 use crate::viz::geometry::{DateSpan, Window, gantt_window, shift_window};
 use crate::viz::progress::ProgressCounts;
 
-use super::editor::{CrosstermTerminalMode, Editor, ProcessEditor};
+use super::editor::{CrosstermTerminalMode, Editor, EditorCommand, ProcessEditor, command_exists, resolve_editor_command};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const WBS_ZOOM_DAYS: [i64; 6] = [14, 30, 60, 90, 180, 365];
@@ -44,6 +46,28 @@ pub(crate) enum Screen {
     Detail,
     Sprint,
     Wbs,
+    Settings,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct EditorEnvironment {
+    visual: Option<String>,
+    editor: Option<String>,
+    path: Option<OsString>,
+}
+
+impl EditorEnvironment {
+    pub fn new(visual: Option<String>, editor: Option<String>, path: Option<OsString>) -> Self {
+        Self { visual, editor, path }
+    }
+
+    fn from_process() -> Self {
+        Self {
+            visual: std::env::var("VISUAL").ok(),
+            editor: std::env::var("EDITOR").ok(),
+            path: std::env::var_os("PATH"),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -163,6 +187,9 @@ pub(crate) enum Modal {
     Search {
         value: String,
     },
+    EditorSetting {
+        value: String,
+    },
     Create {
         project: String,
         issue_type: String,
@@ -189,6 +216,7 @@ pub(crate) enum Modal {
 
 pub struct App {
     store: Store,
+    database: PathBuf,
     pub(crate) lang: Lang,
     pub(crate) graphics: GraphicsPreference,
     query: String,
@@ -207,6 +235,9 @@ pub struct App {
     revision: i64,
     last_revision_check: Instant,
     editor: Box<dyn Editor>,
+    editor_environment: EditorEnvironment,
+    settings_selected: usize,
+    full_redraw: bool,
     sprints: Vec<SprintData>,
     sprint_index: usize,
     sprint_rows: Vec<ListIssue>,
@@ -245,6 +276,18 @@ impl App {
         lang: Lang,
         editor: Box<dyn Editor>,
     ) -> AppResult<Self> {
+        Self::open_with_editor_and_environment(database, jql, graphics, lang, editor, EditorEnvironment::from_process())
+    }
+
+    pub fn open_with_editor_and_environment(
+        database: &Path,
+        jql: Option<String>,
+        graphics: GraphicsPreference,
+        lang: Lang,
+        mut editor: Box<dyn Editor>,
+        editor_environment: EditorEnvironment,
+    ) -> AppResult<Self> {
+        editor.set_database(database);
         let store = Store::open(database)?;
         let query = match jql.or(config::load(database)?.tui.default_jql) {
             Some(query) => query,
@@ -255,6 +298,7 @@ impl App {
         let today = crate::clock::today()?;
         let mut app = Self {
             store,
+            database: database.to_owned(),
             lang,
             graphics,
             show_done: !has_done_filter(&query),
@@ -273,6 +317,9 @@ impl App {
             revision,
             last_revision_check: Instant::now(),
             editor,
+            editor_environment,
+            settings_selected: 0,
+            full_redraw: false,
             sprints: Vec::new(),
             sprint_index: 0,
             sprint_rows: Vec::new(),
@@ -311,11 +358,13 @@ impl App {
             Key::Char('1') => return self.switch_screen(Screen::List),
             Key::Char('2') => return self.switch_screen(Screen::Sprint),
             Key::Char('3') => return self.switch_screen(Screen::Wbs),
+            Key::Char('4') => return self.switch_screen(Screen::Settings),
             Key::Tab if self.screen != Screen::Detail => {
                 let next = match self.screen {
                     Screen::List => Screen::Sprint,
                     Screen::Sprint => Screen::Wbs,
-                    Screen::Wbs => Screen::List,
+                    Screen::Wbs => Screen::Settings,
+                    Screen::Settings => Screen::List,
                     Screen::Detail => Screen::List,
                 };
                 return self.switch_screen(next);
@@ -327,6 +376,7 @@ impl App {
             Screen::Detail => self.handle_detail_key(key),
             Screen::Sprint => self.handle_sprint_key(key),
             Screen::Wbs => self.handle_wbs_key(key),
+            Screen::Settings => self.handle_settings_key(key),
         }
     }
 
@@ -373,6 +423,18 @@ impl App {
 
     pub fn is_wbs(&self) -> bool {
         self.screen == Screen::Wbs
+    }
+
+    pub fn is_settings(&self) -> bool {
+        self.screen == Screen::Settings
+    }
+
+    pub fn request_full_redraw(&mut self) {
+        self.full_redraw = true;
+    }
+
+    pub fn take_full_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.full_redraw)
     }
 
     pub fn selected_sprint_id(&self) -> Option<i64> {
@@ -441,7 +503,25 @@ impl App {
                 .sum(),
             Screen::Sprint => self.sprint_rows.len(),
             Screen::Wbs => self.wbs_all_rows.len(),
+            Screen::Settings => 0,
         }
+    }
+
+    pub(crate) fn editor_setting(&self) -> EditorCommand {
+        let configured = config::load(&self.database).ok().and_then(|config| config.tui.editor);
+        resolve_editor_command(
+            configured.as_deref(),
+            self.editor_environment.visual.as_deref(),
+            self.editor_environment.editor.as_deref(),
+        )
+    }
+
+    pub(crate) fn config_path(&self) -> PathBuf {
+        config::path(&self.database)
+    }
+
+    pub(crate) fn settings_selected(&self) -> usize {
+        self.settings_selected
     }
 
     pub(crate) fn detail(&self) -> Option<&IssueView> {
@@ -662,6 +742,24 @@ impl App {
         Ok(())
     }
 
+    fn handle_settings_key(&mut self, key: Key) -> AppResult<()> {
+        const SETTING_COUNT: usize = 1;
+        match key {
+            Key::Up | Key::Char('k') => self.settings_selected = self.settings_selected.saturating_sub(1),
+            Key::Down | Key::Char('j') => {
+                self.settings_selected = (self.settings_selected + 1).min(SETTING_COUNT.saturating_sub(1));
+            }
+            Key::Enter | Key::Char('e') => {
+                let value = config::load(&self.database)?.tui.editor.unwrap_or_default();
+                self.modal = Some(Modal::EditorSetting { value });
+            }
+            Key::Char('?') => self.modal = Some(Modal::Help),
+            Key::Char('q') => self.quit = true,
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn handle_modal(&mut self, key: Key) -> AppResult<()> {
         let Some(mut modal) = self.modal.take() else { return Ok(()) };
         if key == Key::Esc {
@@ -741,6 +839,18 @@ impl App {
                     self.apply_search(value)?;
                     false
                 }
+                _ => true,
+            },
+            Modal::EditorSetting { value } => match key {
+                Key::Backspace => {
+                    value.pop();
+                    true
+                }
+                Key::Char(character) => {
+                    value.push(character);
+                    true
+                }
+                Key::Enter => !self.save_editor_setting(value)?,
                 _ => true,
             },
             Modal::Create {
@@ -934,6 +1044,22 @@ impl App {
             self.rebuild_wbs_rows()?;
         }
         Ok(())
+    }
+
+    fn save_editor_setting(&mut self, value: &str) -> AppResult<bool> {
+        let editor = (!value.trim().is_empty()).then(|| value.to_owned());
+        if editor
+            .as_deref()
+            .is_some_and(|command| !command_exists(command, self.editor_environment.path.as_deref()))
+        {
+            self.status = Some(i18n::tui_labels(self.lang).editor_not_found.to_owned());
+            return Ok(false);
+        }
+        let mut loaded = config::load(&self.database)?;
+        loaded.tui.editor = editor;
+        config::save(&self.database, &loaded)?;
+        self.status = Some(i18n::tui_labels(self.lang).settings_saved.to_owned());
+        Ok(true)
     }
 
     fn current_project(&self) -> AppResult<String> {
@@ -1183,7 +1309,9 @@ impl App {
     fn edit_description(&mut self) -> AppResult<()> {
         let Some((key, version)) = self.selected_identity() else { return Ok(()) };
         let issue = self.store.issue(&key, false, false)?;
-        match self.editor.edit(&issue.description) {
+        let edited = self.editor.edit(&issue.description);
+        self.request_full_redraw();
+        match edited {
             Ok(Some(description)) => {
                 let result = self.store.edit_issue(
                     &key,
@@ -1206,7 +1334,9 @@ impl App {
 
     fn add_comment(&mut self) -> AppResult<()> {
         let Some((key, version)) = self.selected_identity() else { return Ok(()) };
-        match self.editor.edit("") {
+        let edited = self.editor.edit("");
+        self.request_full_redraw();
+        match edited {
             Ok(Some(body)) if !body.is_empty() => {
                 let result = self.store.add_comment_if_version(&key, &body, Some(version), "tui");
                 self.finish_write(result.map(|_| ()))
@@ -1584,6 +1714,7 @@ impl App {
             // sprint or WBS screen, where the issue is often not a visible row of the list.
             Screen::Detail => self.detail.as_ref().map(|issue| (issue.key.clone(), issue.version)),
             Screen::List => self.selected_row().map(|row| (row.key.clone(), row.version)),
+            Screen::Settings => None,
         }
     }
 }
