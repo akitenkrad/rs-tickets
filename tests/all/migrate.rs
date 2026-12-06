@@ -161,3 +161,37 @@ fn newer_database_is_rejected_with_exit_code_3_without_schema_changes() {
     assert_eq!(user_version(&path), 99);
     assert!(schema(&path).is_empty());
 }
+
+#[test]
+fn concurrent_opens_of_a_v2_database_all_succeed() {
+    // Two processes opening an old database at the same moment used to both decide a migration was due;
+    // the second failed with "table operations already exists".
+    for _ in 0..20 {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("tickets.db");
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch(include_str!("../../src/store/schema_v1.sql")).unwrap();
+        connection.execute_batch(include_str!("../../src/store/schema_v2.sql")).unwrap();
+        connection.pragma_update(None, "user_version", 2).unwrap();
+        // Databases created by rs-tickets are already in WAL mode; switching modes concurrently is a
+        // different contention from the one under test.
+        connection.pragma_update(None, "journal_mode", "WAL").unwrap();
+        drop(connection);
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let path = path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    Store::open(&path).map(|_| ()).map_err(|error| error.to_string())
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap().unwrap();
+        }
+        assert_eq!(user_version(&path), 3);
+    }
+}
