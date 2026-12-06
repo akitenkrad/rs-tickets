@@ -88,12 +88,150 @@ pub enum Command {
     Import(ImportArgs),
     /// Manage project sprints.
     Sprint(SprintArgs),
+    /// Manage recurring issue rules.
+    Recur(RecurArgs),
     /// Write a deterministic dashboard snapshot.
     Snapshot(SnapshotArgs),
     /// Open the interactive issue browser.
     Tui(TuiArgs),
     /// Write a chart as a PNG image.
     Render(RenderArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RecurArgs {
+    #[command(subcommand)]
+    pub command: RecurCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RecurCommand {
+    /// Add a recurrence rule.
+    Add(RecurAddArgs),
+    /// List recurrence rules.
+    List {
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Show a recurrence rule and five upcoming occurrences.
+    Show {
+        #[arg(long)]
+        project: String,
+        name: String,
+    },
+    /// Edit a recurrence rule. Existing issues are not changed.
+    Edit(RecurEditArgs),
+    /// Pause a recurrence rule.
+    Pause {
+        #[arg(long)]
+        project: String,
+        name: String,
+    },
+    /// Resume a recurrence rule.
+    Resume {
+        #[arg(long)]
+        project: String,
+        name: String,
+    },
+    /// Remove a recurrence rule while keeping its issues.
+    Remove {
+        #[arg(long)]
+        project: String,
+        name: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Create due recurring issue occurrences.
+    Run {
+        #[arg(long)]
+        today: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        rule: Option<String>,
+    },
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("recur_description_source").args(["description", "description_file"]).multiple(false)))]
+pub struct RecurAddArgs {
+    #[arg(long)]
+    pub project: String,
+    pub name: String,
+    #[arg(long)]
+    pub summary: String,
+    #[arg(long = "type")]
+    pub issue_type: String,
+    #[arg(long)]
+    pub parent: Option<String>,
+    #[arg(long)]
+    pub priority: Option<String>,
+    #[arg(long)]
+    pub label: Vec<String>,
+    #[arg(long)]
+    pub description: Option<String>,
+    #[arg(long)]
+    pub description_file: Option<PathBuf>,
+    #[arg(long)]
+    pub points: Option<f64>,
+    #[arg(long = "every", value_parser = ["daily", "weekly", "monthly"])]
+    pub frequency: String,
+    #[arg(long, default_value_t = 1)]
+    pub interval: i64,
+    #[arg(long)]
+    pub weekday: Option<String>,
+    #[arg(long)]
+    pub month_day: Option<u32>,
+    #[arg(long)]
+    pub duration: Option<i64>,
+    #[arg(long = "from")]
+    pub first_date: String,
+    #[arg(long)]
+    pub until: Option<String>,
+    #[arg(long, default_value_t = 14)]
+    pub horizon: i64,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("recur_edit_description_source").args(["description", "description_file"]).multiple(false)))]
+pub struct RecurEditArgs {
+    #[arg(long)]
+    pub project: String,
+    pub name: String,
+    #[arg(long)]
+    pub summary: Option<String>,
+    #[arg(long = "type")]
+    pub issue_type: Option<String>,
+    #[arg(long)]
+    pub parent: Option<String>,
+    #[arg(long)]
+    pub priority: Option<String>,
+    #[arg(long)]
+    pub label: Vec<String>,
+    #[arg(long)]
+    pub description: Option<String>,
+    #[arg(long)]
+    pub description_file: Option<PathBuf>,
+    #[arg(long)]
+    pub points: Option<f64>,
+    #[arg(long = "every", value_parser = ["daily", "weekly", "monthly"])]
+    pub frequency: Option<String>,
+    #[arg(long)]
+    pub interval: Option<i64>,
+    #[arg(long)]
+    pub weekday: Option<String>,
+    #[arg(long)]
+    pub month_day: Option<u32>,
+    #[arg(long)]
+    pub duration: Option<i64>,
+    #[arg(long = "from")]
+    pub first_date: Option<String>,
+    #[arg(long)]
+    pub until: Option<String>,
+    #[arg(long)]
+    pub horizon: Option<i64>,
 }
 
 #[derive(Debug, Args)]

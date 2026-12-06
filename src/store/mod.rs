@@ -13,6 +13,7 @@ pub mod operations;
 pub mod paths;
 pub mod projects;
 pub mod query;
+pub mod recur;
 pub mod sprints;
 pub mod views;
 

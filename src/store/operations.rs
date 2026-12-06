@@ -11,7 +11,7 @@ use crate::error::{AppError, AppResult};
 use super::Store;
 use super::views::StoredViewSnapshot;
 
-const UNDOABLE_KINDS: [&str; 18] = [
+const UNDOABLE_KINDS: [&str; 24] = [
     "create",
     "edit",
     "transition",
@@ -30,6 +30,12 @@ const UNDOABLE_KINDS: [&str; 18] = [
     "view_overwrite",
     "view_rename",
     "view_delete",
+    "recur_add",
+    "recur_edit",
+    "recur_pause",
+    "recur_resume",
+    "recur_remove",
+    "recur_run",
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -257,7 +263,8 @@ fn check_conflict(connection: &Connection, operation_id: i64) -> AppResult<()> {
                  WHERE target.operation_id = ?1
                    AND ((target.issue_key IS NOT NULL AND target.issue_key = later_event.issue_key)
                      OR (target.sprint_id IS NOT NULL AND target.sprint_id = later_event.sprint_id)
-                     OR (target.kind = 'view_snapshot' AND later_event.kind = 'view_snapshot' AND target.field = later_event.field))
+                     OR (target.kind = 'view_snapshot' AND later_event.kind = 'view_snapshot' AND target.field = later_event.field)
+                     OR (target.kind = 'recur_rule_snapshot' AND later_event.kind = 'recur_rule_snapshot' AND target.field = later_event.field))
                )
              ORDER BY later.id LIMIT 1",
             [operation_id],
@@ -357,6 +364,22 @@ fn invert_event(transaction: &Transaction<'_>, event: &EventRow) -> AppResult<()
         "sprint_snapshot" => restore_deleted_sprint(transaction, required_old(event)?),
         "sprint_touched" => Ok(()),
         "view_snapshot" => restore_view_snapshot(transaction, event),
+        "recur_rule_snapshot" => {
+            let id = required_field(event)?
+                .parse::<i64>()
+                .map_err(|_| AppError::Internal("recurrence snapshot event has an invalid id".to_owned()))?;
+            super::recur::restore_rule_snapshot(transaction, event.old.as_deref(), id)
+        }
+        "recur_occurrence_created" => {
+            let rule_id = required_field(event)?
+                .parse::<i64>()
+                .map_err(|_| AppError::Internal("recurrence occurrence event has an invalid rule id".to_owned()))?;
+            transaction.execute(
+                "DELETE FROM recur_occurrences WHERE rule_id=?1 AND occurrence_date=?2",
+                params![rule_id, required_new(event)?],
+            )?;
+            Ok(())
+        }
         other => Err(AppError::Invalid(format!("event kind {other} cannot be undone"))),
     }
 }

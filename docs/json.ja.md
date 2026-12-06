@@ -31,6 +31,11 @@
 | `rs-tickets.projects/v1` | `schema`, `projects` | `project list` |
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
 | `rs-tickets.sprint-membership/v1` | `schema`, `removed` | `sprint remove` |
+| `rs-tickets.recur-rule/v1` | `schema`, `id`, `project`, `name`, `summary_template`, `type`, `parent`, `priority`, `labels`, `description_template`, `story_points`, `frequency`, `interval`, `weekday`, `month_day`, `duration_days`, `first_date`, `until_date`, `horizon_days`, `paused`, `created`, `updated` | `recur add`，`recur edit`，`recur pause`，`recur resume` |
+| `rs-tickets.recur-rules/v1` | `schema`, `rules` | `recur list` |
+| `rs-tickets.recur-show/v1` | `schema`, `rule`, `next` | `recur show` |
+| `rs-tickets.recur-removed/v1` | `schema`, `project`, `name`, `removed` | `recur remove` |
+| `rs-tickets.recur-run/v1` | `schema`, `today`, `dry_run`, `created` | `recur run` |
 | `rs-tickets.operations/v1` | `schema`, `operations` | `undo --list` |
 | `rs-tickets.undo/v1` | `schema`, `operation`, `affected_issues`, `affected_sprints`, `undone` | `undo` |
 
@@ -147,8 +152,8 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `import-report/v1` | map: `issue_types`，`categories`，`sprints`．integer: `comments`，`links`，`browse_links`，`unchanged`．array: `lossy_adf`，`unmapped_priorities`，`unmapped_link_types`，`missing_parents`，`local_conflicts`，`deleted` | キーが条件つき | convert/all の報告 |
 | `import-report/v1` | `phase: string`，`project: string` | キーが条件つき | fetch だけの報告 |
 | `import-verify/v1` | `project: string`，`jira_total: integer`，`database_total: integer`，`jira_done: integer`，`database_done: integer`，`matches: boolean` | 不可 | 件数の照合 |
-| `export/v1` | `schema_version: integer`，`tables: object<string,integer>` | 不可 | 決定的なテーブル行数．現在の書き出しは版4，復元は版1から4に対応 |
-| `doctor/v1` | `db: string`，`schema_version: integer`，`integrity: string`，`foreign_key_violations: integer` | 不可 | DB の検査結果．現在の DB はスキーマ版4 |
+| `export/v1` | `schema_version: integer`，`tables: object<string,integer>` | 不可 | 決定的なテーブル行数．現在の書き出しは版5，復元は版1から5に対応 |
+| `doctor/v1` | `db: string`，`schema_version: integer`，`integrity: string`，`foreign_key_violations: integer` | 不可 | DB の検査結果．現在の DB はスキーマ版5 |
 
 例: `{"schema":"rs-tickets.import-verify/v1","project":"DEMO","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`．
 
@@ -177,5 +182,10 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `projects/v1` | `projects: {key:string,name:string,next_seq:integer}[]` | 不可 | `{"schema":"rs-tickets.projects/v1","projects":[]}` |
 | `backup/v1` | `directory:string`，`database:string`，`export:string`，`skipped_mirrors:string[]` | 不可 | バックアップ成果物の名前 |
 | `sprint-membership/v1` | `removed:string[]` | 不可 | `{"schema":"rs-tickets.sprint-membership/v1","removed":[]}` |
+| `recur-rule/v1` | 契約表に示した定期課題ルールの項目 | `parent`，`priority`，`story_points`，`weekday`，`month_day`，`until_date` | add/edit/pause/resume の結果 |
+| `recur-rules/v1` | `rules:{project,name,schedule,next,paused}[]` | 各項目の `next` | プロジェクト・名前順 |
+| `recur-show/v1` | `rule: RecurRule`，`next:{date,seq,summary,start,due}[]` | ルール内の NULL 可項目 | 次の5回のプレビュー |
+| `recur-removed/v1` | `project:string`，`name:string`，`removed:boolean` | 不可 | `--yes` が無いと `removed` は false |
+| `recur-run/v1` | `today:string`，`dry_run:boolean`，`created:{key,project,rule,occurrence_date,seq,summary,start,due,parent}[]` | 各項目の `parent` | プロジェクト・ルール内では occurrence 日付順 |
 | `operations/v1` | `operations: Operation[]` | 不可 | 各操作は `id`，`at`，`actor`，`kind`，`summary`，`undone`，`undoable` を持つ |
 | `undo/v1` | `operation: Operation`，`affected_issues: integer`，`affected_sprints: integer`，`undone: boolean` | 不可 | 確認時は `undone` が false，`--yes` で実行した後は true |

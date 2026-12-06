@@ -13,6 +13,7 @@
 - Project-local named views shared by the TUI and CLI, including filters, sorting, completed, and backlog state
 - A terminal UI with issue list, detail, sprint, WBS, and settings screens, including filters, sorting, and terminal-image charts
 - Sprints with start, completion, carry-over, and burndown
+- Daily, weekly, and monthly recurring issue rules with horizon-based, idempotent generation
 - Optimistic locking (`--if-version`) and a change history for every issue
 - Transactional undo from the CLI (`undo`) and TUI (`u`), with conflict detection
 - Stable JSON output (`--json`) and exit statuses for scripts

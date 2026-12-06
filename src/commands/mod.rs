@@ -4,7 +4,8 @@ use std::io::{self, Read as _};
 use std::path::Path;
 
 use crate::cli::{
-    Command, ImportCommand, LinkArgs, ProjectCommand, ProjectTypeCommand, RenderCommand, SprintCommand, StatusCommand, ViewCommand, WorkflowCommand,
+    Command, ImportCommand, LinkArgs, ProjectCommand, ProjectTypeCommand, RecurCommand, RenderCommand, SprintCommand, StatusCommand, ViewCommand,
+    WorkflowCommand,
 };
 use crate::doctor;
 use crate::error::{AppError, AppResult};
@@ -13,6 +14,7 @@ use crate::model::LinkType;
 use crate::output;
 use crate::store::Store;
 use crate::store::issues::{CreateIssueInput, EditIssueInput};
+use crate::store::recur::{AddRecurInput, EditRecurInput};
 use crate::store::sprints::{CreateSprintInput, EditSprintInput};
 use crate::store::views::{ViewDeleteOutput, ViewList, ViewListItem, ViewOutput};
 use crate::views::{ViewDefinition, ViewSort, view_jql};
@@ -682,6 +684,164 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 }
             }
         },
+        Command::Recur(arguments) => match arguments.command {
+            RecurCommand::Add(arguments) => {
+                let description = text_argument(arguments.description, arguments.description_file.as_deref())?.unwrap_or_default();
+                let view = store.add_recur_rule(
+                    AddRecurInput {
+                        project: arguments.project,
+                        name: arguments.name,
+                        summary_template: arguments.summary,
+                        issue_type: arguments.issue_type,
+                        parent: arguments.parent,
+                        priority: arguments.priority,
+                        labels: arguments.label,
+                        description_template: description,
+                        story_points: arguments.points,
+                        frequency: arguments.frequency,
+                        interval: arguments.interval,
+                        weekday: arguments.weekday,
+                        month_day: arguments.month_day,
+                        duration_days: arguments.duration,
+                        first_date: arguments.first_date,
+                        until_date: arguments.until,
+                        horizon_days: arguments.horizon,
+                    },
+                    actor,
+                )?;
+                if json {
+                    output::json_line(&view)
+                } else {
+                    Ok(format!("Added recurring rule {}/{}", view.rule.project, view.rule.name))
+                }
+            }
+            RecurCommand::List { project } => {
+                let view = store.recur_rules(project.as_deref())?;
+                if json {
+                    output::json_line(&view)
+                } else if view.rules.is_empty() {
+                    Ok("No recurring rules.".to_owned())
+                } else {
+                    Ok(view
+                        .rules
+                        .iter()
+                        .map(|rule| {
+                            format!(
+                                "{}/{}  {}  next={}  {}",
+                                rule.project,
+                                rule.name,
+                                rule.schedule,
+                                rule.next.as_deref().unwrap_or("-"),
+                                if rule.paused { "paused" } else { "active" }
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"))
+                }
+            }
+            RecurCommand::Show { project, name } => {
+                let view = store.show_recur_rule(&project, &name)?;
+                if json {
+                    output::json_line(&view)
+                } else {
+                    Ok(format!(
+                        "{}/{}\n{}",
+                        view.rule.project,
+                        view.rule.name,
+                        view.next
+                            .iter()
+                            .map(|item| format!("{}  {}", item.date, item.summary))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ))
+                }
+            }
+            RecurCommand::Edit(arguments) => {
+                let description = text_argument(arguments.description, arguments.description_file.as_deref())?;
+                let labels = (!arguments.label.is_empty()).then_some(arguments.label);
+                let view = store.edit_recur_rule(
+                    &arguments.project,
+                    &arguments.name,
+                    EditRecurInput {
+                        summary_template: arguments.summary,
+                        issue_type: arguments.issue_type,
+                        parent: arguments.parent,
+                        priority: arguments.priority,
+                        labels,
+                        description_template: description,
+                        story_points: arguments.points,
+                        frequency: arguments.frequency,
+                        interval: arguments.interval,
+                        weekday: arguments.weekday,
+                        month_day: arguments.month_day,
+                        duration_days: arguments.duration,
+                        first_date: arguments.first_date,
+                        until_date: arguments.until,
+                        horizon_days: arguments.horizon,
+                    },
+                    actor,
+                )?;
+                if json {
+                    output::json_line(&view)
+                } else {
+                    Ok(format!("Updated recurring rule {}/{}", view.rule.project, view.rule.name))
+                }
+            }
+            RecurCommand::Pause { project, name } => {
+                let view = store.set_recur_paused(&project, &name, true, actor)?;
+                if json {
+                    output::json_line(&view)
+                } else {
+                    Ok(format!("Paused recurring rule {}/{}", view.rule.project, view.rule.name))
+                }
+            }
+            RecurCommand::Resume { project, name } => {
+                let view = store.set_recur_paused(&project, &name, false, actor)?;
+                if json {
+                    output::json_line(&view)
+                } else {
+                    Ok(format!("Resumed recurring rule {}/{}", view.rule.project, view.rule.name))
+                }
+            }
+            RecurCommand::Remove { project, name, yes } => {
+                let view = store.remove_recur_rule(&project, &name, yes, actor)?;
+                if json {
+                    output::json_line(&view)
+                } else if view.removed {
+                    Ok(format!("Removed recurring rule {}/{}", view.project, view.name))
+                } else {
+                    Ok(format!("Would remove recurring rule {}/{}. Re-run with --yes.", view.project, view.name))
+                }
+            }
+            RecurCommand::Run {
+                today,
+                dry_run,
+                project,
+                rule,
+            } => {
+                let today = today
+                    .as_deref()
+                    .map(|value| {
+                        chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                            .map_err(|_| AppError::Invalid("today must be a date in YYYY-MM-DD format".to_owned()))
+                    })
+                    .transpose()?
+                    .unwrap_or(crate::clock::today()?);
+                let view = store.run_recur(today, dry_run, project.as_deref(), rule.as_deref(), actor)?;
+                if json {
+                    output::json_line(&view)
+                } else if view.created.is_empty() {
+                    Ok("No recurring issues due.".to_owned())
+                } else {
+                    Ok(view
+                        .created
+                        .iter()
+                        .map(|item| format!("{}  {}  {}–{}", item.key, item.summary, item.start, item.due))
+                        .collect::<Vec<_>>()
+                        .join("\n"))
+                }
+            }
+        },
         Command::Snapshot(arguments) => {
             let (snapshot, path) = crate::snapshot::write_requested(store, arguments.out.as_deref())?;
             if json {
@@ -739,6 +899,10 @@ pub fn writes_database(command: &Command) -> bool {
             command: ViewCommand::Save { .. } | ViewCommand::Rename { .. } | ViewCommand::Delete { yes: true, .. },
         })
         | Command::Restore { .. } => true,
+        Command::Recur(arguments) => !matches!(
+            arguments.command,
+            RecurCommand::List { .. } | RecurCommand::Show { .. } | RecurCommand::Remove { yes: false, .. } | RecurCommand::Run { dry_run: true, .. }
+        ),
         Command::Import(arguments) => match &arguments.command {
             ImportCommand::Jira(arguments) => arguments.phase != "convert" || !arguments.dry_run,
             ImportCommand::Verify(_) => false,

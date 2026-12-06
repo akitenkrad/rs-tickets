@@ -125,6 +125,38 @@ const TABLES: &[Table] = &[
         order: "project_key, name",
     },
     Table {
+        name: "recur_rules",
+        columns: &[
+            "id",
+            "project_key",
+            "name",
+            "summary_template",
+            "issue_type",
+            "parent_key",
+            "priority",
+            "labels",
+            "description_template",
+            "story_points",
+            "frequency",
+            "interval",
+            "weekday",
+            "month_day",
+            "duration_days",
+            "first_date",
+            "until_date",
+            "horizon_days",
+            "paused",
+            "created_at",
+            "updated_at",
+        ],
+        order: "project_key, name",
+    },
+    Table {
+        name: "recur_occurrences",
+        columns: &["rule_id", "occurrence_date", "seq", "issue_key", "created_at"],
+        order: "rule_id, occurrence_date",
+    },
+    Table {
         name: "operations",
         columns: &["id", "at", "actor", "kind", "summary", "undone_by", "undoes"],
         order: "id",
@@ -221,7 +253,7 @@ fn write_sql_json(writer: &mut impl std::io::Write, value: ValueRef<'_>) -> AppR
 pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
     let manifest: Value = serde_json::from_slice(&fs::read(directory.join("manifest.json"))?)?;
     let exported_version = manifest.get("schema_version").and_then(Value::as_i64);
-    if manifest.get("schema").and_then(Value::as_str) != Some("rs-tickets.export/v1") || !matches!(exported_version, Some(1..=4)) {
+    if manifest.get("schema").and_then(Value::as_str) != Some("rs-tickets.export/v1") || !matches!(exported_version, Some(1..=5)) {
         return Err(AppError::Invalid("unsupported or malformed export manifest".to_owned()));
     }
     let occupied: i64 = store.connection().query_row(
@@ -236,10 +268,14 @@ pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
     transaction.execute_batch("PRAGMA defer_foreign_keys = ON")?;
     let mut counts = std::collections::BTreeMap::new();
     for table in TABLES.iter().filter(|table| match exported_version {
-        Some(1) => !matches!(table.name, "project_aliases" | "issue_key_aliases" | "operations" | "views"),
-        Some(2) => !matches!(table.name, "operations" | "views"),
-        Some(3) => table.name != "views",
-        Some(4) => true,
+        Some(1) => !matches!(
+            table.name,
+            "project_aliases" | "issue_key_aliases" | "operations" | "views" | "recur_rules" | "recur_occurrences"
+        ),
+        Some(2) => !matches!(table.name, "operations" | "views" | "recur_rules" | "recur_occurrences"),
+        Some(3) => !matches!(table.name, "views" | "recur_rules" | "recur_occurrences"),
+        Some(4) => !matches!(table.name, "recur_rules" | "recur_occurrences"),
+        Some(5) => true,
         _ => false,
     }) {
         let placeholders = (1..=table.columns.len()).map(|index| format!("?{index}")).collect::<Vec<_>>().join(",");

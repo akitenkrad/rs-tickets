@@ -28,6 +28,7 @@ mod query_compat;
 mod query_eval;
 mod query_order;
 mod query_parse;
+mod recur;
 mod rename;
 mod render;
 mod required;

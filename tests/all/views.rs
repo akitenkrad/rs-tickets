@@ -207,7 +207,7 @@ fn v3_migration_keeps_data_and_project_rename_cascades_to_views() {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        4
+        5
     );
     json(&run_at(&db, "2026-12-03T04:05:06.789Z", &["project", "rename", "DEMO", "NEW", "--yes"]));
     assert_eq!(json(&run(&db, &["view", "show", "--project", "NEW", "mine"]))["project"], "NEW");

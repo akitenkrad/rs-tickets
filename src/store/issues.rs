@@ -812,7 +812,7 @@ fn check_version(issue: &RawIssue, expected: Option<i64>) -> AppResult<()> {
     }
 }
 
-fn validate_hierarchy(connection: &Connection, project: &str, hierarchy: i64, parent_key: Option<&str>) -> AppResult<()> {
+pub(crate) fn validate_hierarchy(connection: &Connection, project: &str, hierarchy: i64, parent_key: Option<&str>) -> AppResult<()> {
     match (hierarchy, parent_key) {
         (1, Some(_)) => Err(AppError::Hierarchy("hierarchy 1 issues cannot have a parent".to_owned())),
         (1 | 0, None) => Ok(()),
@@ -833,12 +833,12 @@ fn validate_hierarchy(connection: &Connection, project: &str, hierarchy: i64, pa
 }
 
 #[derive(Clone, Copy)]
-struct RequiredValues<'a> {
-    due: Option<&'a str>,
-    start: Option<&'a str>,
-    priority: Option<&'a str>,
-    points: Option<f64>,
-    description: &'a str,
+pub(crate) struct RequiredValues<'a> {
+    pub(crate) due: Option<&'a str>,
+    pub(crate) start: Option<&'a str>,
+    pub(crate) priority: Option<&'a str>,
+    pub(crate) points: Option<f64>,
+    pub(crate) description: &'a str,
 }
 
 impl RequiredValues<'_> {
@@ -854,7 +854,7 @@ impl RequiredValues<'_> {
     }
 }
 
-fn validate_required(connection: &Connection, project: &str, issue_type: &str, values: RequiredValues<'_>) -> AppResult<()> {
+pub(crate) fn validate_required(connection: &Connection, project: &str, issue_type: &str, values: RequiredValues<'_>) -> AppResult<()> {
     validate_required_where(connection, project, issue_type, |field| !values.has_value(field))
 }
 

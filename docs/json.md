@@ -31,6 +31,11 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.projects/v1` | `schema`, `projects` | `project list` |
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
 | `rs-tickets.sprint-membership/v1` | `schema`, `removed` | `sprint remove` |
+| `rs-tickets.recur-rule/v1` | `schema`, `id`, `project`, `name`, `summary_template`, `type`, `parent`, `priority`, `labels`, `description_template`, `story_points`, `frequency`, `interval`, `weekday`, `month_day`, `duration_days`, `first_date`, `until_date`, `horizon_days`, `paused`, `created`, `updated` | `recur add`, `recur edit`, `recur pause`, `recur resume` |
+| `rs-tickets.recur-rules/v1` | `schema`, `rules` | `recur list` |
+| `rs-tickets.recur-show/v1` | `schema`, `rule`, `next` | `recur show` |
+| `rs-tickets.recur-removed/v1` | `schema`, `project`, `name`, `removed` | `recur remove` |
+| `rs-tickets.recur-run/v1` | `schema`, `today`, `dry_run`, `created` | `recur run` |
 | `rs-tickets.operations/v1` | `schema`, `operations` | `undo --list` |
 | `rs-tickets.undo/v1` | `schema`, `operation`, `affected_issues`, `affected_sprints`, `undone` | `undo` |
 
@@ -147,8 +152,8 @@ A view definition is `{"version":1,"query":string|null,"filter":{"types":string[
 | `import-report/v1` | map fields `issue_types`, `categories`, `sprints`; integer fields `comments`, `links`, `browse_links`, `unchanged`; array fields `lossy_adf`, `unmapped_priorities`, `unmapped_link_types`, `missing_parents`, `local_conflicts`, `deleted` | keys conditional | convert/all report |
 | `import-report/v1` | `phase: string`, `project: string` | keys conditional | fetch-only report |
 | `import-verify/v1` | `project: string`, `jira_total: integer`, `database_total: integer`, `jira_done: integer`, `database_done: integer`, `matches: boolean` | no | count comparison |
-| `export/v1` | `schema_version: integer`, `tables: object<string,integer>` | no | deterministic table row counts; current exports use version 4, and restore accepts versions 1 through 4 |
-| `doctor/v1` | `db: string`, `schema_version: integer`, `integrity: string`, `foreign_key_violations: integer` | no | database health; a current database reports schema version 4 |
+| `export/v1` | `schema_version: integer`, `tables: object<string,integer>` | no | deterministic table row counts; current exports use version 5, and restore accepts versions 1 through 5 |
+| `doctor/v1` | `db: string`, `schema_version: integer`, `integrity: string`, `foreign_key_violations: integer` | no | database health; a current database reports schema version 5 |
 
 Example: `{"schema":"rs-tickets.import-verify/v1","project":"DEMO","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`.
 
@@ -177,5 +182,10 @@ Errors are one JSON line on standard error and leave standard output empty. Impo
 | `projects/v1` | `projects: {key:string,name:string,next_seq:integer}[]` | no | `{"schema":"rs-tickets.projects/v1","projects":[]}` |
 | `backup/v1` | `directory:string`, `database:string`, `export:string`, `skipped_mirrors:string[]` | no | backup artifact names |
 | `sprint-membership/v1` | `removed:string[]` | no | `{"schema":"rs-tickets.sprint-membership/v1","removed":[]}` |
+| `recur-rule/v1` | recurrence rule fields listed in the contract table | `parent`, `priority`, `story_points`, `weekday`, `month_day`, `until_date` | add/edit/pause/resume result |
+| `recur-rules/v1` | `rules:{project,name,schedule,next,paused}[]` | item `next` | project/name order |
+| `recur-show/v1` | `rule: RecurRule`, `next:{date,seq,summary,start,due}[]` | rule nullable fields | five-occurrence preview |
+| `recur-removed/v1` | `project:string`, `name:string`, `removed:boolean` | no | `removed` is false without `--yes` |
+| `recur-run/v1` | `today:string`, `dry_run:boolean`, `created:{key,project,rule,occurrence_date,seq,summary,start,due,parent}[]` | item `parent` | occurrence-date order within project/rule order |
 | `operations/v1` | `operations: Operation[]` | no | each operation has `id`, `at`, `actor`, `kind`, `summary`, `undone`, and `undoable` |
 | `undo/v1` | `operation: Operation`, `affected_issues: integer`, `affected_sprints: integer`, `undone: boolean` | no | `undone` is false for a preview and true after `--yes` |

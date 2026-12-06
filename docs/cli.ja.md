@@ -14,6 +14,7 @@
 - プロジェクト: [`project`](#project)，[`status`](#status)，[`workflow`](#workflow)
 - 課題: [`create`](#create)，[`show`](#show)，[`edit`](#edit)，[`transitions`](#transitions)，[`transition`](#transition)，[`comment`](#comment)，[`link` と `unlink`](#link-と-unlink)，[`undo`](#undo)
 - 検索: [`list`](#list)，[`view`](#view)，[`stats`](#stats)，[`pick`](#pick)
+- 定期課題: [`recur`](#recur)
 - スプリント: [`sprint`](#sprint)
 - データ: [`export`](#export)，[`restore`](#restore)，[`backup`](#backup)，[`import`](#import)，[`snapshot`](#snapshot)，[`doctor`](#doctor)
 - 対話画面と図: [`tui`](#tui)，[`render`](#render)
@@ -374,6 +375,41 @@ rs-tickets pick <TEXT> [--limit <N>]
 ```sh
 rs-tickets pick DEMO-
 rs-tickets pick host --limit 5
+```
+
+## recur
+
+繰り返し規則を一度登録し，毎日のジョブで作成対象の課題を生成します．
+
+```text
+rs-tickets recur add --project <PROJECT> <NAME> --summary <TEMPLATE> --type <TYPE>
+  [--parent <KEY>] [--priority <P>] [--label <L>]...
+  [--description <TEXT> | --description-file <PATH>] [--points <N>]
+  --every <daily|weekly|monthly> [--interval <N>] [--weekday <mon..sun>]
+  [--month-day <1..31>] [--duration <DAYS>] --from <DATE>
+  [--until <DATE>] [--horizon <DAYS>]
+rs-tickets recur list [--project <PROJECT>]
+rs-tickets recur show --project <PROJECT> <NAME>
+rs-tickets recur edit --project <PROJECT> <NAME> [add と対応するオプション]
+rs-tickets recur pause|resume --project <PROJECT> <NAME>
+rs-tickets recur remove --project <PROJECT> <NAME> [--yes]
+rs-tickets recur run [--today <DATE>] [--dry-run] [--project <PROJECT>] [--rule <NAME>]
+```
+
+日次は `--from` から `--interval` 日ごとです．週次は `--weekday` の曜日を使い，`--from` を含む週から interval 週ごとに数えます．`--weekday` を省くと `--from` の曜日です．月次は `--month-day` が必要で，その日が存在しない月では月末日に丸めます．既定の期間は日次が1日，週次が7日，月次が最初の月の日数です．決まった値をルールへ保存し，`--duration` で上書きできます．期限は両端を含み，`due = start + duration - 1` です．
+
+`--horizon` の既定値は14日です．`run` は `today + horizon` までの未記録の回を，`--from` と `--until` の範囲内で作ります．期限が今日より前の回は，occurrence 行を記録せずに飛ばします．その回は後の実行でもさらに古くなるため，作られません．作成済みの occurrence 行は重複防止の記録として残るので，課題を削除または完了しても再作成しません．課題を作った1回の run は1個の取消可能な操作です．取り消すと，その run が作った課題と occurrence 行だけを削除します．`--dry-run` は同じ予定を表示し，DB を変更しません．
+
+要約と説明のテンプレートでは，`{n}`，`{n:02}` のようなゼロ埋め連番，`{week}`，`{year}`，`{date}`，`{start}`，`{due}`，`{month}` を使えます．week は2桁の ISO 週です．週次の year は ISO 週基準年，それ以外は暦年です．`{{` と `}}` は波括弧そのものになります．未知のプレースホルダーや対応しない波括弧は，`add` と `edit` の時点で拒否します．
+
+`list` は予定・次の回・一時停止状態を表示します．`show` は次の5回の日付と描画済み要約も表示します．`edit` は将来の生成だけに作用し，既存課題を変えません．`remove` は既存課題を残し，`--yes` が無ければ何も変更しません．add，edit，pause，resume，remove，課題を作った run は取り消せます．
+
+```sh
+rs-tickets recur add --project DEMO weekly-study \
+  --summary '[W{n:02}] Study {week}' --type Task --every weekly \
+  --weekday mon --duration 7 --from 2026-12-07 --horizon 14
+rs-tickets recur run --dry-run
+rs-tickets recur run
 ```
 
 ## sprint

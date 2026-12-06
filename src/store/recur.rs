@@ -1,0 +1,1147 @@
+//! Recurring issue rules, schedule calculation, and occurrence creation.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{Datelike as _, Days, Duration, NaiveDate};
+use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+
+use crate::clock;
+use crate::error::{AppError, AppResult};
+use crate::model;
+
+use super::Store;
+use super::issues::{RequiredValues, validate_hierarchy, validate_required};
+use super::operations::insert_operation;
+use super::projects::{ensure_project, resolve_issue_type};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct RecurRule {
+    pub id: i64,
+    pub project: String,
+    pub name: String,
+    pub summary_template: String,
+    #[serde(rename = "type")]
+    pub issue_type: String,
+    pub parent: Option<String>,
+    pub priority: Option<String>,
+    pub labels: Vec<String>,
+    pub description_template: String,
+    pub story_points: Option<f64>,
+    pub frequency: String,
+    pub interval: i64,
+    pub weekday: Option<u32>,
+    pub month_day: Option<u32>,
+    pub duration_days: i64,
+    pub first_date: String,
+    pub until_date: Option<String>,
+    pub horizon_days: i64,
+    pub paused: bool,
+    pub created: String,
+    pub updated: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct AddRecurInput {
+    pub project: String,
+    pub name: String,
+    pub summary_template: String,
+    pub issue_type: String,
+    pub parent: Option<String>,
+    pub priority: Option<String>,
+    pub labels: Vec<String>,
+    pub description_template: String,
+    pub story_points: Option<f64>,
+    pub frequency: String,
+    pub interval: i64,
+    pub weekday: Option<String>,
+    pub month_day: Option<u32>,
+    pub duration_days: Option<i64>,
+    pub first_date: String,
+    pub until_date: Option<String>,
+    pub horizon_days: i64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct EditRecurInput {
+    pub summary_template: Option<String>,
+    pub issue_type: Option<String>,
+    pub parent: Option<String>,
+    pub priority: Option<String>,
+    pub labels: Option<Vec<String>>,
+    pub description_template: Option<String>,
+    pub story_points: Option<f64>,
+    pub frequency: Option<String>,
+    pub interval: Option<i64>,
+    pub weekday: Option<String>,
+    pub month_day: Option<u32>,
+    pub duration_days: Option<i64>,
+    pub first_date: Option<String>,
+    pub until_date: Option<String>,
+    pub horizon_days: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecurRuleView {
+    pub schema: &'static str,
+    #[serde(flatten)]
+    pub rule: RecurRule,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecurListItem {
+    pub project: String,
+    pub name: String,
+    pub schedule: String,
+    pub next: Option<String>,
+    pub paused: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecurListView {
+    pub schema: &'static str,
+    pub rules: Vec<RecurListItem>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecurPreview {
+    pub date: String,
+    pub seq: i64,
+    pub summary: String,
+    pub start: String,
+    pub due: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecurShowView {
+    pub schema: &'static str,
+    pub rule: RecurRule,
+    pub next: Vec<RecurPreview>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecurRemovedView {
+    pub schema: &'static str,
+    pub project: String,
+    pub name: String,
+    pub removed: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreatedOccurrence {
+    pub key: String,
+    pub project: String,
+    pub rule: String,
+    pub occurrence_date: String,
+    pub seq: i64,
+    pub summary: String,
+    pub start: String,
+    pub due: String,
+    pub parent: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecurRunView {
+    pub schema: &'static str,
+    pub today: String,
+    pub dry_run: bool,
+    pub created: Vec<CreatedOccurrence>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct StoredOccurrence {
+    rule_id: i64,
+    occurrence_date: String,
+    seq: i64,
+    issue_key: String,
+    created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct StoredRuleSnapshot {
+    rule: RecurRule,
+    occurrences: Vec<StoredOccurrence>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ScheduledDate {
+    date: NaiveDate,
+    seq: i64,
+}
+
+impl Store {
+    pub fn add_recur_rule(&mut self, mut input: AddRecurInput, actor: &str) -> AppResult<RecurRuleView> {
+        input.project = self.resolve_project_key(&input.project)?;
+        input.parent = input.parent.as_deref().map(|key| self.resolve_issue_key(key)).transpose()?;
+        let first = parse_date(&input.first_date, "from")?;
+        let until = input.until_date.as_deref().map(|value| parse_date(value, "until")).transpose()?;
+        if until.is_some_and(|value| value < first) {
+            return Err(AppError::Invalid("until must not be before from".to_owned()));
+        }
+        let weekday = normalize_weekday(&input.frequency, input.weekday.as_deref(), first)?;
+        validate_schedule(&input.frequency, input.interval, weekday, input.month_day, input.horizon_days)?;
+        validate_rule_values(&input)?;
+        let duration = input.duration_days.unwrap_or_else(|| default_duration(&input.frequency, first));
+        if duration < 1 {
+            return Err(AppError::Invalid("duration must be at least 1".to_owned()));
+        }
+        let sample_due = add_days(first, duration - 1, "recurrence due date")?;
+        model::validate_summary(&render_template(&input.summary_template, first, sample_due, 1, &input.frequency)?)?;
+        let now = clock::format_timestamp(clock::now()?);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_project(&transaction, &input.project)?;
+        let (issue_type, hierarchy) = resolve_issue_type(&transaction, &input.project, &input.issue_type)?;
+        validate_hierarchy(&transaction, &input.project, hierarchy, input.parent.as_deref())?;
+        validate_required(
+            &transaction,
+            &input.project,
+            &issue_type,
+            RequiredValues {
+                due: Some(&input.first_date),
+                start: Some(&input.first_date),
+                priority: input.priority.as_deref(),
+                points: input.story_points,
+                description: &input.description_template,
+            },
+        )?;
+        let labels = serde_json::to_string(&dedup_labels(input.labels))?;
+        transaction
+            .execute(
+                "INSERT INTO recur_rules(project_key, name, summary_template, issue_type, parent_key, priority, labels,
+             description_template, story_points, frequency, interval, weekday, month_day, duration_days, first_date,
+             until_date, horizon_days, paused, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 0, ?18, ?18)",
+                params![
+                    input.project,
+                    input.name,
+                    input.summary_template,
+                    issue_type,
+                    input.parent,
+                    input.priority,
+                    labels,
+                    input.description_template,
+                    input.story_points,
+                    input.frequency,
+                    input.interval,
+                    weekday,
+                    input.month_day,
+                    duration,
+                    input.first_date,
+                    input.until_date,
+                    input.horizon_days,
+                    now,
+                ],
+            )
+            .map_err(map_unique_rule)?;
+        let id = transaction.last_insert_rowid();
+        let snapshot = rule_snapshot(&transaction, id)?;
+        record_rule_operation(
+            &transaction,
+            &now,
+            actor,
+            "recur_add",
+            &format!("recur add {} {}", snapshot.rule.project, snapshot.rule.name),
+            None,
+            Some(&snapshot),
+        )?;
+        transaction.commit()?;
+        Ok(RecurRuleView {
+            schema: "rs-tickets.recur-rule/v1",
+            rule: self.recur_rule_by_id(id)?,
+        })
+    }
+
+    pub fn recur_rules(&self, project: Option<&str>) -> AppResult<RecurListView> {
+        let project = project.map(|value| self.resolve_project_key(value)).transpose()?;
+        let rules = select_rules(&self.connection, project.as_deref(), None)?;
+        let today = clock::today()?;
+        let rules = rules
+            .into_iter()
+            .map(|rule| {
+                let next = next_uncreated(&self.connection, &rule, today)?.map(|value| value.date.to_string());
+                Ok(RecurListItem {
+                    project: rule.project.clone(),
+                    name: rule.name.clone(),
+                    schedule: schedule_words(&rule),
+                    next,
+                    paused: rule.paused,
+                })
+            })
+            .collect::<AppResult<Vec<_>>>()?;
+        Ok(RecurListView {
+            schema: "rs-tickets.recur-rules/v1",
+            rules,
+        })
+    }
+
+    pub fn show_recur_rule(&self, project: &str, name: &str) -> AppResult<RecurShowView> {
+        let rule = self.recur_rule(project, name)?;
+        let first = parse_date(&rule.first_date, "from")?;
+        let dates = scheduled_dates(&rule, first.max(clock::today()?), None, Some(5))?.into_iter();
+        let next = dates.map(|scheduled| preview(&rule, scheduled)).collect::<AppResult<Vec<_>>>()?;
+        Ok(RecurShowView {
+            schema: "rs-tickets.recur-show/v1",
+            rule,
+            next,
+        })
+    }
+
+    pub fn edit_recur_rule(&mut self, project: &str, name: &str, input: EditRecurInput, actor: &str) -> AppResult<RecurRuleView> {
+        let project = self.resolve_project_key(project)?;
+        let old = self.recur_rule(&project, name)?;
+        let frequency_changed = input.frequency.as_deref().is_some_and(|value| value != old.frequency);
+        let target_frequency = input.frequency.clone().unwrap_or_else(|| old.frequency.clone());
+        let mut candidate = AddRecurInput {
+            project: old.project.clone(),
+            name: old.name.clone(),
+            summary_template: input.summary_template.unwrap_or_else(|| old.summary_template.clone()),
+            issue_type: input.issue_type.unwrap_or_else(|| old.issue_type.clone()),
+            parent: input.parent.or_else(|| old.parent.clone()),
+            priority: input.priority.or_else(|| old.priority.clone()),
+            labels: input.labels.unwrap_or_else(|| old.labels.clone()),
+            description_template: input.description_template.unwrap_or_else(|| old.description_template.clone()),
+            story_points: input.story_points.or(old.story_points),
+            frequency: target_frequency.clone(),
+            interval: input.interval.unwrap_or(old.interval),
+            weekday: input.weekday.or_else(|| {
+                if !frequency_changed || target_frequency == "weekly" {
+                    old.weekday.map(weekday_name)
+                } else {
+                    None
+                }
+            }),
+            month_day: input.month_day.or_else(|| {
+                if !frequency_changed || target_frequency == "monthly" {
+                    old.month_day
+                } else {
+                    None
+                }
+            }),
+            duration_days: input.duration_days.or(Some(old.duration_days)),
+            first_date: input.first_date.unwrap_or_else(|| old.first_date.clone()),
+            until_date: input.until_date.or_else(|| old.until_date.clone()),
+            horizon_days: input.horizon_days.unwrap_or(old.horizon_days),
+        };
+        candidate.parent = candidate.parent.as_deref().map(|key| self.resolve_issue_key(key)).transpose()?;
+        let first = parse_date(&candidate.first_date, "from")?;
+        let until = candidate.until_date.as_deref().map(|value| parse_date(value, "until")).transpose()?;
+        if until.is_some_and(|value| value < first) {
+            return Err(AppError::Invalid("until must not be before from".to_owned()));
+        }
+        let weekday = normalize_weekday(&candidate.frequency, candidate.weekday.as_deref(), first)?;
+        validate_schedule(
+            &candidate.frequency,
+            candidate.interval,
+            weekday,
+            candidate.month_day,
+            candidate.horizon_days,
+        )?;
+        validate_rule_values(&candidate)?;
+        let duration = candidate.duration_days.unwrap_or_else(|| default_duration(&candidate.frequency, first));
+        if duration < 1 {
+            return Err(AppError::Invalid("duration must be at least 1".to_owned()));
+        }
+        let sample_due = add_days(first, duration - 1, "recurrence due date")?;
+        model::validate_summary(&render_template(&candidate.summary_template, first, sample_due, 1, &candidate.frequency)?)?;
+        let now = clock::format_timestamp(clock::now()?);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = rule_snapshot(&transaction, old.id)?;
+        let (issue_type, hierarchy) = resolve_issue_type(&transaction, &project, &candidate.issue_type)?;
+        validate_hierarchy(&transaction, &project, hierarchy, candidate.parent.as_deref())?;
+        validate_required(
+            &transaction,
+            &project,
+            &issue_type,
+            RequiredValues {
+                due: Some(&candidate.first_date),
+                start: Some(&candidate.first_date),
+                priority: candidate.priority.as_deref(),
+                points: candidate.story_points,
+                description: &candidate.description_template,
+            },
+        )?;
+        transaction.execute(
+            "UPDATE recur_rules SET summary_template=?2, issue_type=?3, parent_key=?4, priority=?5, labels=?6,
+             description_template=?7, story_points=?8, frequency=?9, interval=?10, weekday=?11, month_day=?12,
+             duration_days=?13, first_date=?14, until_date=?15, horizon_days=?16, updated_at=?17 WHERE id=?1",
+            params![
+                old.id,
+                candidate.summary_template,
+                issue_type,
+                candidate.parent,
+                candidate.priority,
+                serde_json::to_string(&dedup_labels(candidate.labels))?,
+                candidate.description_template,
+                candidate.story_points,
+                candidate.frequency,
+                candidate.interval,
+                weekday,
+                candidate.month_day,
+                duration,
+                candidate.first_date,
+                candidate.until_date,
+                candidate.horizon_days,
+                now,
+            ],
+        )?;
+        let after = rule_snapshot(&transaction, old.id)?;
+        record_rule_operation(
+            &transaction,
+            &now,
+            actor,
+            "recur_edit",
+            &format!("recur edit {project} {name}"),
+            Some(&before),
+            Some(&after),
+        )?;
+        transaction.commit()?;
+        Ok(RecurRuleView {
+            schema: "rs-tickets.recur-rule/v1",
+            rule: self.recur_rule_by_id(old.id)?,
+        })
+    }
+
+    pub fn set_recur_paused(&mut self, project: &str, name: &str, paused: bool, actor: &str) -> AppResult<RecurRuleView> {
+        let project = self.resolve_project_key(project)?;
+        let rule = self.recur_rule(&project, name)?;
+        if rule.paused == paused {
+            return Ok(RecurRuleView {
+                schema: "rs-tickets.recur-rule/v1",
+                rule,
+            });
+        }
+        let now = clock::format_timestamp(clock::now()?);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = rule_snapshot(&transaction, rule.id)?;
+        transaction.execute(
+            "UPDATE recur_rules SET paused=?2, updated_at=?3 WHERE id=?1",
+            params![rule.id, i64::from(paused), now],
+        )?;
+        let after = rule_snapshot(&transaction, rule.id)?;
+        let kind = if paused { "recur_pause" } else { "recur_resume" };
+        record_rule_operation(
+            &transaction,
+            &now,
+            actor,
+            kind,
+            &format!("{kind} {project} {name}"),
+            Some(&before),
+            Some(&after),
+        )?;
+        transaction.commit()?;
+        Ok(RecurRuleView {
+            schema: "rs-tickets.recur-rule/v1",
+            rule: self.recur_rule_by_id(rule.id)?,
+        })
+    }
+
+    pub fn remove_recur_rule(&mut self, project: &str, name: &str, yes: bool, actor: &str) -> AppResult<RecurRemovedView> {
+        let project = self.resolve_project_key(project)?;
+        let rule = self.recur_rule(&project, name)?;
+        if !yes {
+            return Ok(RecurRemovedView {
+                schema: "rs-tickets.recur-removed/v1",
+                project,
+                name: name.to_owned(),
+                removed: false,
+            });
+        }
+        let now = clock::format_timestamp(clock::now()?);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = rule_snapshot(&transaction, rule.id)?;
+        transaction.execute("DELETE FROM recur_rules WHERE id=?1", [rule.id])?;
+        record_rule_operation(
+            &transaction,
+            &now,
+            actor,
+            "recur_remove",
+            &format!("recur remove {project} {name}"),
+            Some(&before),
+            None,
+        )?;
+        transaction.commit()?;
+        Ok(RecurRemovedView {
+            schema: "rs-tickets.recur-removed/v1",
+            project,
+            name: name.to_owned(),
+            removed: true,
+        })
+    }
+
+    pub fn run_recur(&mut self, today: NaiveDate, dry_run: bool, project: Option<&str>, name: Option<&str>, actor: &str) -> AppResult<RecurRunView> {
+        let project = project.map(|value| self.resolve_project_key(value)).transpose()?;
+        let selected = select_rules(&self.connection, project.as_deref(), name)?;
+        if name.is_some() && selected.is_empty() {
+            return Err(AppError::NotFound(format!("recurrence rule {}", name.unwrap_or_default())));
+        }
+        let rules = selected.into_iter().filter(|rule| !rule.paused).collect::<Vec<_>>();
+        if dry_run {
+            let mut created = Vec::new();
+            let mut next_by_project = BTreeMap::<String, i64>::new();
+            for rule in &rules {
+                let next = match next_by_project.get(&rule.project) {
+                    Some(next) => *next,
+                    None => self
+                        .connection
+                        .query_row("SELECT next_seq FROM projects WHERE key=?1", [&rule.project], |row| row.get::<_, i64>(0))?,
+                };
+                let mut next = next;
+                for mut occurrence in planned_occurrences(&self.connection, rule, today)? {
+                    validate_occurrence_issue(&self.connection, rule, &occurrence)?;
+                    occurrence.key = format!("{}-{next}", rule.project);
+                    next += 1;
+                    created.push(occurrence);
+                }
+                next_by_project.insert(rule.project.clone(), next);
+            }
+            return Ok(RecurRunView {
+                schema: "rs-tickets.recur-run/v1",
+                today: today.to_string(),
+                dry_run: true,
+                created,
+            });
+        }
+        let now = clock::format_timestamp(clock::now()?);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut created = Vec::new();
+        let mut operation_id = None;
+        for rule in &rules {
+            let planned = planned_occurrences(&transaction, rule, today)?;
+            for mut occurrence in planned {
+                let operation = match operation_id {
+                    Some(value) => value,
+                    None => {
+                        let value = insert_operation(&transaction, &now, actor, "recur_run", &format!("recur run {today}"))?;
+                        operation_id = Some(value);
+                        value
+                    }
+                };
+                occurrence.key = insert_occurrence_issue(&transaction, rule, &occurrence, &now, actor, operation)?;
+                transaction.execute(
+                    "INSERT INTO recur_occurrences(rule_id, occurrence_date, seq, issue_key, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![rule.id, occurrence.occurrence_date, occurrence.seq, occurrence.key, now],
+                )?;
+                transaction.execute(
+                    "INSERT INTO events(at, actor, issue_key, kind, field, old_value, new_value, operation_id)
+                     VALUES (?1, ?2, ?3, 'recur_occurrence_created', ?4, NULL, ?5, ?6)",
+                    params![now, actor, occurrence.key, rule.id.to_string(), occurrence.occurrence_date, operation],
+                )?;
+                created.push(occurrence);
+            }
+        }
+        transaction.commit()?;
+        Ok(RecurRunView {
+            schema: "rs-tickets.recur-run/v1",
+            today: today.to_string(),
+            dry_run: false,
+            created,
+        })
+    }
+
+    fn recur_rule(&self, project: &str, name: &str) -> AppResult<RecurRule> {
+        let project = self.resolve_project_key(project)?;
+        select_rules(&self.connection, Some(&project), Some(name))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| AppError::NotFound(format!("recurrence rule {project}/{name}")))
+    }
+
+    fn recur_rule_by_id(&self, id: i64) -> AppResult<RecurRule> {
+        rule_by_id(&self.connection, id)?.ok_or_else(|| AppError::NotFound(format!("recurrence rule {id}")))
+    }
+}
+
+fn validate_rule_values(input: &AddRecurInput) -> AppResult<()> {
+    if input.name.trim().is_empty() {
+        return Err(AppError::Invalid("recurrence rule name must not be empty".to_owned()));
+    }
+    validate_template(&input.summary_template)?;
+    validate_template(&input.description_template)?;
+    model::validate_priority(input.priority.as_deref())?;
+    model::validate_points(input.story_points)?;
+    for label in &input.labels {
+        model::validate_label(label)?;
+    }
+    Ok(())
+}
+
+fn validate_schedule(frequency: &str, interval: i64, weekday: Option<u32>, month_day: Option<u32>, horizon: i64) -> AppResult<()> {
+    if interval < 1 {
+        return Err(AppError::Invalid("interval must be at least 1".to_owned()));
+    }
+    if horizon < 0 {
+        return Err(AppError::Invalid("horizon must not be negative".to_owned()));
+    }
+    match frequency {
+        "daily" if weekday.is_some() || month_day.is_some() => Err(AppError::Invalid("daily rules do not accept weekday or month-day".to_owned())),
+        "weekly" if month_day.is_some() => Err(AppError::Invalid("weekly rules do not accept month-day".to_owned())),
+        "weekly" if !weekday.is_some_and(|value| (1..=7).contains(&value)) => Err(AppError::Invalid("weekday must be mon through sun".to_owned())),
+        "monthly" if weekday.is_some() => Err(AppError::Invalid("monthly rules do not accept weekday".to_owned())),
+        "monthly" if !month_day.is_some_and(|value| (1..=31).contains(&value)) => Err(AppError::Invalid("month-day must be from 1 to 31".to_owned())),
+        "daily" | "weekly" | "monthly" => Ok(()),
+        _ => Err(AppError::Invalid(format!("unknown recurrence frequency {frequency}"))),
+    }
+}
+
+fn normalize_weekday(frequency: &str, value: Option<&str>, first: NaiveDate) -> AppResult<Option<u32>> {
+    if frequency != "weekly" {
+        return match value {
+            Some(_) => Err(AppError::Invalid("weekday is only valid for weekly rules".to_owned())),
+            None => Ok(None),
+        };
+    }
+    match value {
+        Some(value) => parse_weekday(value).map(Some),
+        None => Ok(Some(first.weekday().number_from_monday())),
+    }
+}
+
+fn parse_weekday(value: &str) -> AppResult<u32> {
+    match value.to_ascii_lowercase().as_str() {
+        "mon" => Ok(1),
+        "tue" => Ok(2),
+        "wed" => Ok(3),
+        "thu" => Ok(4),
+        "fri" => Ok(5),
+        "sat" => Ok(6),
+        "sun" => Ok(7),
+        _ => Err(AppError::Invalid("weekday must be mon, tue, wed, thu, fri, sat, or sun".to_owned())),
+    }
+}
+
+fn weekday_name(value: u32) -> String {
+    ["mon", "tue", "wed", "thu", "fri", "sat", "sun"][(value.saturating_sub(1).min(6)) as usize].to_owned()
+}
+
+fn parse_date(value: &str, field: &str) -> AppResult<NaiveDate> {
+    NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| AppError::Invalid(format!("{field} must be a date in YYYY-MM-DD format")))
+}
+
+fn default_duration(frequency: &str, first: NaiveDate) -> i64 {
+    match frequency {
+        "weekly" => 7,
+        "monthly" => i64::from(days_in_month(first.year(), first.month())),
+        _ => 1,
+    }
+}
+
+fn dedup_labels(labels: Vec<String>) -> Vec<String> {
+    labels.into_iter().collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+fn select_rules(connection: &rusqlite::Connection, project: Option<&str>, name: Option<&str>) -> AppResult<Vec<RecurRule>> {
+    let mut statement = connection.prepare(
+        "SELECT id, project_key, name, summary_template, issue_type, parent_key, priority, labels,
+         description_template, story_points, frequency, interval, weekday, month_day, duration_days,
+         first_date, until_date, horizon_days, paused, created_at, updated_at
+         FROM recur_rules WHERE (?1 IS NULL OR project_key=?1) AND (?2 IS NULL OR name=?2)
+         ORDER BY project_key, name",
+    )?;
+    Ok(statement
+        .query_map(params![project, name], rule_from_row)?
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+fn rule_by_id(connection: &rusqlite::Connection, id: i64) -> AppResult<Option<RecurRule>> {
+    connection
+        .query_row(
+            "SELECT id, project_key, name, summary_template, issue_type, parent_key, priority, labels,
+             description_template, story_points, frequency, interval, weekday, month_day, duration_days,
+             first_date, until_date, horizon_days, paused, created_at, updated_at FROM recur_rules WHERE id=?1",
+            [id],
+            rule_from_row,
+        )
+        .optional()
+        .map_err(AppError::from)
+}
+
+fn rule_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RecurRule> {
+    let labels: String = row.get(7)?;
+    let labels =
+        serde_json::from_str(&labels).map_err(|error| rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(error)))?;
+    Ok(RecurRule {
+        id: row.get(0)?,
+        project: row.get(1)?,
+        name: row.get(2)?,
+        summary_template: row.get(3)?,
+        issue_type: row.get(4)?,
+        parent: row.get(5)?,
+        priority: row.get(6)?,
+        labels,
+        description_template: row.get(8)?,
+        story_points: row.get(9)?,
+        frequency: row.get(10)?,
+        interval: row.get(11)?,
+        weekday: row.get(12)?,
+        month_day: row.get(13)?,
+        duration_days: row.get(14)?,
+        first_date: row.get(15)?,
+        until_date: row.get(16)?,
+        horizon_days: row.get(17)?,
+        paused: row.get::<_, i64>(18)? != 0,
+        created: row.get(19)?,
+        updated: row.get(20)?,
+    })
+}
+
+fn map_unique_rule(error: rusqlite::Error) -> AppError {
+    if matches!(&error, rusqlite::Error::SqliteFailure(_, Some(message)) if message.contains("recur_rules.project_key, recur_rules.name")) {
+        AppError::Invalid("a recurrence rule with that name already exists in the project".to_owned())
+    } else {
+        AppError::Database(error)
+    }
+}
+
+fn scheduled_dates(rule: &RecurRule, from: NaiveDate, through: Option<NaiveDate>, limit: Option<usize>) -> AppResult<Vec<ScheduledDate>> {
+    let first = parse_date(&rule.first_date, "from")?;
+    let until = rule.until_date.as_deref().map(|value| parse_date(value, "until")).transpose()?;
+    let hard_end = through.or(until).unwrap_or(NaiveDate::MAX);
+    let end = until.map_or(hard_end, |value| value.min(hard_end));
+    if end < first {
+        return Ok(Vec::new());
+    }
+    let mut values = Vec::new();
+    match rule.frequency.as_str() {
+        "daily" => {
+            let step = rule.interval;
+            let total = (end - first).num_days();
+            for index in 0..=(total / step) {
+                let date = add_days(first, index * step, "recurrence date")?;
+                if date >= from {
+                    values.push(ScheduledDate { date, seq: index + 1 });
+                    if limit.is_some_and(|limit| values.len() >= limit) {
+                        break;
+                    }
+                }
+            }
+        }
+        "weekly" => {
+            let weekday = rule.weekday.ok_or_else(|| AppError::Internal("weekly rule has no weekday".to_owned()))?;
+            let week_start = first
+                .checked_sub_signed(Duration::days(i64::from(first.weekday().num_days_from_monday())))
+                .ok_or_else(|| AppError::Invalid("recurrence week is outside the supported date range".to_owned()))?;
+            let mut ordinal = 0;
+            let mut period = 0_i64;
+            loop {
+                let weeks = period
+                    .checked_mul(rule.interval)
+                    .ok_or_else(|| AppError::Invalid("recurrence interval is too large".to_owned()))?;
+                let days = weeks
+                    .checked_mul(7)
+                    .and_then(|value| value.checked_add(i64::from(weekday - 1)))
+                    .ok_or_else(|| AppError::Invalid("recurrence interval is too large".to_owned()))?;
+                let date = add_days(week_start, days, "recurrence date")?;
+                if date > end {
+                    break;
+                }
+                if date >= first {
+                    ordinal += 1;
+                    if date >= from {
+                        values.push(ScheduledDate { date, seq: ordinal });
+                        if limit.is_some_and(|limit| values.len() >= limit) {
+                            break;
+                        }
+                    }
+                }
+                period = period
+                    .checked_add(1)
+                    .ok_or_else(|| AppError::Invalid("recurrence interval is too large".to_owned()))?;
+            }
+        }
+        "monthly" => {
+            let month_day = rule
+                .month_day
+                .ok_or_else(|| AppError::Internal("monthly rule has no month-day".to_owned()))?;
+            let mut ordinal = 0;
+            let mut period = 0_i64;
+            loop {
+                let offset = period
+                    .checked_mul(rule.interval)
+                    .ok_or_else(|| AppError::Invalid("recurrence interval is too large".to_owned()))?;
+                let (year, month) = add_months(first.year(), first.month(), offset)?;
+                let day = month_day.min(days_in_month(year, month));
+                let date = NaiveDate::from_ymd_opt(year, month, day).ok_or_else(|| AppError::Internal("invalid computed monthly date".to_owned()))?;
+                if date > end {
+                    break;
+                }
+                if date >= first {
+                    ordinal += 1;
+                    if date >= from {
+                        values.push(ScheduledDate { date, seq: ordinal });
+                        if limit.is_some_and(|limit| values.len() >= limit) {
+                            break;
+                        }
+                    }
+                }
+                period = period
+                    .checked_add(1)
+                    .ok_or_else(|| AppError::Invalid("recurrence interval is too large".to_owned()))?;
+            }
+        }
+        other => return Err(AppError::Internal(format!("unknown stored recurrence frequency {other}"))),
+    }
+    Ok(values)
+}
+
+fn next_uncreated(connection: &rusqlite::Connection, rule: &RecurRule, today: NaiveDate) -> AppResult<Option<ScheduledDate>> {
+    let end = add_days(today, 3660, "recurrence preview")?;
+    let first = parse_date(&rule.first_date, "from")?;
+    for value in scheduled_dates(rule, first, Some(end), None)? {
+        if add_days(value.date, rule.duration_days - 1, "recurrence due date")? < today {
+            continue;
+        }
+        let exists: i64 = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM recur_occurrences WHERE rule_id=?1 AND occurrence_date=?2)",
+            params![rule.id, value.date.to_string()],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
+}
+
+fn planned_occurrences(connection: &rusqlite::Connection, rule: &RecurRule, today: NaiveDate) -> AppResult<Vec<CreatedOccurrence>> {
+    let horizon = today
+        .checked_add_days(Days::new(
+            u64::try_from(rule.horizon_days).map_err(|_| AppError::Internal("negative stored horizon".to_owned()))?,
+        ))
+        .ok_or_else(|| AppError::Invalid("recurrence horizon is outside the supported date range".to_owned()))?;
+    let first = parse_date(&rule.first_date, "from")?;
+    let mut planned = Vec::new();
+    for scheduled in scheduled_dates(rule, first, Some(horizon), None)? {
+        let due = add_days(scheduled.date, rule.duration_days - 1, "recurrence due date")?;
+        if due < today {
+            continue;
+        }
+        let exists: i64 = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM recur_occurrences WHERE rule_id=?1 AND occurrence_date=?2)",
+            params![rule.id, scheduled.date.to_string()],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            let preview = preview(rule, scheduled)?;
+            planned.push(CreatedOccurrence {
+                key: String::new(),
+                project: rule.project.clone(),
+                rule: rule.name.clone(),
+                occurrence_date: preview.date,
+                seq: preview.seq,
+                summary: preview.summary,
+                start: preview.start,
+                due: preview.due,
+                parent: rule.parent.clone(),
+            });
+        }
+    }
+    Ok(planned)
+}
+
+fn preview(rule: &RecurRule, scheduled: ScheduledDate) -> AppResult<RecurPreview> {
+    let due = add_days(scheduled.date, rule.duration_days - 1, "recurrence due date")?;
+    Ok(RecurPreview {
+        date: scheduled.date.to_string(),
+        seq: scheduled.seq,
+        summary: render_template(&rule.summary_template, scheduled.date, due, scheduled.seq, &rule.frequency)?,
+        start: scheduled.date.to_string(),
+        due: due.to_string(),
+    })
+}
+
+fn insert_occurrence_issue(
+    transaction: &Transaction<'_>,
+    rule: &RecurRule,
+    occurrence: &CreatedOccurrence,
+    now: &str,
+    actor: &str,
+    operation_id: i64,
+) -> AppResult<String> {
+    let (issue_type, description, status) = validate_occurrence_issue(transaction, rule, occurrence)?;
+    let issue_seq: i64 = transaction.query_row("SELECT next_seq FROM projects WHERE key=?1", [&rule.project], |row| row.get(0))?;
+    let key = format!("{}-{issue_seq}", rule.project);
+    transaction.execute("UPDATE projects SET next_seq=next_seq+1 WHERE key=?1", [&rule.project])?;
+    transaction.execute(
+        "INSERT INTO issues(key, project_key, seq, issue_type, parent_key, summary, description_md, status, priority,
+         start_date, due_date, story_points, created_at, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13)",
+        params![
+            key,
+            rule.project,
+            issue_seq,
+            issue_type,
+            rule.parent,
+            occurrence.summary,
+            description,
+            status,
+            rule.priority,
+            occurrence.start,
+            occurrence.due,
+            rule.story_points,
+            now,
+        ],
+    )?;
+    for label in &rule.labels {
+        transaction.execute("INSERT INTO labels(issue_key,label) VALUES (?1,?2)", params![key, label])?;
+    }
+    transaction.execute(
+        "INSERT INTO events(at, actor, issue_key, kind, new_value, operation_id) VALUES (?1,?2,?3,'created',?4,?5)",
+        params![now, actor, key, occurrence.summary, operation_id],
+    )?;
+    if let Some(parent) = rule.parent.as_deref() {
+        transaction.execute(
+            "INSERT INTO events(at, actor, issue_key, kind, operation_id) VALUES (?1,?2,?3,'issue_touched',?4)",
+            params![now, actor, parent, operation_id],
+        )?;
+    }
+    Ok(key)
+}
+
+fn validate_occurrence_issue(
+    connection: &rusqlite::Connection,
+    rule: &RecurRule,
+    occurrence: &CreatedOccurrence,
+) -> AppResult<(String, String, String)> {
+    let (issue_type, hierarchy) = resolve_issue_type(connection, &rule.project, &rule.issue_type)?;
+    validate_hierarchy(connection, &rule.project, hierarchy, rule.parent.as_deref())?;
+    model::validate_summary(&occurrence.summary)?;
+    model::validate_dates(Some(&occurrence.start), Some(&occurrence.due))?;
+    let description = render_template(
+        &rule.description_template,
+        parse_date(&occurrence.start, "start")?,
+        parse_date(&occurrence.due, "due")?,
+        occurrence.seq,
+        &rule.frequency,
+    )?;
+    validate_required(
+        connection,
+        &rule.project,
+        &issue_type,
+        RequiredValues {
+            due: Some(&occurrence.due),
+            start: Some(&occurrence.start),
+            priority: rule.priority.as_deref(),
+            points: rule.story_points,
+            description: &description,
+        },
+    )?;
+    let status: String = connection
+        .query_row(
+            "SELECT name FROM statuses WHERE project_key=?1 AND category='new' ORDER BY position, name LIMIT 1",
+            [&rule.project],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::Workflow(format!("project {} has no new status", rule.project)))?;
+    Ok((issue_type, description, status))
+}
+
+fn validate_template(template: &str) -> AppResult<()> {
+    parse_template(template, None).map(|_| ())
+}
+
+fn render_template(template: &str, start: NaiveDate, due: NaiveDate, seq: i64, frequency: &str) -> AppResult<String> {
+    parse_template(template, Some((start, due, seq, frequency)))
+}
+
+fn parse_template(template: &str, values: Option<(NaiveDate, NaiveDate, i64, &str)>) -> AppResult<String> {
+    let chars = template.chars().collect::<Vec<_>>();
+    let mut output = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        match chars[index] {
+            '{' if chars.get(index + 1) == Some(&'{') => {
+                output.push('{');
+                index += 2;
+            }
+            '}' if chars.get(index + 1) == Some(&'}') => {
+                output.push('}');
+                index += 2;
+            }
+            '{' => {
+                let close = chars[index + 1..]
+                    .iter()
+                    .position(|character| *character == '}')
+                    .map(|offset| index + 1 + offset)
+                    .ok_or_else(|| AppError::Invalid("unclosed template placeholder".to_owned()))?;
+                let placeholder = chars[index + 1..close].iter().collect::<String>();
+                validate_placeholder(&placeholder)?;
+                if let Some((start, due, seq, frequency)) = values {
+                    output.push_str(&placeholder_value(&placeholder, start, due, seq, frequency)?);
+                }
+                index = close + 1;
+            }
+            '}' => return Err(AppError::Invalid("unmatched closing brace in template".to_owned())),
+            character => {
+                output.push(character);
+                index += 1;
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn validate_placeholder(value: &str) -> AppResult<()> {
+    if matches!(value, "week" | "year" | "date" | "start" | "due" | "month" | "n") {
+        return Ok(());
+    }
+    if let Some(width) = value.strip_prefix("n:0")
+        && !width.is_empty()
+        && width.chars().all(|character| character.is_ascii_digit())
+        && width.parse::<usize>().is_ok_and(|value| value > 0 && value <= 100)
+    {
+        return Ok(());
+    }
+    Err(AppError::Invalid(format!("unknown template placeholder {{{value}}}")))
+}
+
+fn placeholder_value(value: &str, start: NaiveDate, due: NaiveDate, seq: i64, frequency: &str) -> AppResult<String> {
+    let iso = start.iso_week();
+    let rendered = match value {
+        "n" => seq.to_string(),
+        "week" => format!("{:02}", iso.week()),
+        "year" if frequency == "weekly" => iso.year().to_string(),
+        "year" => start.year().to_string(),
+        "date" | "start" => start.to_string(),
+        "due" => due.to_string(),
+        "month" => format!("{:02}", start.month()),
+        other if other.starts_with("n:0") => {
+            let width = other[3..]
+                .parse::<usize>()
+                .map_err(|_| AppError::Invalid(format!("invalid sequence placeholder {{{other}}}")))?;
+            format!("{seq:0width$}")
+        }
+        other => return Err(AppError::Invalid(format!("unknown template placeholder {{{other}}}"))),
+    };
+    Ok(rendered)
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    (28..=31)
+        .rev()
+        .find(|day| NaiveDate::from_ymd_opt(year, month, *day).is_some())
+        .unwrap_or(28)
+}
+
+fn add_days(date: NaiveDate, days: i64, label: &str) -> AppResult<NaiveDate> {
+    let duration = Duration::try_days(days).ok_or_else(|| AppError::Invalid(format!("{label} is outside the supported date range")))?;
+    date.checked_add_signed(duration)
+        .ok_or_else(|| AppError::Invalid(format!("{label} is outside the supported date range")))
+}
+
+fn add_months(year: i32, month: u32, offset: i64) -> AppResult<(i32, u32)> {
+    let base = i64::from(year) * 12 + i64::from(month - 1);
+    let total = base
+        .checked_add(offset)
+        .ok_or_else(|| AppError::Invalid("recurrence date is outside the supported range".to_owned()))?;
+    let new_year = i32::try_from(total.div_euclid(12)).map_err(|_| AppError::Invalid("recurrence year is outside the supported range".to_owned()))?;
+    let new_month = u32::try_from(total.rem_euclid(12) + 1).map_err(|_| AppError::Internal("invalid computed month".to_owned()))?;
+    Ok((new_year, new_month))
+}
+
+fn schedule_words(rule: &RecurRule) -> String {
+    match rule.frequency.as_str() {
+        "daily" => format!("every {} day(s)", rule.interval),
+        "weekly" => format!("every {} week(s) on {}", rule.interval, weekday_name(rule.weekday.unwrap_or(1))),
+        "monthly" => format!("every {} month(s) on day {}", rule.interval, rule.month_day.unwrap_or(1)),
+        _ => rule.frequency.clone(),
+    }
+}
+
+fn rule_snapshot(connection: &rusqlite::Connection, id: i64) -> AppResult<StoredRuleSnapshot> {
+    let rule = rule_by_id(connection, id)?.ok_or_else(|| AppError::NotFound(format!("recurrence rule {id}")))?;
+    let mut statement = connection
+        .prepare("SELECT rule_id, occurrence_date, seq, issue_key, created_at FROM recur_occurrences WHERE rule_id=?1 ORDER BY occurrence_date")?;
+    let occurrences = statement
+        .query_map([id], |row| {
+            Ok(StoredOccurrence {
+                rule_id: row.get(0)?,
+                occurrence_date: row.get(1)?,
+                seq: row.get(2)?,
+                issue_key: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(StoredRuleSnapshot { rule, occurrences })
+}
+
+fn record_rule_operation(
+    transaction: &Transaction<'_>,
+    now: &str,
+    actor: &str,
+    kind: &str,
+    summary: &str,
+    old: Option<&StoredRuleSnapshot>,
+    new: Option<&StoredRuleSnapshot>,
+) -> AppResult<()> {
+    let operation_id = insert_operation(transaction, now, actor, kind, summary)?;
+    let id = old
+        .or(new)
+        .ok_or_else(|| AppError::Internal("recurrence snapshot event has no state".to_owned()))?
+        .rule
+        .id;
+    transaction.execute(
+        "INSERT INTO events(at, actor, kind, field, old_value, new_value, operation_id)
+         VALUES (?1,?2,'recur_rule_snapshot',?3,?4,?5,?6)",
+        params![
+            now,
+            actor,
+            id.to_string(),
+            old.map(serde_json::to_string).transpose()?,
+            new.map(serde_json::to_string).transpose()?,
+            operation_id,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn restore_rule_snapshot(transaction: &Transaction<'_>, value: Option<&str>, id: i64) -> AppResult<()> {
+    transaction.execute("DELETE FROM recur_rules WHERE id=?1", [id])?;
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let snapshot: StoredRuleSnapshot = serde_json::from_str(value)?;
+    let rule = snapshot.rule;
+    transaction.execute(
+        "INSERT INTO recur_rules(id,project_key,name,summary_template,issue_type,parent_key,priority,labels,
+         description_template,story_points,frequency,interval,weekday,month_day,duration_days,first_date,until_date,
+         horizon_days,paused,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
+        params![
+            rule.id,
+            rule.project,
+            rule.name,
+            rule.summary_template,
+            rule.issue_type,
+            rule.parent,
+            rule.priority,
+            serde_json::to_string(&rule.labels)?,
+            rule.description_template,
+            rule.story_points,
+            rule.frequency,
+            rule.interval,
+            rule.weekday,
+            rule.month_day,
+            rule.duration_days,
+            rule.first_date,
+            rule.until_date,
+            rule.horizon_days,
+            i64::from(rule.paused),
+            rule.created,
+            rule.updated,
+        ],
+    )?;
+    for occurrence in snapshot.occurrences {
+        transaction.execute(
+            "INSERT INTO recur_occurrences(rule_id,occurrence_date,seq,issue_key,created_at) VALUES (?1,?2,?3,?4,?5)",
+            params![
+                occurrence.rule_id,
+                occurrence.occurrence_date,
+                occurrence.seq,
+                occurrence.issue_key,
+                occurrence.created_at
+            ],
+        )?;
+    }
+    Ok(())
+}

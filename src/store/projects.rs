@@ -453,6 +453,7 @@ impl Store {
             "required_fields",
             "issues",
             "sprints",
+            "recur_rules",
         ] {
             transaction.execute(&format!("UPDATE {table} SET project_key = ?2 WHERE project_key = ?1"), params![old, new])?;
         }
@@ -460,6 +461,10 @@ impl Store {
 
         transaction.execute(
             "UPDATE issues SET parent_key = ?2 || substr(parent_key, length(?1) + 1) WHERE parent_key LIKE ?1 || '-%'",
+            params![old, new],
+        )?;
+        transaction.execute(
+            "UPDATE recur_rules SET parent_key = ?2 || substr(parent_key, length(?1) + 1) WHERE parent_key LIKE ?1 || '-%'",
             params![old, new],
         )?;
         for (table, column) in [
@@ -470,6 +475,7 @@ impl Store {
             ("sprint_issues", "issue_key"),
             ("events", "issue_key"),
             ("issue_key_aliases", "issue_key"),
+            ("recur_occurrences", "issue_key"),
         ] {
             transaction.execute(
                 &format!("UPDATE {table} SET {column} = ?2 || substr({column}, length(?1) + 1) WHERE {column} LIKE ?1 || '-%'"),
@@ -587,6 +593,10 @@ impl Store {
         )?;
         transaction.execute(
             "UPDATE issues SET issue_type = ?3 WHERE project_key = ?1 AND issue_type = ?2",
+            params![project, old, new],
+        )?;
+        transaction.execute(
+            "UPDATE recur_rules SET issue_type = ?3 WHERE project_key = ?1 AND issue_type = ?2",
             params![project, old, new],
         )?;
         transaction.execute(

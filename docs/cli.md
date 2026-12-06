@@ -14,6 +14,7 @@ The examples use a project with the key `DEMO`. They omit `--db`, so they act on
 - Projects: [`project`](#project), [`status`](#status), [`workflow`](#workflow)
 - Issues: [`create`](#create), [`show`](#show), [`edit`](#edit), [`transitions`](#transitions), [`transition`](#transition), [`comment`](#comment), [`link` and `unlink`](#link-and-unlink), [`undo`](#undo)
 - Queries: [`list`](#list), [`view`](#view), [`stats`](#stats), [`pick`](#pick)
+- Recurring issues: [`recur`](#recur)
 - Sprints: [`sprint`](#sprint)
 - Data: [`export`](#export), [`restore`](#restore), [`backup`](#backup), [`import`](#import), [`snapshot`](#snapshot), [`doctor`](#doctor)
 - Interactive and charts: [`tui`](#tui), [`render`](#render)
@@ -374,6 +375,41 @@ Matches issues whose key (or a former key) starts with `TEXT`, or whose summary 
 ```sh
 rs-tickets pick DEMO-
 rs-tickets pick host --limit 5
+```
+
+## recur
+
+Define schedules once and create the due issues with a daily job.
+
+```text
+rs-tickets recur add --project <PROJECT> <NAME> --summary <TEMPLATE> --type <TYPE>
+  [--parent <KEY>] [--priority <P>] [--label <L>]...
+  [--description <TEXT> | --description-file <PATH>] [--points <N>]
+  --every <daily|weekly|monthly> [--interval <N>] [--weekday <mon..sun>]
+  [--month-day <1..31>] [--duration <DAYS>] --from <DATE>
+  [--until <DATE>] [--horizon <DAYS>]
+rs-tickets recur list [--project <PROJECT>]
+rs-tickets recur show --project <PROJECT> <NAME>
+rs-tickets recur edit --project <PROJECT> <NAME> [the corresponding add options]
+rs-tickets recur pause|resume --project <PROJECT> <NAME>
+rs-tickets recur remove --project <PROJECT> <NAME> [--yes]
+rs-tickets recur run [--today <DATE>] [--dry-run] [--project <PROJECT>] [--rule <NAME>]
+```
+
+Daily schedules count `--interval` days from `--from`. Weekly schedules use `--weekday` (default: the weekday of `--from`) and count interval weeks from that week. Monthly schedules require `--month-day`; days beyond the end of a month are clamped to its last day. The default duration is 1 day for daily rules, 7 days for weekly rules, and the number of days in the first month for monthly rules; the chosen value is stored in the rule. `--duration` overrides it. Due dates are inclusive: `due = start + duration - 1`.
+
+`--horizon` defaults to 14 days. `run` creates every unrecorded occurrence through `today + horizon`, subject to `--from` and `--until`. An occurrence whose due date is before today is skipped without writing an occurrence row. It therefore remains skipped on later runs because it only becomes older. Created occurrence rows are permanent idempotency records: deleting or completing the issue does not make `run` recreate it. A run that creates issues is one undoable operation; undo removes exactly those issues and occurrence rows. `--dry-run` reports the same plan without changing the database.
+
+Summary and description templates accept `{n}`, zero-padded sequence numbers such as `{n:02}`, `{week}`, `{year}`, `{date}`, `{start}`, `{due}`, and `{month}`. Week is the two-digit ISO week. For weekly rules, year is the ISO week-based year; otherwise it is the calendar year. Write `{{` or `}}` for a literal brace. Unknown or unbalanced placeholders are rejected by `add` and `edit`.
+
+`list` shows the schedule, next occurrence, and pause state. `show` includes the next five dates with rendered summaries. `edit` changes only future generation and does not modify existing issues. `remove` keeps existing issues and changes nothing without `--yes`. Add, edit, pause, resume, remove, and a non-empty run are undoable.
+
+```sh
+rs-tickets recur add --project DEMO weekly-study \
+  --summary '[W{n:02}] Study {week}' --type Task --every weekly \
+  --weekday mon --duration 7 --from 2026-12-07 --horizon 14
+rs-tickets recur run --dry-run
+rs-tickets recur run
 ```
 
 ## sprint

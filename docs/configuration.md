@@ -105,6 +105,29 @@ Without `font`, `render` uses the first file that exists and parses in this plat
 
 If no candidate is usable, `render` fails, lists every path it tried, and asks you to set `[render] font` in `config.toml`. Missing glyphs in an otherwise valid font retain the renderer's existing fallback behavior.
 
+## Running `recur` daily
+
+`recur run` is designed for a once-per-day scheduler. It is idempotent, so rerunning it is safe. Ensure the scheduler can find both `rs-tickets` and the intended database; use an absolute `--db` path when it does not use the default data directory.
+
+Cron, every day at 06:00:
+
+```cron
+0 6 * * * rs-tickets --db /path/to/tickets.db recur run
+```
+
+launchd `ProgramArguments` for a daily calendar interval:
+
+```xml
+<key>ProgramArguments</key><array><string>/usr/local/bin/rs-tickets</string><string>--db</string><string>/path/to/tickets.db</string><string>recur</string><string>run</string></array>
+<key>StartCalendarInterval</key><dict><key>Hour</key><integer>6</integer><key>Minute</key><integer>0</integer></dict>
+```
+
+Windows Task Scheduler, every day at 06:00:
+
+```bat
+schtasks /Create /SC DAILY /ST 06:00 /TN "rs-tickets recur" /TR "rs-tickets --db C:\path\to\tickets.db recur run"
+```
+
 ## Environment variables
 
 | Variable | Meaning |

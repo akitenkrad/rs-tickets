@@ -77,6 +77,11 @@ fn documented_json_schema_key_lists_match_every_p5_contract() {
         "rs-tickets.projects/v1",
         "rs-tickets.backup/v1",
         "rs-tickets.sprint-membership/v1",
+        "rs-tickets.recur-rule/v1",
+        "rs-tickets.recur-rules/v1",
+        "rs-tickets.recur-show/v1",
+        "rs-tickets.recur-removed/v1",
+        "rs-tickets.recur-run/v1",
         "rs-tickets.operations/v1",
         "rs-tickets.undo/v1",
     ];

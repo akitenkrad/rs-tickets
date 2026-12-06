@@ -7,7 +7,7 @@ use rs_tickets::store::Store;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-const TABLES: [&str; 18] = [
+const TABLES: [&str; 20] = [
     "projects",
     "project_aliases",
     "issue_types",
@@ -26,6 +26,8 @@ const TABLES: [&str; 18] = [
     "operations",
     "import_raw",
     "views",
+    "recur_rules",
+    "recur_occurrences",
 ];
 
 fn schema(path: &Path) -> Vec<(String, String)> {
@@ -48,14 +50,14 @@ fn user_version(path: &Path) -> i64 {
 }
 
 #[test]
-fn empty_database_migrates_to_v4_with_every_table() {
+fn empty_database_migrates_to_v5_with_every_table() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
     File::create(&path).unwrap();
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 4);
+    assert_eq!(user_version(&path), 5);
     let actual = schema(&path).into_iter().map(|(name, _)| name).collect::<BTreeSet<_>>();
     for expected in TABLES {
         assert!(actual.contains(expected), "missing table {expected}: {actual:?}");
@@ -63,7 +65,7 @@ fn empty_database_migrates_to_v4_with_every_table() {
 }
 
 #[test]
-fn opening_v4_database_twice_is_idempotent() {
+fn opening_v5_database_twice_is_idempotent() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
 
@@ -71,12 +73,53 @@ fn opening_v4_database_twice_is_idempotent() {
     let first_schema = schema(&path);
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 4);
+    assert_eq!(user_version(&path), 5);
     assert_eq!(schema(&path), first_schema);
 }
 
 #[test]
-fn opening_v1_database_migrates_to_v4_without_losing_existing_data() {
+fn opening_v4_database_migrates_to_v5_without_losing_data() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("tickets.db");
+    let connection = Connection::open(&path).unwrap();
+    connection.execute_batch(include_str!("../../src/store/schema_v1.sql")).unwrap();
+    connection.execute_batch(include_str!("../../src/store/schema_v2.sql")).unwrap();
+    connection.execute_batch(include_str!("../../src/store/schema_v3.sql")).unwrap();
+    connection.execute_batch(include_str!("../../src/store/schema_v4.sql")).unwrap();
+    connection.pragma_update(None, "user_version", 4).unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects(key, name, created_at) VALUES ('DEMO', 'Kept', '2026-12-02T03:04:05.678Z')",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+
+    drop(Store::open(&path).unwrap());
+
+    assert_eq!(user_version(&path), 5);
+    let connection = Connection::open(path).unwrap();
+    assert_eq!(
+        connection
+            .query_row("SELECT name FROM projects WHERE key='DEMO'", [], |row| row.get::<_, String>(0))
+            .unwrap(),
+        "Kept"
+    );
+    for table in ["recur_rules", "recur_occurrences"] {
+        assert!(
+            connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                    [table],
+                    |row| row.get::<_, bool>(0)
+                )
+                .unwrap()
+        );
+    }
+}
+
+#[test]
+fn opening_v1_database_migrates_to_v5_without_losing_existing_data() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
     let connection = Connection::open(&path).unwrap();
@@ -92,7 +135,7 @@ fn opening_v1_database_migrates_to_v4_without_losing_existing_data() {
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 4);
+    assert_eq!(user_version(&path), 5);
     let connection = Connection::open(&path).unwrap();
     assert_eq!(
         connection
@@ -113,7 +156,7 @@ fn opening_v1_database_migrates_to_v4_without_losing_existing_data() {
 }
 
 #[test]
-fn opening_v2_database_migrates_to_v4_and_keeps_legacy_events() {
+fn opening_v2_database_migrates_to_v5_and_keeps_legacy_events() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
     let connection = Connection::open(&path).unwrap();
@@ -130,7 +173,7 @@ fn opening_v2_database_migrates_to_v4_and_keeps_legacy_events() {
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 4);
+    assert_eq!(user_version(&path), 5);
     let connection = Connection::open(&path).unwrap();
     assert_eq!(
         connection
@@ -193,6 +236,6 @@ fn concurrent_opens_of_a_v2_database_all_succeed() {
         for handle in handles {
             handle.join().unwrap().unwrap();
         }
-        assert_eq!(user_version(&path), 4);
+        assert_eq!(user_version(&path), 5);
     }
 }

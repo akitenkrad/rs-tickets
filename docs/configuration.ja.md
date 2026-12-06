@@ -105,6 +105,29 @@ TUI の設定画面（`4`）で `[tui] editor` を編集できます．既存の
 
 どの候補も使えない場合，`render` は確認した全パスを列挙し，`config.toml` に `[render] font` を設定するよう示して失敗します．有効なフォントに収録されていない文字の扱いは従来どおりです．
 
+## `recur` を毎日実行する
+
+`recur run` は，1日1回のスケジューラーから実行するためのコマンドです．重複を防ぐため，再実行しても安全です．スケジューラーから `rs-tickets` と対象 DB を見つけられるようにしてください．既定のデータディレクトリを使わない場合は，`--db` に絶対パスを指定します．
+
+毎日 06:00 に実行する cron:
+
+```cron
+0 6 * * * rs-tickets --db /path/to/tickets.db recur run
+```
+
+毎日実行する launchd の `ProgramArguments` と時刻:
+
+```xml
+<key>ProgramArguments</key><array><string>/usr/local/bin/rs-tickets</string><string>--db</string><string>/path/to/tickets.db</string><string>recur</string><string>run</string></array>
+<key>StartCalendarInterval</key><dict><key>Hour</key><integer>6</integer><key>Minute</key><integer>0</integer></dict>
+```
+
+毎日 06:00 に実行する Windows Task Scheduler:
+
+```bat
+schtasks /Create /SC DAILY /ST 06:00 /TN "rs-tickets recur" /TR "rs-tickets --db C:\path\to\tickets.db recur run"
+```
+
 ## 環境変数
 
 | 変数 | 意味 |
