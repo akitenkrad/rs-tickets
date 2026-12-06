@@ -154,4 +154,4 @@ exclude = [".obsidian", ".trash", "node_modules"]
 opener = ""
 ```
 
-`vault_name` は wikilink の URI 生成，`vault_path` は frontmatter の再帰的な逆引きに使います．`vault_path` の `~` は展開します．上記の `frontmatter_keys` と `exclude` が既定値です．`exclude` とは別に，名前が `.` で始まるディレクトリには常に降りません．`opener` が空なら OS 既定を使います．`RS_TICKETS_OPENER` は設定より優先し，URI を 1 引数で受け取ります．この節がなくても，説明欄にある既存の `obsidian://` URI は開けます．wikilink は表示しますが，開く URI は作りません．
+`vault_name` は wikilink の URI 生成，`vault_path` は frontmatter の再帰的な逆引きに使います．`vault_path` の `~` は展開します．上記の `frontmatter_keys` と `exclude` が既定値です．`exclude` とは別に，名前が `.` で始まるディレクトリには常に降りません．`opener` が空なら OS 既定（macOS は `open`，Linux は `xdg-open`，Windows は `explorer`）を使います．opener はシェルを通さずに直接起動し，渡すのは空白・制御文字・引用符を含まない `obsidian://` の URI だけです．`RS_TICKETS_OPENER` は設定より優先し，URI を 1 引数で受け取ります．この節がなくても，説明欄にある既存の `obsidian://` URI は開けます．wikilink は表示しますが，開く URI は作りません．

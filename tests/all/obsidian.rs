@@ -362,3 +362,18 @@ fn markdown_link_parenthesis_is_not_part_of_the_uri() {
         ]
     );
 }
+
+#[test]
+fn opener_refuses_uris_that_are_not_plain_obsidian_uris() {
+    use rs_tickets::obsidian::validate_uri;
+    assert!(validate_uri("obsidian://open?vault=Demo&file=Plans%2FRoadmap").is_ok());
+    for bad in [
+        "https://example.com",
+        "-a Calculator",
+        "obsidian://open?vault=Demo&file=x\" & calc",
+        "obsidian://open?vault=Demo&file=a b",
+        "obsidian://open?vault=Demo&file=a\nb",
+    ] {
+        assert!(validate_uri(bad).is_err(), "{bad:?} should be refused");
+    }
+}

@@ -118,7 +118,24 @@ pub fn issue_notes(store: &Store, config: &ObsidianConfig, key: &str) -> AppResu
     Ok(IssueNotes { key, notes })
 }
 
+/// Accepts only `obsidian://` URIs with no whitespace, control characters or quotes, so the
+/// value handed to the opener can neither smuggle extra arguments nor start with an option.
+pub fn validate_uri(uri: &str) -> AppResult<()> {
+    let safe = uri.starts_with("obsidian://")
+        && !uri
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control() || "\"'`".contains(character));
+    if safe {
+        Ok(())
+    } else {
+        Err(AppError::Invalid(format!(
+            "refusing to open a note URI that is not a plain obsidian:// URI: {uri:?}"
+        )))
+    }
+}
+
 pub fn open_uri(uri: &str, configured_opener: Option<&str>) -> AppResult<()> {
+    validate_uri(uri)?;
     let environment = std::env::var("RS_TICKETS_OPENER").ok();
     let configured = environment.as_deref().or(configured_opener).filter(|value| !value.trim().is_empty());
     let (program, arguments): (&str, Vec<&str>) = if let Some(command) = configured {
@@ -128,7 +145,8 @@ pub fn open_uri(uri: &str, configured_opener: Option<&str>) -> AppResult<()> {
     } else if cfg!(target_os = "macos") {
         ("open", Vec::new())
     } else if cfg!(target_os = "windows") {
-        ("cmd", vec!["/C", "start", ""])
+        // No shell: `cmd /C start` would treat `&` in the URI as a command separator.
+        ("explorer", Vec::new())
     } else {
         ("xdg-open", Vec::new())
     };
