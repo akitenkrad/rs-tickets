@@ -22,13 +22,15 @@
 Rust ツールチェーンが必要です．
 
 ```sh
-cargo install --locked --path .
+cargo install rs-tickets --locked
 ```
+
+このリポジトリを clone した場所から入れるときは，`cargo install --locked --path .` を使います．
 
 Jira Cloud からの取得と照合を含める場合は，任意のフィーチャーを有効にします．
 
 ```sh
-cargo install rs-tickets --features jira-import
+cargo install rs-tickets --locked --features jira-import
 ```
 
 ## クイックスタート

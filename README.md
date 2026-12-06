@@ -22,13 +22,15 @@
 Requires a Rust toolchain.
 
 ```sh
-cargo install --locked --path .
+cargo install rs-tickets --locked
 ```
+
+From a clone of this repository, use `cargo install --locked --path .` instead.
 
 To include Jira Cloud fetching and verification, enable the optional feature:
 
 ```sh
-cargo install rs-tickets --features jira-import
+cargo install rs-tickets --locked --features jira-import
 ```
 
 ## Quick start
