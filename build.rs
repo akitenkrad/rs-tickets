@@ -11,6 +11,13 @@ fn main() {
 }
 
 fn git_hash(manifest_dir: &Path) -> String {
+    // A crate built from crates.io is not a git checkout, but `cargo package`
+    // records the commit it was packaged from in `.cargo_vcs_info.json`.
+    let vcs_info = manifest_dir.join(".cargo_vcs_info.json");
+    println!("cargo:rerun-if-changed={}", vcs_info.display());
+    if let Some(hash) = fs::read_to_string(&vcs_info).ok().as_deref().and_then(packaged_hash) {
+        return hash;
+    }
     let output = Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
         .current_dir(manifest_dir)
@@ -22,6 +29,14 @@ fn git_hash(manifest_dir: &Path) -> String {
         }
         _ => "unknown".to_owned(),
     }
+}
+
+/// Reads `"sha1": "<40 hex>"` from `.cargo_vcs_info.json` without a JSON parser.
+fn packaged_hash(contents: &str) -> Option<String> {
+    let after_key = &contents[contents.find("\"sha1\"")? + "\"sha1\"".len()..];
+    let value = after_key.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let sha = &value[..value.find('"')?];
+    (sha.len() >= 7 && sha.chars().all(|c| c.is_ascii_hexdigit())).then(|| sha[..7].to_owned())
 }
 
 fn emit_git_rerun_paths(manifest_dir: &Path) {
