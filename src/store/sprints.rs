@@ -12,6 +12,7 @@ use crate::error::{AppError, AppResult};
 
 use super::Store;
 use super::issues::IssueView;
+use super::operations::{StoredSprint, StoredSprintMembership, insert_operation};
 use super::projects::ensure_project;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -152,7 +153,19 @@ impl Store {
             params![input.project, name, start.to_string(), end.to_string(), goal, now],
         )?;
         let id = transaction.last_insert_rowid();
-        insert_sprint_event(&transaction, &now, actor, None, id, "sprint_created", None, None, Some(&id.to_string()))?;
+        let operation_id = insert_operation(&transaction, &now, actor, "sprint_create", &format!("sprint create {name}"))?;
+        insert_sprint_event(
+            &transaction,
+            operation_id,
+            &now,
+            actor,
+            None,
+            id,
+            "sprint_created",
+            None,
+            None,
+            Some(&id.to_string()),
+        )?;
         transaction.commit()?;
         self.sprint(id, false)
     }
@@ -180,12 +193,29 @@ impl Store {
             ("end", old.end.as_deref(), end.as_deref()),
             ("goal", Some(old.goal.as_str()), Some(goal.as_str())),
         ];
+        let changes = changes.into_iter().filter(|(_, before, after)| before != after).collect::<Vec<_>>();
+        if changes.is_empty() {
+            transaction.commit()?;
+            return self.sprint(id, false);
+        }
+        let operation_id = insert_operation(&transaction, &now, actor, "sprint_edit", &format!("sprint edit {}", old.name))?;
         transaction.execute(
             "UPDATE sprints SET name = ?2, start_date = ?3, end_date = ?4, goal = ?5 WHERE id = ?1",
             params![id, name, start, end, goal],
         )?;
-        for (field, before, after) in changes.into_iter().filter(|(_, before, after)| before != after) {
-            insert_sprint_event(&transaction, &now, actor, None, id, "sprint_changed", Some(field), before, after)?;
+        for (field, before, after) in changes {
+            insert_sprint_event(
+                &transaction,
+                operation_id,
+                &now,
+                actor,
+                None,
+                id,
+                "sprint_changed",
+                Some(field),
+                before,
+                after,
+            )?;
         }
         transaction.commit()?;
         self.sprint(id, false)
@@ -217,12 +247,14 @@ impl Store {
         let effective_start = sprint.start.as_deref().map(parse_date).transpose()?.unwrap_or(today_date);
         let end = sprint.end.as_deref().map(parse_date).transpose()?;
         validate_date_order(Some(effective_start), end)?;
+        let operation_id = insert_operation(&transaction, &now, actor, "sprint_start", &format!("sprint start {}", sprint.name))?;
         transaction.execute(
             "UPDATE sprints SET state = 'active', start_date = COALESCE(start_date, ?2) WHERE id = ?1",
             params![id, today],
         )?;
         insert_sprint_event(
             &transaction,
+            operation_id,
             &now,
             actor,
             None,
@@ -232,6 +264,20 @@ impl Store {
             Some("future"),
             Some("active"),
         )?;
+        if sprint.start.is_none() {
+            insert_sprint_event(
+                &transaction,
+                operation_id,
+                &now,
+                actor,
+                None,
+                id,
+                "sprint_changed",
+                Some("start"),
+                None,
+                Some(&today),
+            )?;
+        }
         transaction.commit()?;
         self.sprint(id, false)
     }
@@ -254,8 +300,16 @@ impl Store {
             params![sprint.project, name, start.to_string(), end.to_string(), now],
         )?;
         let new_id = transaction.last_insert_rowid();
+        let operation_id = insert_operation(
+            &transaction,
+            &now,
+            actor,
+            "sprint_complete",
+            &format!("sprint complete {} → {name}", sprint.name),
+        )?;
         insert_sprint_event(
             &transaction,
+            operation_id,
             &now,
             actor,
             None,
@@ -266,7 +320,7 @@ impl Store {
             Some(&new_id.to_string()),
         )?;
         let target = raw_sprint(&transaction, new_id)?;
-        close_sprint(&transaction, &sprint, Some(&target), &now, actor)?;
+        close_sprint(&transaction, &sprint, Some(&target), operation_id, &now, actor)?;
         transaction.commit()?;
         Ok((self.sprint(id, false)?, self.sprint(new_id, false)?))
     }
@@ -296,7 +350,15 @@ impl Store {
             }
             Some(target)
         };
-        close_sprint(&transaction, &sprint, target.as_ref(), &now, actor)?;
+        let target_name = target.as_ref().map_or("backlog", |value| value.name.as_str());
+        let operation_id = insert_operation(
+            &transaction,
+            &now,
+            actor,
+            "sprint_complete",
+            &format!("sprint complete {} → {target_name}", sprint.name),
+        )?;
+        close_sprint(&transaction, &sprint, target.as_ref(), operation_id, &now, actor)?;
         transaction.commit()?;
         self.sprint(id, false)
     }
@@ -327,9 +389,34 @@ impl Store {
         let returned_to_backlog = statement.query_map([id], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
         drop(statement);
         let old_id = id.to_string();
+        let memberships = transaction
+            .prepare("SELECT id, issue_key, added_at, removed_at FROM sprint_issues WHERE sprint_id = ?1 ORDER BY id")?
+            .query_map([id], |row| {
+                Ok(StoredSprintMembership {
+                    id: row.get(0)?,
+                    issue_key: row.get(1)?,
+                    added_at: row.get(2)?,
+                    removed_at: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let stored = serde_json::to_string(&StoredSprint {
+            id: sprint.id,
+            project: sprint.project.clone(),
+            name: sprint.name.clone(),
+            state: sprint.state.clone(),
+            start: sprint.start.clone(),
+            end: sprint.end.clone(),
+            goal: sprint.goal.clone(),
+            created: sprint.created.clone(),
+            completed: sprint.completed.clone(),
+            memberships,
+        })?;
+        let operation_id = insert_operation(&transaction, &now, actor, "sprint_delete", &format!("sprint delete {}", sprint.name))?;
         for issue_key in &returned_to_backlog {
             insert_sprint_event(
                 &transaction,
+                operation_id,
                 &now,
                 actor,
                 Some(issue_key),
@@ -340,7 +427,30 @@ impl Store {
                 Some("backlog"),
             )?;
         }
-        insert_sprint_event(&transaction, &now, actor, None, id, "sprint_deleted", None, Some(&sprint.name), None)?;
+        insert_sprint_event(
+            &transaction,
+            operation_id,
+            &now,
+            actor,
+            None,
+            id,
+            "sprint_snapshot",
+            None,
+            Some(&stored),
+            None,
+        )?;
+        insert_sprint_event(
+            &transaction,
+            operation_id,
+            &now,
+            actor,
+            None,
+            id,
+            "sprint_deleted",
+            None,
+            Some(&sprint.name),
+            None,
+        )?;
         transaction.execute("DELETE FROM sprint_issues WHERE sprint_id = ?1", [id])?;
         transaction.execute("DELETE FROM sprints WHERE id = ?1", [id])?;
         transaction.commit()?;
@@ -365,6 +475,7 @@ impl Store {
         for issue_key in &issue_keys {
             validate_movable_issue(&transaction, issue_key, &sprint.project)?;
         }
+        let mut operation_id = None;
         for issue_key in &issue_keys {
             let current = open_sprint_for_issue(&transaction, issue_key)?;
             if current == Some(id) {
@@ -380,9 +491,24 @@ impl Store {
                 "INSERT INTO sprint_issues(sprint_id, issue_key, added_at) VALUES (?1, ?2, ?3)",
                 params![id, issue_key, now],
             )?;
+            let operation_id = match operation_id {
+                Some(value) => value,
+                None => {
+                    let value = insert_operation(
+                        &transaction,
+                        &now,
+                        actor,
+                        "sprint_add",
+                        &format!("sprint add {} issue(s) to {}", issue_keys.len(), sprint.name),
+                    )?;
+                    operation_id = Some(value);
+                    value
+                }
+            };
             let old_value = current.map_or_else(|| "backlog".to_owned(), |old| old.to_string());
             insert_sprint_event(
                 &transaction,
+                operation_id,
                 &now,
                 actor,
                 Some(issue_key),
@@ -392,6 +518,9 @@ impl Store {
                 Some(&old_value),
                 Some(&id.to_string()),
             )?;
+            if let Some(old_id) = current {
+                insert_sprint_event(&transaction, operation_id, &now, actor, None, old_id, "sprint_touched", None, None, None)?;
+            }
         }
         transaction.commit()?;
         self.sprint(id, true)
@@ -405,6 +534,7 @@ impl Store {
             validate_level_zero(&transaction, issue_key)?;
         }
         let mut removed = Vec::new();
+        let mut operation_id = None;
         for issue_key in &issue_keys {
             let Some(old_id) = open_sprint_for_issue(&transaction, issue_key)? else {
                 continue;
@@ -413,8 +543,23 @@ impl Store {
                 "UPDATE sprint_issues SET removed_at = ?3 WHERE sprint_id = ?1 AND issue_key = ?2 AND removed_at IS NULL",
                 params![old_id, issue_key, now],
             )?;
+            let operation_id = match operation_id {
+                Some(value) => value,
+                None => {
+                    let value = insert_operation(
+                        &transaction,
+                        &now,
+                        actor,
+                        "sprint_remove",
+                        &format!("sprint remove {} issue(s)", issue_keys.len()),
+                    )?;
+                    operation_id = Some(value);
+                    value
+                }
+            };
             insert_sprint_event(
                 &transaction,
+                operation_id,
                 &now,
                 actor,
                 Some(issue_key),
@@ -685,6 +830,7 @@ fn open_sprint_for_issue(connection: &Connection, key: &str) -> AppResult<Option
 #[allow(clippy::too_many_arguments)]
 fn insert_sprint_event(
     transaction: &Transaction<'_>,
+    operation_id: i64,
     at: &str,
     actor: &str,
     issue_key: Option<&str>,
@@ -695,8 +841,9 @@ fn insert_sprint_event(
     new: Option<&str>,
 ) -> AppResult<()> {
     transaction.execute(
-        "INSERT INTO events(at, actor, issue_key, sprint_id, kind, field, old_value, new_value) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![at, actor, issue_key, sprint_id, kind, field, old, new],
+        "INSERT INTO events(at, actor, issue_key, sprint_id, kind, field, old_value, new_value, operation_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![at, actor, issue_key, sprint_id, kind, field, old, new, operation_id],
     )?;
     Ok(())
 }
@@ -859,8 +1006,18 @@ fn json_id(value: &Value) -> Option<String> {
 }
 
 /// Moves the sprint's open issues to `target` (or the backlog) and closes it, inside `transaction`.
-fn close_sprint(transaction: &rusqlite::Transaction<'_>, sprint: &RawSprint, target: Option<&RawSprint>, now: &str, actor: &str) -> AppResult<()> {
+fn close_sprint(
+    transaction: &rusqlite::Transaction<'_>,
+    sprint: &RawSprint,
+    target: Option<&RawSprint>,
+    operation_id: i64,
+    now: &str,
+    actor: &str,
+) -> AppResult<()> {
     let id = sprint.id;
+    if let Some(target) = target {
+        insert_sprint_event(transaction, operation_id, now, actor, None, target.id, "sprint_touched", None, None, None)?;
+    }
     let mut statement = transaction.prepare(
         "SELECT si.issue_key
          FROM sprint_issues si
@@ -889,6 +1046,7 @@ fn close_sprint(transaction: &rusqlite::Transaction<'_>, sprint: &RawSprint, tar
         };
         insert_sprint_event(
             transaction,
+            operation_id,
             now,
             actor,
             Some(&issue_key),
@@ -902,6 +1060,7 @@ fn close_sprint(transaction: &rusqlite::Transaction<'_>, sprint: &RawSprint, tar
     transaction.execute("UPDATE sprints SET state = 'closed', completed_at = ?2 WHERE id = ?1", params![id, now])?;
     insert_sprint_event(
         transaction,
+        operation_id,
         now,
         actor,
         None,

@@ -11,6 +11,7 @@ use crate::markdown::notes::extract_note_links;
 use crate::model::{self, LinkType, REQUIRED_FIELD_ORDER};
 
 use super::Store;
+use super::operations::{StoredLink, insert_operation};
 use super::projects::{ensure_project, resolve_issue_type, status};
 use super::sprints::{SprintReference, issue_sprints};
 
@@ -190,6 +191,7 @@ impl Store {
             .ok_or_else(|| AppError::Workflow(format!("project {} has no new status", input.project)))?;
         let seq: i64 = transaction.query_row("SELECT next_seq FROM projects WHERE key = ?1", [&input.project], |row| row.get(0))?;
         let key = format!("{}-{seq}", input.project);
+        let operation_id = insert_operation(&transaction, &now, actor, "create", &format!("create {key}"))?;
         transaction.execute("UPDATE projects SET next_seq = next_seq + 1 WHERE key = ?1", [&input.project])?;
         transaction.execute(
             "INSERT INTO issues(key, project_key, seq, issue_type, parent_key, summary, description_md, status, priority, start_date, due_date, story_points, created_at, updated_at)
@@ -214,7 +216,17 @@ impl Store {
         for label in labels {
             transaction.execute("INSERT INTO labels(issue_key, label) VALUES (?1, ?2)", params![key, label])?;
         }
-        insert_event(&transaction, &now, actor, &key, EventSpec::new("created").with_new(&input.summary))?;
+        insert_event(
+            &transaction,
+            operation_id,
+            &now,
+            actor,
+            &key,
+            EventSpec::new("created").with_new(&input.summary),
+        )?;
+        if let Some(parent) = input.parent.as_deref() {
+            insert_event(&transaction, operation_id, &now, actor, parent, EventSpec::new("issue_touched"))?;
+        }
         transaction.commit()?;
         self.issue(&key, false, false)
     }
@@ -354,6 +366,7 @@ impl Store {
             transaction.commit()?;
             return self.issue(&key, false, false);
         }
+        let operation_id = insert_operation(&transaction, &now, actor, "edit", &format!("edit {key}"))?;
         transaction.execute(
             "UPDATE issues SET issue_type = ?2, parent_key = ?3, summary = ?4, description_md = ?5, priority = ?6,
              start_date = ?7, due_date = ?8, story_points = ?9, updated_at = ?10, version = version + 1 WHERE key = ?1",
@@ -362,6 +375,7 @@ impl Store {
         for (field, old_value, new_value) in &changes {
             insert_event(
                 &transaction,
+                operation_id,
                 &now,
                 actor,
                 &key,
@@ -374,6 +388,7 @@ impl Store {
             transaction.execute("INSERT INTO labels(issue_key, label) VALUES (?1, ?2)", params![key, label])?;
             insert_event(
                 &transaction,
+                operation_id,
                 &now,
                 actor,
                 &key,
@@ -384,11 +399,15 @@ impl Store {
             transaction.execute("DELETE FROM labels WHERE issue_key = ?1 AND label = ?2", params![key, label])?;
             insert_event(
                 &transaction,
+                operation_id,
                 &now,
                 actor,
                 &key,
                 EventSpec::new("label_removed").with_field("labels").with_old(label),
             )?;
+        }
+        for parent_key in [old.parent.as_deref(), parent.as_deref()].into_iter().flatten().collect::<BTreeSet<_>>() {
+            insert_event(&transaction, operation_id, &now, actor, parent_key, EventSpec::new("issue_touched"))?;
         }
         transaction.commit()?;
         self.issue(&key, false, false)
@@ -440,7 +459,11 @@ impl Store {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let key = resolve_issue_key(&transaction, key)?;
         let plan = plan_transition(&transaction, &key, requested_status, if_version)?;
-        apply_transition(&transaction, plan, &now, actor)?;
+        if plan.new_status != plan.old.status {
+            let summary = format!("transition {} → {}", plan.old.key, plan.new_status);
+            let operation_id = insert_operation(&transaction, &now, actor, "transition", &summary)?;
+            apply_transition(&transaction, plan, operation_id, &now, actor)?;
+        }
         transaction.commit()?;
         self.issue(&key, false, false)
     }
@@ -461,14 +484,29 @@ impl Store {
         } else {
             Vec::new()
         };
+        if parent_plan.new_status == parent_plan.old.status {
+            transaction.commit()?;
+            return Ok((self.issue(&key, false, false)?, Vec::new()));
+        }
+        let summary = if descendants.is_empty() {
+            format!("transition {} → {}", parent_plan.old.key, parent_plan.new_status)
+        } else {
+            format!(
+                "transition {} → {} (+{} children)",
+                parent_plan.old.key,
+                parent_plan.new_status,
+                descendants.len()
+            )
+        };
+        let operation_id = insert_operation(&transaction, &now, actor, "transition", &summary)?;
         let mut completed_keys = Vec::with_capacity(descendants.len());
         for (descendant_key, _) in descendants {
             let plan = plan_transition(&transaction, &descendant_key, requested_status, None)?;
-            if apply_transition(&transaction, plan, &now, actor)? {
+            if apply_transition(&transaction, plan, operation_id, &now, actor)? {
                 completed_keys.push(descendant_key);
             }
         }
-        apply_transition(&transaction, parent_plan, &now, actor)?;
+        apply_transition(&transaction, parent_plan, operation_id, &now, actor)?;
         transaction.commit()?;
         Ok((self.issue(&key, false, false)?, completed_keys))
     }
@@ -483,12 +521,13 @@ impl Store {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let issue = raw_issue(&transaction, &key)?;
         check_version(&issue, if_version)?;
+        let operation_id = insert_operation(&transaction, &now, actor, "comment", &format!("comment {key}"))?;
         transaction.execute(
             "INSERT INTO comments(issue_key, body_md, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
             params![key, body, now],
         )?;
         let id = transaction.last_insert_rowid().to_string();
-        insert_event(&transaction, &now, actor, &key, EventSpec::new("commented").with_new(&id))?;
+        insert_event(&transaction, operation_id, &now, actor, &key, EventSpec::new("commented").with_new(&id))?;
         transaction.commit()?;
         self.issue(&key, true, false)
     }
@@ -508,6 +547,13 @@ impl Store {
         } else {
             (&key, &other)
         };
+        let existing_created = transaction
+            .query_row(
+                "SELECT created_at FROM links WHERE link_type = ?1 AND source_key = ?2 AND target_key = ?3",
+                params![link_type.database_name(), source, target],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
         let changed = if add {
             transaction.execute(
                 "INSERT OR IGNORE INTO links(link_type, source_key, target_key, created_at) VALUES (?1, ?2, ?3, ?4)",
@@ -520,15 +566,50 @@ impl Store {
             )?
         };
         if changed > 0 {
+            let stored = StoredLink {
+                link_type: link_type.database_name().to_owned(),
+                source_key: source.to_owned(),
+                target_key: target.to_owned(),
+                created_at: existing_created.unwrap_or_else(|| now.clone()),
+            };
+            let stored = serde_json::to_string(&stored)?;
             let description = format!("{} {other}", link_type.outward_verb());
+            let operation_id = insert_operation(
+                &transaction,
+                &now,
+                actor,
+                if add { "link" } else { "unlink" },
+                &format!("{} {key} {} {other}", if add { "link" } else { "unlink" }, link_type.outward_verb()),
+            )?;
             insert_event(
                 &transaction,
+                operation_id,
                 &now,
                 actor,
                 &key,
                 EventSpec::new(if add { "linked" } else { "unlinked" })
                     .with_field(link_type.database_name())
                     .with_values(if add { None } else { Some(&description) }, if add { Some(&description) } else { None }),
+            )?;
+            insert_event(
+                &transaction,
+                operation_id,
+                &now,
+                actor,
+                &key,
+                EventSpec::new("link_snapshot")
+                    .with_field(link_type.database_name())
+                    .with_values(if add { None } else { Some(&stored) }, if add { Some(&stored) } else { None }),
+            )?;
+            insert_event(
+                &transaction,
+                operation_id,
+                &now,
+                actor,
+                &other,
+                EventSpec::new("link_snapshot")
+                    .with_field(link_type.database_name())
+                    .with_values(if add { None } else { Some(&stored) }, if add { Some(&stored) } else { None }),
             )?;
         }
         transaction.commit()?;
@@ -645,7 +726,7 @@ fn plan_transition(connection: &Connection, key: &str, requested_status: &str, i
     })
 }
 
-fn apply_transition(transaction: &Transaction<'_>, plan: TransitionPlan, now: &str, actor: &str) -> AppResult<bool> {
+fn apply_transition(transaction: &Transaction<'_>, plan: TransitionPlan, operation_id: i64, now: &str, actor: &str) -> AppResult<bool> {
     if plan.new_status == plan.old.status {
         return Ok(false);
     }
@@ -660,6 +741,7 @@ fn apply_transition(transaction: &Transaction<'_>, plan: TransitionPlan, now: &s
     )?;
     insert_event(
         transaction,
+        operation_id,
         now,
         actor,
         &plan.old.key,
@@ -667,6 +749,18 @@ fn apply_transition(transaction: &Transaction<'_>, plan: TransitionPlan, now: &s
             .with_field("status")
             .with_values(Some(&plan.old.status), Some(&plan.new_status)),
     )?;
+    if plan.old.resolved.as_deref() != resolved.as_deref() {
+        insert_event(
+            transaction,
+            operation_id,
+            now,
+            actor,
+            &plan.old.key,
+            EventSpec::new("field_changed")
+                .with_field("resolved_at")
+                .with_values(plan.old.resolved.as_deref(), resolved.as_deref()),
+        )?;
+    }
     Ok(true)
 }
 
@@ -838,10 +932,11 @@ impl<'a> EventSpec<'a> {
     }
 }
 
-fn insert_event(transaction: &Transaction<'_>, at: &str, actor: &str, issue_key: &str, event: EventSpec<'_>) -> AppResult<()> {
+fn insert_event(transaction: &Transaction<'_>, operation_id: i64, at: &str, actor: &str, issue_key: &str, event: EventSpec<'_>) -> AppResult<()> {
     transaction.execute(
-        "INSERT INTO events(at, actor, issue_key, kind, field, old_value, new_value) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![at, actor, issue_key, event.kind, event.field, event.old, event.new],
+        "INSERT INTO events(at, actor, issue_key, kind, field, old_value, new_value, operation_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![at, actor, issue_key, event.kind, event.field, event.old, event.new, operation_id],
     )?;
     Ok(())
 }

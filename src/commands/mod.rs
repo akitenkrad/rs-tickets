@@ -237,6 +237,48 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
         }
         Command::Link(arguments) => change_link(store, arguments, true, actor, json, lang),
         Command::Unlink(arguments) => change_link(store, arguments, false, actor, json, lang),
+        Command::Undo(arguments) => {
+            if arguments.list {
+                let operations = store.operations(arguments.limit)?;
+                if json {
+                    output::json_line(&operations)
+                } else {
+                    Ok(format_operations(&operations.operations, lang))
+                }
+            } else {
+                let result = if arguments.yes {
+                    store.undo(arguments.id, actor)?
+                } else {
+                    store.undo_preview(arguments.id)?
+                };
+                if json {
+                    output::json_line(&result)
+                } else if result.undone {
+                    Ok(match lang {
+                        Lang::En => format!("Undid operation {}: {}", result.operation.id, result.operation.summary),
+                        Lang::Ja => format!(
+                            "操作 {} を取り消しました：{}",
+                            result.operation.id,
+                            i18n::operation_summary(lang, &result.operation.summary)
+                        ),
+                    })
+                } else {
+                    Ok(match lang {
+                        Lang::En => format!(
+                            "Would undo operation {}: {} ({} issues, {} sprints). Re-run with --yes.",
+                            result.operation.id,
+                            i18n::operation_summary(lang, &result.operation.summary),
+                            result.affected_issues,
+                            result.affected_sprints
+                        ),
+                        Lang::Ja => format!(
+                            "操作 {} を取り消します：{}（課題 {} 件，スプリント {} 件）．実行するには --yes を付けてください．",
+                            result.operation.id, result.operation.summary, result.affected_issues, result.affected_sprints
+                        ),
+                    })
+                }
+            }
+        }
         Command::Status(arguments) => match arguments.command {
             StatusCommand::Add {
                 key,
@@ -599,6 +641,7 @@ pub fn writes_database(command: &Command) -> bool {
         | Command::Comment(_)
         | Command::Link(_)
         | Command::Unlink(_)
+        | Command::Undo(crate::cli::UndoArgs { yes: true, .. })
         | Command::Status(_)
         | Command::Workflow(_)
         | Command::Restore { .. } => true,
@@ -618,10 +661,42 @@ pub fn writes_database(command: &Command) -> bool {
         | Command::Pick(_)
         | Command::Export(_)
         | Command::Backup(_)
+        | Command::Undo(_)
         | Command::Snapshot(_)
         | Command::Render(_)
         | Command::Tui(_) => false,
     }
+}
+
+fn format_operations(operations: &[crate::store::operations::OperationView], lang: Lang) -> String {
+    use chrono::{DateTime, Local};
+
+    let mut lines = vec![match lang {
+        Lang::En => "ID  Time  Actor  Summary  State".to_owned(),
+        Lang::Ja => "ID  時刻  実行者  概要  状態".to_owned(),
+    }];
+    for operation in operations {
+        let at = DateTime::parse_from_rfc3339(&operation.at)
+            .map(|value| value.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_else(|_| operation.at.clone());
+        let state = match (lang, operation.undone, operation.undoable) {
+            (Lang::En, true, _) => "undone",
+            (Lang::En, false, true) => "undoable",
+            (Lang::En, false, false) => "not undoable",
+            (Lang::Ja, true, _) => "取消済み",
+            (Lang::Ja, false, true) => "取消可能",
+            (Lang::Ja, false, false) => "取消不可",
+        };
+        lines.push(format!(
+            "{}  {}  {}  {}  {}",
+            operation.id,
+            at,
+            operation.actor,
+            i18n::operation_summary(lang, &operation.summary),
+            state
+        ));
+    }
+    lines.join("\n")
 }
 
 fn text_argument(value: Option<String>, file: Option<&Path>) -> AppResult<Option<String>> {

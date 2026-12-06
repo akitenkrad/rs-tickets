@@ -759,8 +759,8 @@ fn footer_headings_are_padded_and_pairs_line_up_across_rows() {
     let issue = find_ascii(&buffer, width, first, "Issue").unwrap();
     let general = find_ascii(&buffer, width, second, "General").unwrap();
     assert_eq!(issue, general);
-    assert_eq!(find_ascii(&buffer, width, first, " Enter "), find_ascii(&buffer, width, second, " r "));
-    assert_eq!(find_ascii(&buffer, width, first, " m "), find_ascii(&buffer, width, second, " ? "));
+    assert_eq!(find_ascii(&buffer, width, first, " Enter "), find_ascii(&buffer, width, second, " u "));
+    assert_eq!(find_ascii(&buffer, width, first, " m "), find_ascii(&buffer, width, second, " r "));
 }
 
 #[test]

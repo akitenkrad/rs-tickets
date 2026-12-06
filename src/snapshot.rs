@@ -130,8 +130,8 @@ pub fn write(store: &Store, path: &Path) -> AppResult<Snapshot> {
 pub fn build(store: &Store) -> AppResult<Snapshot> {
     let now = clock::now()?;
     let today = clock::today()?;
+    let revision = store.revision()?;
     let connection = store.connection();
-    let revision = connection.query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |row| row.get(0))?;
 
     let mut project_statement = connection.prepare("SELECT key FROM projects ORDER BY key")?;
     let project_keys = project_statement

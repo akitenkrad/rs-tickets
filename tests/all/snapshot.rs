@@ -51,6 +51,13 @@ fn automatic_snapshot_follows_successful_writes_but_not_reads_or_failures() {
     let sprint = assert_automatic_write(&db, &snapshot, &["sprint", "create", "--project", "MYTASK"]);
     assert!(edited["revision"].as_i64() < transitioned["revision"].as_i64());
     assert!(transitioned["revision"].as_i64() < sprint["revision"].as_i64());
+    let undone = assert_automatic_write(&db, &snapshot, &["undo", "--yes"]);
+    assert!(
+        undone["revision"].as_i64().unwrap() > sprint["revision"].as_i64().unwrap(),
+        "sprint revision {}, undo revision {}",
+        sprint["revision"],
+        undone["revision"]
+    );
 
     fs::write(&snapshot, "read sentinel").unwrap();
     json(&run(&db, &["list"]));
@@ -198,6 +205,7 @@ fn write_command_classification_is_centralized_and_covers_every_command_family()
         &["sprint", "complete", "1", "--carry-over", "backlog"],
         &["sprint", "add", "1", "P-1"],
         &["sprint", "remove", "P-1"],
+        &["undo", "--yes"],
     ];
     for args in writes {
         let cli = Cli::try_parse_from(std::iter::once("rs-tickets").chain(args.iter().copied())).unwrap();
@@ -220,6 +228,8 @@ fn write_command_classification_is_centralized_and_covers_every_command_family()
         &["sprint", "show", "1"],
         &["sprint", "burndown", "1"],
         &["snapshot", "--out", "/tmp/snapshot.json"],
+        &["undo"],
+        &["undo", "--list"],
     ];
     for args in reads {
         let cli = Cli::try_parse_from(std::iter::once("rs-tickets").chain(args.iter().copied())).unwrap();

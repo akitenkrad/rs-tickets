@@ -13,6 +13,7 @@
 - A terminal UI with issue list, detail, sprint, WBS, and settings screens, including filters, sorting, and terminal-image charts
 - Sprints with start, completion, carry-over, and burndown
 - Optimistic locking (`--if-version`) and a change history for every issue
+- Transactional undo from the CLI (`undo`) and TUI (`u`), with conflict detection
 - Stable JSON output (`--json`) and exit statuses for scripts
 - Online backups with retention and mirrors, deterministic JSON Lines export and restore, and dashboard snapshots
 - English and Japanese output (`--lang ja`) and optional Jira Cloud import through the `jira-import` feature

@@ -12,7 +12,7 @@ The examples use a project with the key `DEMO`. They omit `--db`, so they act on
 - [Exit statuses and errors](#exit-statuses-and-errors)
 - [Concepts](#concepts)
 - Projects: [`project`](#project), [`status`](#status), [`workflow`](#workflow)
-- Issues: [`create`](#create), [`show`](#show), [`edit`](#edit), [`transitions`](#transitions), [`transition`](#transition), [`comment`](#comment), [`link` and `unlink`](#link-and-unlink)
+- Issues: [`create`](#create), [`show`](#show), [`edit`](#edit), [`transitions`](#transitions), [`transition`](#transition), [`comment`](#comment), [`link` and `unlink`](#link-and-unlink), [`undo`](#undo)
 - Queries: [`list`](#list), [`stats`](#stats), [`pick`](#pick)
 - Sprints: [`sprint`](#sprint)
 - Data: [`export`](#export), [`restore`](#restore), [`backup`](#backup), [`import`](#import), [`snapshot`](#snapshot), [`doctor`](#doctor)
@@ -163,6 +163,26 @@ A rejected move exits with status 1 and code `workflow`:
 ```console
 $ rs-tickets transition DEMO-5 Done
 workflow rejected the operation: DEMO-5 cannot transition from To Do to Done
+```
+
+## undo
+
+List recent write operations or undo one operation atomically.
+
+```text
+rs-tickets undo [ID] [--yes]
+rs-tickets undo --list [--limit N]
+```
+
+Without an ID, `undo` selects the newest operation that is undoable and has not already been undone. Without `--yes`, it prints the operation and affected issue/sprint counts and changes nothing. `--list` shows the id, local time, actor, summary, and undone/undoable state. Project and issue-type administration, imports, and undo operations are recorded but cannot be undone.
+
+Undo is refused with exit status 2 if a later operation changed any of the same issues or sprints; undo the named blocking operation first. Legacy events recorded before schema v3 are not offered. An undo increases affected issue versions and updates their timestamps, and the configured dashboard snapshot is written after a successful undo.
+
+```sh
+rs-tickets undo
+rs-tickets undo --yes
+rs-tickets undo 42 --yes
+rs-tickets undo --list --limit 10
 ```
 
 ## create

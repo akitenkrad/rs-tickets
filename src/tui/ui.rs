@@ -1117,6 +1117,17 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
             (labels.key_help, lines, height)
         }
+        Modal::UndoConfirm {
+            summary, affected_issues, ..
+        } => (
+            labels.undo_confirm,
+            vec![
+                Line::raw(summary.clone()),
+                Line::raw(i18n::tui_undo_affected(lang, *affected_issues)),
+                Line::styled(labels.undo_confirm_hint, Style::new().fg(Color::DarkGray)),
+            ],
+            5,
+        ),
         Modal::Status { options, selected, .. } => (
             labels.status,
             options

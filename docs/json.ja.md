@@ -28,8 +28,10 @@
 | `rs-tickets.projects/v1` | `schema`, `projects` | `project list` |
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
 | `rs-tickets.sprint-membership/v1` | `schema`, `removed` | `sprint remove` |
+| `rs-tickets.operations/v1` | `schema`, `operations` | `undo --list` |
+| `rs-tickets.undo/v1` | `schema`, `operation`, `affected_issues`, `affected_sprints`, `undone` | `undo` |
 
-先頭17行が P5 のスキーマです．末尾3行は，P1〜P4 のコマンドがすでに出力している追加スキーマです．
+この表は CLI が出力するすべての JSON スキーマを記載しています．
 
 ## 共通の入れ子オブジェクト
 
@@ -137,8 +139,8 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `import-report/v1` | map: `issue_types`，`categories`，`sprints`．integer: `comments`，`links`，`browse_links`，`unchanged`．array: `lossy_adf`，`unmapped_priorities`，`unmapped_link_types`，`missing_parents`，`local_conflicts`，`deleted` | キーが条件つき | convert/all の報告 |
 | `import-report/v1` | `phase: string`，`project: string` | キーが条件つき | fetch だけの報告 |
 | `import-verify/v1` | `project: string`，`jira_total: integer`，`database_total: integer`，`jira_done: integer`，`database_done: integer`，`matches: boolean` | 不可 | 件数の照合 |
-| `export/v1` | `schema_version: integer`，`tables: object<string,integer>` | 不可 | 決定的なテーブル行数．現在の書き出しは版2，復元は版1と2に対応 |
-| `doctor/v1` | `db: string`，`schema_version: integer`，`integrity: string`，`foreign_key_violations: integer` | 不可 | DB の検査結果．現在の DB はスキーマ版2 |
+| `export/v1` | `schema_version: integer`，`tables: object<string,integer>` | 不可 | 決定的なテーブル行数．現在の書き出しは版3，復元は版1・2・3に対応 |
+| `doctor/v1` | `db: string`，`schema_version: integer`，`integrity: string`，`foreign_key_violations: integer` | 不可 | DB の検査結果．現在の DB はスキーマ版3 |
 
 例: `{"schema":"rs-tickets.import-verify/v1","project":"DEMO","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`．
 
@@ -167,3 +169,5 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `projects/v1` | `projects: {key:string,name:string,next_seq:integer}[]` | 不可 | `{"schema":"rs-tickets.projects/v1","projects":[]}` |
 | `backup/v1` | `directory:string`，`database:string`，`export:string`，`skipped_mirrors:string[]` | 不可 | バックアップ成果物の名前 |
 | `sprint-membership/v1` | `removed:string[]` | 不可 | `{"schema":"rs-tickets.sprint-membership/v1","removed":[]}` |
+| `operations/v1` | `operations: Operation[]` | 不可 | 各操作は `id`，`at`，`actor`，`kind`，`summary`，`undone`，`undoable` を持つ |
+| `undo/v1` | `operation: Operation`，`affected_issues: integer`，`affected_sprints: integer`，`undone: boolean` | 不可 | 確認時は `undone` が false，`--yes` で実行した後は true |

@@ -74,6 +74,8 @@ fn documented_json_schema_key_lists_match_every_p5_contract() {
         "rs-tickets.projects/v1",
         "rs-tickets.backup/v1",
         "rs-tickets.sprint-membership/v1",
+        "rs-tickets.operations/v1",
+        "rs-tickets.undo/v1",
     ];
     for schema in required {
         assert!(contracts.contains_key(schema), "missing documented schema {schema}");
@@ -91,6 +93,8 @@ fn documented_json_schema_key_lists_match_every_p5_contract() {
     let sprints = json(&run(&db, &["sprint", "list", "--project", "MYTASK"]));
     let burndown = json(&run(&db, &["sprint", "burndown", "1"]));
     let membership = json(&run(&db, &["sprint", "remove", "MYTASK-1"]));
+    let operations = json(&run(&db, &["undo", "--list"]));
+    let undo = json(&run(&db, &["undo"]));
     let snapshot = json(&run(
         &db,
         &["snapshot", "--out", directory.path().join("snapshot.json").to_str().unwrap()],
@@ -127,6 +131,8 @@ fn documented_json_schema_key_lists_match_every_p5_contract() {
         sprints,
         burndown,
         membership,
+        operations,
+        undo,
         snapshot,
         import,
         verify,

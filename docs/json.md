@@ -28,8 +28,10 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.projects/v1` | `schema`, `projects` | `project list` |
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
 | `rs-tickets.sprint-membership/v1` | `schema`, `removed` | `sprint remove` |
+| `rs-tickets.operations/v1` | `schema`, `operations` | `undo --list` |
+| `rs-tickets.undo/v1` | `schema`, `operation`, `affected_issues`, `affected_sprints`, `undone` | `undo` |
 
-The first 17 rows are the P5 schemas. The final three rows document additional schemas already emitted by P1–P4 commands.
+The table documents every JSON schema emitted by the CLI.
 
 ## Shared nested objects
 
@@ -137,8 +139,8 @@ Example: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05
 | `import-report/v1` | map fields `issue_types`, `categories`, `sprints`; integer fields `comments`, `links`, `browse_links`, `unchanged`; array fields `lossy_adf`, `unmapped_priorities`, `unmapped_link_types`, `missing_parents`, `local_conflicts`, `deleted` | keys conditional | convert/all report |
 | `import-report/v1` | `phase: string`, `project: string` | keys conditional | fetch-only report |
 | `import-verify/v1` | `project: string`, `jira_total: integer`, `database_total: integer`, `jira_done: integer`, `database_done: integer`, `matches: boolean` | no | count comparison |
-| `export/v1` | `schema_version: integer`, `tables: object<string,integer>` | no | deterministic table row counts; current exports use version 2, and restore accepts versions 1 and 2 |
-| `doctor/v1` | `db: string`, `schema_version: integer`, `integrity: string`, `foreign_key_violations: integer` | no | database health; a current database reports schema version 2 |
+| `export/v1` | `schema_version: integer`, `tables: object<string,integer>` | no | deterministic table row counts; current exports use version 3, and restore accepts versions 1, 2, and 3 |
+| `doctor/v1` | `db: string`, `schema_version: integer`, `integrity: string`, `foreign_key_violations: integer` | no | database health; a current database reports schema version 3 |
 
 Example: `{"schema":"rs-tickets.import-verify/v1","project":"DEMO","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`.
 
@@ -167,3 +169,5 @@ Errors are one JSON line on standard error and leave standard output empty. Impo
 | `projects/v1` | `projects: {key:string,name:string,next_seq:integer}[]` | no | `{"schema":"rs-tickets.projects/v1","projects":[]}` |
 | `backup/v1` | `directory:string`, `database:string`, `export:string`, `skipped_mirrors:string[]` | no | backup artifact names |
 | `sprint-membership/v1` | `removed:string[]` | no | `{"schema":"rs-tickets.sprint-membership/v1","removed":[]}` |
+| `operations/v1` | `operations: Operation[]` | no | each operation has `id`, `at`, `actor`, `kind`, `summary`, `undone`, and `undoable` |
+| `undo/v1` | `operation: Operation`, `affected_issues: integer`, `affected_sprints: integer`, `undone: boolean` | no | `undone` is false for a preview and true after `--yes` |

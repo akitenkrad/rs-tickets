@@ -5,7 +5,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 #[test]
-fn doctor_creates_database_and_reports_healthy_v2_json() {
+fn doctor_creates_database_and_reports_healthy_v3_json() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("missing/doctor.db");
 
@@ -23,7 +23,7 @@ fn doctor_creates_database_and_reports_healthy_v2_json() {
         json!({
             "schema": "rs-tickets.doctor/v1",
             "db": path.to_string_lossy(),
-            "schema_version": 2,
+            "schema_version": 3,
             "integrity": "ok",
             "foreign_key_violations": 0
         })

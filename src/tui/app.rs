@@ -550,6 +550,11 @@ impl CreateField {
 
 pub(crate) enum Modal {
     Help,
+    UndoConfirm {
+        id: i64,
+        summary: String,
+        affected_issues: usize,
+    },
     Status {
         key: String,
         version: i64,
@@ -788,6 +793,19 @@ impl App {
             return self.handle_modal(key);
         }
         match key {
+            Key::Char('u') => {
+                match self.store.undo_preview(None) {
+                    Ok(preview) => {
+                        self.modal = Some(Modal::UndoConfirm {
+                            id: preview.operation.id,
+                            summary: i18n::operation_summary(self.lang, &preview.operation.summary),
+                            affected_issues: preview.affected_issues,
+                        });
+                    }
+                    Err(error) => self.status = Some(error.render(false, self.lang)),
+                }
+                return Ok(());
+            }
             Key::Char('1') => return self.switch_screen(Screen::List),
             Key::Char('2') => return self.switch_screen(Screen::Sprint),
             Key::Char('3') => return self.switch_screen(Screen::Wbs),
@@ -1286,6 +1304,15 @@ impl App {
         }
         let keep = match &mut modal {
             Modal::Help => key != Key::Char('q'),
+            Modal::UndoConfirm { id, .. } => match key {
+                Key::Char('y') => {
+                    let result = self.store.undo(Some(*id), "tui").map(|_| ());
+                    self.finish_write(result)?;
+                    false
+                }
+                Key::Char('n') => false,
+                _ => true,
+            },
             Modal::Status {
                 key: issue_key,
                 version,
@@ -2508,6 +2535,10 @@ impl App {
             Err(AppError::Conflict { .. }) => {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).changed_elsewhere.to_owned());
+                Ok(())
+            }
+            Err(error @ AppError::UndoConflict { .. }) => {
+                self.status = Some(error.render(false, self.lang));
                 Ok(())
             }
             Err(error) => {

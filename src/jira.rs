@@ -13,6 +13,7 @@ use crate::clock;
 use crate::error::{AppError, AppResult};
 use crate::markdown::adf::{find_lossy, imported_markdown};
 use crate::store::Store;
+use crate::store::operations::insert_operation;
 
 /// A replaceable Jira transport. It returns parsed JSON and never exposes credentials.
 pub trait JiraClient {
@@ -265,12 +266,14 @@ pub fn fetch(store: &mut Store, client: &impl JiraClient, options: &FetchOptions
         })
         .transpose()?;
     let fetched_at = clock::format_timestamp(now);
+    let transaction = store.connection_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
+    insert_operation(&transaction, &fetched_at, "jira", "import", &format!("import fetch {}", options.project))?;
     let project = client.get_json(&format!("/rest/api/3/project/{}", options.project))?;
-    put_raw(store, "project", &options.project, &fetched_at, &project)?;
+    put_raw(&transaction, "project", &options.project, &fetched_at, &project)?;
     let statuses = client.get_json(&format!("/rest/api/3/project/{}/statuses", options.project))?;
-    put_raw(store, "statuses", &options.project, &fetched_at, &statuses)?;
+    put_raw(&transaction, "statuses", &options.project, &fetched_at, &statuses)?;
     let fields = client.get_json("/rest/api/3/field")?;
-    put_raw(store, "fields", "all", &fetched_at, &fields)?;
+    put_raw(&transaction, "fields", "all", &fetched_at, &fields)?;
     let selected = select_fields(&fields, &options.overrides)?;
 
     let mut token = None::<String>;
@@ -290,16 +293,16 @@ pub fn fetch(store: &mut Store, client: &impl JiraClient, options: &FetchOptions
         let page = client.get_json(&path)?;
         for issue in page.get("issues").and_then(Value::as_array).into_iter().flatten() {
             let key = required_str(issue, "key")?;
-            if raw_issue_has_same_updated(store, key, issue)? {
+            if raw_issue_has_same_updated(&transaction, key, issue)? {
                 continue;
             }
             let changelog = fetch_pages(client, &format!("/rest/api/3/issue/{key}/changelog"), "values")?;
-            put_raw(store, "changelog", key, &fetched_at, &changelog)?;
+            put_raw(&transaction, "changelog", key, &fetched_at, &changelog)?;
             let comments = fetch_pages(client, &format!("/rest/api/3/issue/{key}/comment"), "comments")?;
-            put_raw(store, "comments", key, &fetched_at, &comments)?;
+            put_raw(&transaction, "comments", key, &fetched_at, &comments)?;
             // Save the issue last: the skip check above trusts a stored issue only when its changelog and
             // comments were saved before it, so an interrupted run re-fetches the issue next time.
-            put_raw(store, "issue", key, &fetched_at, issue)?;
+            put_raw(&transaction, "issue", key, &fetched_at, issue)?;
         }
         if page.get("isLast").and_then(Value::as_bool).unwrap_or(true) {
             break;
@@ -315,7 +318,7 @@ pub fn fetch(store: &mut Store, client: &impl JiraClient, options: &FetchOptions
         &format!("/rest/agile/1.0/board?projectKeyOrId={}", encode(&options.project)),
         "values",
     )?;
-    put_raw(store, "boards", &options.project, &fetched_at, &boards)?;
+    put_raw(&transaction, "boards", &options.project, &fetched_at, &boards)?;
     for board in boards.get("values").and_then(Value::as_array).into_iter().flatten() {
         let id = board
             .get("id")
@@ -327,19 +330,25 @@ pub fn fetch(store: &mut Store, client: &impl JiraClient, options: &FetchOptions
                 .get("id")
                 .and_then(Value::as_i64)
                 .ok_or_else(|| AppError::Invalid("Jira sprint has no numeric id".to_owned()))?;
-            put_raw(store, "sprint", &sprint_id.to_string(), &fetched_at, sprint)?;
+            put_raw(&transaction, "sprint", &sprint_id.to_string(), &fetched_at, sprint)?;
         }
     }
-    put_raw(store, "fetch", &options.project, &fetched_at, &json!({"full": options.since.is_none()}))?;
+    put_raw(
+        &transaction,
+        "fetch",
+        &options.project,
+        &fetched_at,
+        &json!({"full": options.since.is_none()}),
+    )?;
+    transaction.commit()?;
     Ok(selected)
 }
 
-fn raw_issue_has_same_updated(store: &Store, id: &str, issue: &Value) -> AppResult<bool> {
+fn raw_issue_has_same_updated(connection: &rusqlite::Connection, id: &str, issue: &Value) -> AppResult<bool> {
     let Some(updated) = issue.pointer("/fields/updated").and_then(Value::as_str) else {
         return Ok(false);
     };
-    let stored: Option<String> = store
-        .connection()
+    let stored: Option<String> = connection
         .query_row(
             "SELECT json FROM import_raw WHERE source='jira' AND entity='issue' AND entity_id=?1",
             params![id],
@@ -373,8 +382,8 @@ fn fetch_pages(client: &impl JiraClient, base: &str, array_key: &str) -> AppResu
     Ok(json!({array_key: values, "startAt": 0, "maxResults": values.len(), "total": values.len(), "isLast": true}))
 }
 
-fn put_raw(store: &mut Store, entity: &str, id: &str, fetched_at: &str, value: &Value) -> AppResult<()> {
-    store.connection_mut().execute(
+fn put_raw(connection: &rusqlite::Connection, entity: &str, id: &str, fetched_at: &str, value: &Value) -> AppResult<()> {
+    connection.execute(
         "INSERT INTO import_raw(source, entity, entity_id, fetched_at, json) VALUES ('jira', ?1, ?2, ?3, ?4)
          ON CONFLICT(source, entity, entity_id) DO UPDATE SET fetched_at=excluded.fetched_at, json=excluded.json",
         params![entity, id, fetched_at, serde_json::to_string(value)?],
@@ -488,6 +497,7 @@ fn convert_mode(store: &mut Store, options: &ConvertOptions, dry_run: bool) -> A
         (-hierarchy, seq)
     });
     let transaction = store.connection_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let operation_id = insert_operation(&transaction, &now, "jira", "import", &format!("import {}", options.project))?;
     transaction.execute(
         "INSERT INTO projects(key,name,next_seq,created_at) VALUES (?1,?2,1,?3) ON CONFLICT(key) DO UPDATE SET name=excluded.name",
         params![options.project, project_name, now],
@@ -524,7 +534,7 @@ fn convert_mode(store: &mut Store, options: &ConvertOptions, dry_run: bool) -> A
 
     let known_keys = raw_keys.clone();
     for issue in &issues {
-        import_issue(&transaction, issue, options, &known_keys, &mut report)?;
+        import_issue(&transaction, operation_id, issue, options, &known_keys, &mut report)?;
     }
     let max_seq = raw_keys.iter().filter_map(|key| issue_seq(key)).max().unwrap_or(0) + 1;
     transaction.execute(
@@ -616,6 +626,7 @@ fn local_conflicts(store: &Store, keys: &BTreeSet<String>) -> AppResult<Vec<Stri
     for key in keys {
         let conflict: i64 = store.connection().query_row(
             "SELECT EXISTS(SELECT 1 FROM events e WHERE e.issue_key=?1 AND e.actor NOT IN ('jira','import')
+             AND e.kind <> 'issue_touched'
              AND e.id > COALESCE((SELECT MAX(id) FROM events WHERE issue_key=?1 AND kind='imported'),0))",
             [key],
             |row| row.get(0),
@@ -664,6 +675,7 @@ fn add_aliases(transaction: &rusqlite::Transaction<'_>, project: &str, name: &st
 
 fn import_issue(
     transaction: &rusqlite::Transaction<'_>,
+    operation_id: i64,
     issue: &Value,
     options: &ConvertOptions,
     known_keys: &BTreeSet<String>,
@@ -733,10 +745,11 @@ fn import_issue(
             params![key,options.project,seq,type_name,parent,summary,description,status,priority,start,due,points,created,jira_updated,resolved],
         )?;
         transaction.execute(
-            "INSERT INTO events(at,actor,issue_key,kind,new_value) VALUES (?1,'jira',?2,'created',?3)",
-            params![created, key, summary],
+            "INSERT INTO events(at,actor,issue_key,kind,new_value,operation_id)
+             VALUES (?1,'jira',?2,'created',?3,?4)",
+            params![created, key, summary, operation_id],
         )?;
-        import_changelog(transaction, key, options)?;
+        import_changelog(transaction, operation_id, key, options)?;
     }
     for label in fields
         .get("labels")
@@ -748,13 +761,14 @@ fn import_issue(
         transaction.execute("INSERT OR IGNORE INTO labels(issue_key,label) VALUES (?1,?2)", params![key, label])?;
     }
     transaction.execute(
-        "INSERT INTO events(at,actor,issue_key,kind,new_value) VALUES (?1,'import',?2,'imported',?3)",
-        params![jira_updated, key, jira_updated],
+        "INSERT INTO events(at,actor,issue_key,kind,new_value,operation_id)
+         VALUES (?1,'import',?2,'imported',?3,?4)",
+        params![jira_updated, key, jira_updated, operation_id],
     )?;
     Ok(())
 }
 
-fn import_changelog(transaction: &rusqlite::Transaction<'_>, key: &str, options: &ConvertOptions) -> AppResult<()> {
+fn import_changelog(transaction: &rusqlite::Transaction<'_>, operation_id: i64, key: &str, options: &ConvertOptions) -> AppResult<()> {
     let text: Option<String> = transaction
         .query_row(
             "SELECT json FROM import_raw WHERE source='jira' AND entity='changelog' AND entity_id=?1",
@@ -775,13 +789,13 @@ fn import_changelog(transaction: &rusqlite::Transaction<'_>, key: &str, options:
                 let old_set = split_labels(old);
                 let new_set = split_labels(new);
                 for label in new_set.difference(&old_set) {
-                    insert_history(transaction, &at, key, "label_added", Some("labels"), None, Some(label))?;
+                    insert_history(transaction, operation_id, &at, key, "label_added", Some("labels"), (None, Some(label)))?;
                 }
                 for label in old_set.difference(&new_set) {
-                    insert_history(transaction, &at, key, "label_removed", Some("labels"), Some(label), None)?;
+                    insert_history(transaction, operation_id, &at, key, "label_removed", Some("labels"), (Some(label), None))?;
                 }
             } else if field.eq_ignore_ascii_case("status") {
-                insert_history(transaction, &at, key, "transitioned", Some("status"), old, new)?;
+                insert_history(transaction, operation_id, &at, key, "transitioned", Some("status"), (old, new))?;
             } else if field.eq_ignore_ascii_case("summary")
                 || field.eq_ignore_ascii_case("duedate")
                 || field.eq_ignore_ascii_case("priority")
@@ -797,7 +811,7 @@ fn import_changelog(transaction: &rusqlite::Transaction<'_>, key: &str, options:
                 } else {
                     field
                 };
-                insert_history(transaction, &at, key, "field_changed", Some(normalized), old, new)?;
+                insert_history(transaction, operation_id, &at, key, "field_changed", Some(normalized), (old, new))?;
             }
         }
     }
@@ -815,16 +829,18 @@ fn split_labels(value: Option<&str>) -> BTreeSet<String> {
 
 fn insert_history(
     transaction: &rusqlite::Transaction<'_>,
+    operation_id: i64,
     at: &str,
     key: &str,
     kind: &str,
     field: Option<&str>,
-    old: Option<&str>,
-    new: Option<&str>,
+    values: (Option<&str>, Option<&str>),
 ) -> AppResult<()> {
+    let (old, new) = values;
     transaction.execute(
-        "INSERT INTO events(at,actor,issue_key,kind,field,old_value,new_value) VALUES (?1,'jira',?2,?3,?4,?5,?6)",
-        params![at, key, kind, field, old, new],
+        "INSERT INTO events(at,actor,issue_key,kind,field,old_value,new_value,operation_id)
+         VALUES (?1,'jira',?2,?3,?4,?5,?6,?7)",
+        params![at, key, kind, field, old, new, operation_id],
     )?;
     Ok(())
 }

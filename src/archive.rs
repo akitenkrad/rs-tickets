@@ -120,8 +120,24 @@ const TABLES: &[Table] = &[
         order: "id",
     },
     Table {
+        name: "operations",
+        columns: &["id", "at", "actor", "kind", "summary", "undone_by", "undoes"],
+        order: "id",
+    },
+    Table {
         name: "events",
-        columns: &["id", "at", "actor", "issue_key", "sprint_id", "kind", "field", "old_value", "new_value"],
+        columns: &[
+            "id",
+            "at",
+            "actor",
+            "issue_key",
+            "sprint_id",
+            "kind",
+            "field",
+            "old_value",
+            "new_value",
+            "operation_id",
+        ],
         order: "id",
     },
     Table {
@@ -200,7 +216,7 @@ fn write_sql_json(writer: &mut impl std::io::Write, value: ValueRef<'_>) -> AppR
 pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
     let manifest: Value = serde_json::from_slice(&fs::read(directory.join("manifest.json"))?)?;
     let exported_version = manifest.get("schema_version").and_then(Value::as_i64);
-    if manifest.get("schema").and_then(Value::as_str) != Some("rs-tickets.export/v1") || !matches!(exported_version, Some(1 | 2)) {
+    if manifest.get("schema").and_then(Value::as_str) != Some("rs-tickets.export/v1") || !matches!(exported_version, Some(1..=3)) {
         return Err(AppError::Invalid("unsupported or malformed export manifest".to_owned()));
     }
     let occupied: i64 = store.connection().query_row(
@@ -214,10 +230,12 @@ pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
     let transaction = store.connection_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.execute_batch("PRAGMA defer_foreign_keys = ON")?;
     let mut counts = std::collections::BTreeMap::new();
-    for table in TABLES
-        .iter()
-        .filter(|table| exported_version == Some(SCHEMA_VERSION) || !matches!(table.name, "project_aliases" | "issue_key_aliases"))
-    {
+    for table in TABLES.iter().filter(|table| match exported_version {
+        Some(1) => !matches!(table.name, "project_aliases" | "issue_key_aliases" | "operations"),
+        Some(2) => table.name != "operations",
+        Some(3) => true,
+        _ => false,
+    }) {
         let placeholders = (1..=table.columns.len()).map(|index| format!("?{index}")).collect::<Vec<_>>().join(",");
         let sql = format!("INSERT INTO {}({}) VALUES ({placeholders})", table.name, table.columns.join(","));
         let mut statement = transaction.prepare(&sql)?;
@@ -230,7 +248,13 @@ pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
             let values = table
                 .columns
                 .iter()
-                .map(|column| json_to_sql(object.get(*column).unwrap_or(&Value::Null)))
+                .map(|column| {
+                    if table.name == "events" && *column == "operation_id" && exported_version != Some(3) {
+                        Ok(SqlValue::Null)
+                    } else {
+                        json_to_sql(object.get(*column).unwrap_or(&Value::Null))
+                    }
+                })
                 .collect::<AppResult<Vec<_>>>()?;
             statement.execute(params_from_iter(values))?;
             count += 1;

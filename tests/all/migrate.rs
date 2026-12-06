@@ -7,7 +7,7 @@ use rs_tickets::store::Store;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-const TABLES: [&str; 16] = [
+const TABLES: [&str; 17] = [
     "projects",
     "project_aliases",
     "issue_types",
@@ -23,6 +23,7 @@ const TABLES: [&str; 16] = [
     "sprints",
     "sprint_issues",
     "events",
+    "operations",
     "import_raw",
 ];
 
@@ -46,14 +47,14 @@ fn user_version(path: &Path) -> i64 {
 }
 
 #[test]
-fn empty_database_migrates_to_v2_with_every_table() {
+fn empty_database_migrates_to_v3_with_every_table() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
     File::create(&path).unwrap();
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 2);
+    assert_eq!(user_version(&path), 3);
     let actual = schema(&path).into_iter().map(|(name, _)| name).collect::<BTreeSet<_>>();
     for expected in TABLES {
         assert!(actual.contains(expected), "missing table {expected}: {actual:?}");
@@ -61,7 +62,7 @@ fn empty_database_migrates_to_v2_with_every_table() {
 }
 
 #[test]
-fn opening_v2_database_twice_is_idempotent() {
+fn opening_v3_database_twice_is_idempotent() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
 
@@ -69,7 +70,7 @@ fn opening_v2_database_twice_is_idempotent() {
     let first_schema = schema(&path);
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 2);
+    assert_eq!(user_version(&path), 3);
     assert_eq!(schema(&path), first_schema);
 }
 
@@ -90,7 +91,7 @@ fn opening_v1_database_migrates_to_v2_without_losing_existing_data() {
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 2);
+    assert_eq!(user_version(&path), 3);
     let connection = Connection::open(&path).unwrap();
     assert_eq!(
         connection
@@ -108,6 +109,37 @@ fn opening_v1_database_migrates_to_v2_without_losing_existing_data() {
             .unwrap();
         assert!(exists, "missing migrated table {table}");
     }
+}
+
+#[test]
+fn opening_v2_database_migrates_to_v3_and_keeps_legacy_events() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("tickets.db");
+    let connection = Connection::open(&path).unwrap();
+    connection.execute_batch(include_str!("../../src/store/schema_v1.sql")).unwrap();
+    connection.execute_batch(include_str!("../../src/store/schema_v2.sql")).unwrap();
+    connection.pragma_update(None, "user_version", 2).unwrap();
+    connection
+        .execute(
+            "INSERT INTO events(at, actor, kind, new_value) VALUES ('2026-12-02T03:04:05.678Z', 'legacy', 'project_created', 'DEMO')",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+
+    drop(Store::open(&path).unwrap());
+
+    assert_eq!(user_version(&path), 3);
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(
+        connection
+            .query_row("SELECT actor, operation_id FROM events WHERE kind = 'project_created'", [], |row| Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<i64>>(1)?
+            )),)
+            .unwrap(),
+        ("legacy".to_owned(), None)
+    );
 }
 
 #[test]

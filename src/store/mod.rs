@@ -9,6 +9,7 @@ use crate::error::AppResult;
 
 pub mod issues;
 pub mod migrate;
+pub mod operations;
 pub mod paths;
 pub mod projects;
 pub mod query;
@@ -58,10 +59,13 @@ impl Store {
         &mut self.connection
     }
 
-    /// Returns the last event id used to detect changes from another process.
+    /// Returns a monotonic database revision used to detect writes from another process.
     pub fn revision(&self) -> AppResult<i64> {
-        Ok(self
-            .connection
-            .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |row| row.get(0))?)
+        Ok(self.connection.query_row(
+            "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0)
+                  + COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'operations'), 0)",
+            [],
+            |row| row.get(0),
+        )?)
     }
 }

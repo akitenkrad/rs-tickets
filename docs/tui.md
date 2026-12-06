@@ -37,11 +37,14 @@ These work on the Issues, Sprint, WBS, and Settings screens when no dialog is op
 |---|---|
 | `1` `2` `3` `4` | Show Issues, Sprint, WBS, or Settings |
 | `Tab` | Next screen (Issues → Sprint → WBS → Settings → Issues) |
+| `u` | Confirm and undo the newest undoable operation |
 | `?` | Show key help; `Esc` or `q` closes it |
 | `r` | Reload now (not on Settings) |
 | `q` | Quit |
 
 On the detail view, `Tab` does nothing and `q` goes back instead of quitting. In every dialog, `Esc` cancels.
+
+Pressing `u` opens a confirmation dialog with the operation summary and affected issue count. Press `y` to undo or `n`/`Esc` to cancel. The screen reloads after success and keeps the current cursor position. A conflict or a non-undoable state is shown in the status line.
 
 ## Issues screen
 
@@ -221,6 +224,6 @@ font = "/path/to/font.ttc"
 
 `!` marks an overdue issue, `*` an issue due today, and `▶` beside a status a pinned status. These marks remain meaningful without color. Branch rows use `▶` and `▼`; leaf rows use `·`.
 
-Every two seconds, the TUI checks only the maximum event id in the database. It reloads after that id changes, for example after a CLI command in another terminal, and keeps the selected issue and the open branches. `r` reloads immediately.
+Every two seconds, the TUI checks only the monotonic event/operation revision in the database. It reloads after that revision changes, for example after a CLI command in another terminal, and keeps the selected issue and the open branches. `r` reloads immediately.
 
 All writes use the same operations as the CLI, record the actor `tui`, and pass the displayed issue version. If the issue changed elsewhere in the meantime, the TUI reports it and reloads the issue instead of writing. A successful write also writes the configured snapshot; a snapshot failure appears as a warning and does not undo the change.

@@ -64,6 +64,8 @@ pub enum Command {
     Link(LinkArgs),
     /// Remove an issue link.
     Unlink(LinkArgs),
+    /// List or undo recent write operations.
+    Undo(UndoArgs),
     /// Manage project statuses.
     Status(StatusArgs),
     /// Manage allowed workflow transitions.
@@ -90,6 +92,22 @@ pub enum Command {
     Tui(TuiArgs),
     /// Write a chart as a PNG image.
     Render(RenderArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct UndoArgs {
+    /// Specific operation id to undo. The newest undoable operation is used when omitted.
+    #[arg(conflicts_with = "list")]
+    pub id: Option<i64>,
+    /// List recent operations instead of undoing one.
+    #[arg(long, conflicts_with = "yes")]
+    pub list: bool,
+    /// Maximum number of operations shown by --list.
+    #[arg(long, default_value_t = 20, requires = "list")]
+    pub limit: usize,
+    /// Apply the undo after showing the selected operation.
+    #[arg(long, conflicts_with = "list")]
+    pub yes: bool,
 }
 
 #[derive(Debug, Args)]

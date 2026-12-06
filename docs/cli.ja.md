@@ -12,7 +12,7 @@
 - [終了コードとエラー](#終了コードとエラー)
 - [基本となる考え方](#基本となる考え方)
 - プロジェクト: [`project`](#project)，[`status`](#status)，[`workflow`](#workflow)
-- 課題: [`create`](#create)，[`show`](#show)，[`edit`](#edit)，[`transitions`](#transitions)，[`transition`](#transition)，[`comment`](#comment)，[`link` と `unlink`](#link-と-unlink)
+- 課題: [`create`](#create)，[`show`](#show)，[`edit`](#edit)，[`transitions`](#transitions)，[`transition`](#transition)，[`comment`](#comment)，[`link` と `unlink`](#link-と-unlink)，[`undo`](#undo)
 - 検索: [`list`](#list)，[`stats`](#stats)，[`pick`](#pick)
 - スプリント: [`sprint`](#sprint)
 - データ: [`export`](#export)，[`restore`](#restore)，[`backup`](#backup)，[`import`](#import)，[`snapshot`](#snapshot)，[`doctor`](#doctor)
@@ -163,6 +163,26 @@ rs-tickets workflow clear DEMO
 ```console
 $ rs-tickets transition DEMO-5 Done
 workflow rejected the operation: DEMO-5 cannot transition from To Do to Done
+```
+
+## undo
+
+最近の書き込み操作を表示するか，1操作を1トランザクションで取り消します．
+
+```text
+rs-tickets undo [ID] [--yes]
+rs-tickets undo --list [--limit N]
+```
+
+ID を省くと，取り消せる未取消操作のうち最新のものを選びます．`--yes` を付けない場合は，対象操作と課題・スプリント件数を表示するだけで変更しません．`--list` は ID，ローカル時刻，実行者，概要，取消済み・取消可能状態を表示します．プロジェクト・課題種類の管理，取り込み，取消操作自体は記録されますが，取り消せません．
+
+同じ課題またはスプリントを後の操作が変更している場合は，終了コード2で拒否し，先に取り消す操作を示します．スキーマ版3より前のイベントは候補にしません．取消後は対象課題の版と更新時刻を進め，設定済みのダッシュボードスナップショットも更新します．
+
+```sh
+rs-tickets undo
+rs-tickets undo --yes
+rs-tickets undo 42 --yes
+rs-tickets undo --list --limit 10
 ```
 
 ## create

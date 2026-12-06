@@ -8,6 +8,7 @@ use crate::error::{AppError, AppResult};
 use crate::model::REQUIRED_FIELD_ORDER;
 
 use super::Store;
+use super::operations::insert_operation;
 
 #[derive(Debug, Serialize)]
 pub struct ProjectView {
@@ -136,9 +137,11 @@ impl Store {
                 params![key, status, category, position as i64],
             )?;
         }
+        let operation_id = insert_operation(&transaction, &now, actor, "project", &format!("project create {key}"))?;
         transaction.execute(
-            "INSERT INTO events(at, actor, kind, field, new_value) VALUES (?1, ?2, 'project_created', 'project', ?3)",
-            params![now, actor, key],
+            "INSERT INTO events(at, actor, kind, field, new_value, operation_id)
+             VALUES (?1, ?2, 'project_created', 'project', ?3, ?4)",
+            params![now, actor, key, operation_id],
         )?;
         transaction.commit()?;
         self.project(key)
@@ -249,6 +252,7 @@ impl Store {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_project(&transaction, &key)?;
         let canonical_type = resolve_issue_type(&transaction, &key, issue_type)?.0;
+        let mut operation_id = None;
         for field in fields {
             let changed = if required {
                 transaction.execute(
@@ -262,9 +266,24 @@ impl Store {
                 )?
             };
             if changed > 0 {
+                let operation_id = match operation_id {
+                    Some(value) => value,
+                    None => {
+                        let value = insert_operation(&transaction, &now, actor, "project_config", &format!("project configure {key}"))?;
+                        operation_id = Some(value);
+                        value
+                    }
+                };
                 transaction.execute(
-                    "INSERT INTO events(at, actor, kind, field, old_value, new_value) VALUES (?1, ?2, 'project_configured', 'required_field', ?3, ?4)",
-                    params![now, actor, if required { None } else { Some(field) }, if required { Some(field) } else { None }],
+                    "INSERT INTO events(at, actor, kind, field, old_value, new_value, operation_id)
+                     VALUES (?1, ?2, 'project_configured', 'required_field', ?3, ?4, ?5)",
+                    params![
+                        now,
+                        actor,
+                        if required { None } else { Some(field) },
+                        if required { Some(field) } else { None },
+                        operation_id
+                    ],
                 )?;
             }
         }
@@ -295,9 +314,11 @@ impl Store {
             "INSERT INTO statuses(project_key, name, category, position, pinned) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![key, name, category, position, i64::from(pinned)],
         )?;
+        let operation_id = insert_operation(&transaction, &now, actor, "project_config", &format!("project add status {key} {name}"))?;
         transaction.execute(
-            "INSERT INTO events(at, actor, kind, field, new_value) VALUES (?1, ?2, 'project_configured', 'status', ?3)",
-            params![now, actor, name],
+            "INSERT INTO events(at, actor, kind, field, new_value, operation_id)
+             VALUES (?1, ?2, 'project_configured', 'status', ?3, ?4)",
+            params![now, actor, name, operation_id],
         )?;
         transaction.commit()?;
         self.project(&key)
@@ -313,9 +334,11 @@ impl Store {
             params![key, name, i64::from(pinned)],
         )?;
         if changed > 0 {
+            let operation_id = insert_operation(&transaction, &now, actor, "project_config", &format!("project pin status {key} {name}"))?;
             transaction.execute(
-                "INSERT INTO events(at, actor, kind, field, old_value, new_value) VALUES (?1, ?2, 'project_configured', 'pinned', ?3, ?4)",
-                params![now, actor, (!pinned).to_string(), pinned.to_string()],
+                "INSERT INTO events(at, actor, kind, field, old_value, new_value, operation_id)
+                 VALUES (?1, ?2, 'project_configured', 'pinned', ?3, ?4, ?5)",
+                params![now, actor, (!pinned).to_string(), pinned.to_string(), operation_id],
             )?;
         }
         transaction.commit()?;
@@ -343,9 +366,17 @@ impl Store {
                 "INSERT INTO transitions(project_key, from_status, to_status, name) VALUES (?1, ?2, ?3, ?4)",
                 params![key, from, to, name],
             )?;
+            let operation_id = insert_operation(
+                &transaction,
+                &now,
+                actor,
+                "project_config",
+                &format!("project allow transition {key} → {to}"),
+            )?;
             transaction.execute(
-                "INSERT INTO events(at, actor, kind, field, new_value) VALUES (?1, ?2, 'project_configured', 'transition', ?3)",
-                params![now, actor, to],
+                "INSERT INTO events(at, actor, kind, field, new_value, operation_id)
+                 VALUES (?1, ?2, 'project_configured', 'transition', ?3, ?4)",
+                params![now, actor, to, operation_id],
             )?;
         }
         transaction.commit()?;
@@ -359,9 +390,11 @@ impl Store {
         ensure_project(&transaction, &key)?;
         let changed = transaction.execute("DELETE FROM transitions WHERE project_key = ?1", [&key])?;
         if changed > 0 {
+            let operation_id = insert_operation(&transaction, &now, actor, "project_config", &format!("project clear workflow {key}"))?;
             transaction.execute(
-                "INSERT INTO events(at, actor, kind, field) VALUES (?1, ?2, 'project_configured', 'transition')",
-                params![now, actor],
+                "INSERT INTO events(at, actor, kind, field, operation_id)
+                 VALUES (?1, ?2, 'project_configured', 'transition', ?3)",
+                params![now, actor, operation_id],
             )?;
         }
         transaction.commit()?;
@@ -454,9 +487,11 @@ impl Store {
              SELECT ?1 || '-' || seq, ?2 || '-' || seq, ?3 FROM issues WHERE project_key = ?2",
             params![old, new, now],
         )?;
+        let operation_id = insert_operation(&transaction, &now, actor, "project_rename", &format!("project rename {old} → {new}"))?;
         transaction.execute(
-            "INSERT INTO events(at, actor, kind, field, old_value, new_value) VALUES (?1, ?2, 'project_renamed', 'project', ?3, ?4)",
-            params![now, actor, old, new],
+            "INSERT INTO events(at, actor, kind, field, old_value, new_value, operation_id)
+             VALUES (?1, ?2, 'project_renamed', 'project', ?3, ?4, ?5)",
+            params![now, actor, old, new, operation_id],
         )?;
         let violations: i64 = transaction.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
         if violations != 0 {
@@ -508,9 +543,11 @@ impl Store {
             "INSERT INTO issue_types(project_key, name, hierarchy, position) VALUES (?1, ?2, ?3, ?4)",
             params![project, name, hierarchy, position],
         )?;
+        let operation_id = insert_operation(&transaction, &now, actor, "issue_type", &format!("issue type add {project} {name}"))?;
         transaction.execute(
-            "INSERT INTO events(at, actor, kind, field, new_value) VALUES (?1, ?2, 'issue_type_added', 'issue_type', ?3)",
-            params![now, actor, name],
+            "INSERT INTO events(at, actor, kind, field, new_value, operation_id)
+             VALUES (?1, ?2, 'issue_type_added', 'issue_type', ?3, ?4)",
+            params![now, actor, name, operation_id],
         )?;
         transaction.commit()?;
         self.project(&project)
@@ -565,9 +602,17 @@ impl Store {
              ON CONFLICT(project_key, alias) DO UPDATE SET type_name = excluded.type_name",
             params![project, old, new],
         )?;
+        let operation_id = insert_operation(
+            &transaction,
+            &now,
+            actor,
+            "issue_type",
+            &format!("issue type rename {project} {old} → {new}"),
+        )?;
         transaction.execute(
-            "INSERT INTO events(at, actor, kind, field, old_value, new_value) VALUES (?1, ?2, 'issue_type_renamed', 'issue_type', ?3, ?4)",
-            params![now, actor, old, new],
+            "INSERT INTO events(at, actor, kind, field, old_value, new_value, operation_id)
+             VALUES (?1, ?2, 'issue_type_renamed', 'issue_type', ?3, ?4, ?5)",
+            params![now, actor, old, new, operation_id],
         )?;
         let violations: i64 = transaction.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
         if violations != 0 {

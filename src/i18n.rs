@@ -84,6 +84,8 @@ pub struct TuiLabels {
     pub status: &'static str,
     pub completion_confirm: &'static str,
     pub completion_confirm_hint: &'static str,
+    pub undo_confirm: &'static str,
+    pub undo_confirm_hint: &'static str,
     pub dates: &'static str,
     pub properties: &'static str,
     pub choose_parent: &'static str,
@@ -211,19 +213,21 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                         ("b", "Backlog"),
                     ],
                 ),
-                ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
+                ("General", &[("u", "undo"), ("r", "refresh"), ("?", "help"), ("q", "quit")]),
             ],
             detail_help: &[
                 ("Move", &[("↑↓/jk", "scroll"), ("h/Esc/q", "back")]),
                 ("Edit", &[("s", "status"), ("d", "dates"), ("p", "properties"), ("m", "sprint")]),
                 ("Body", &[("e", "description"), ("c", "comment")]),
-                ("General", &[("?", "help")]),
+                ("General", &[("u", "undo"), ("?", "help")]),
             ],
             key_help: "Key help",
-            help_body: "↑↓/jk move or scroll\nEnter/l open or show details\nh/← collapse, parent, or back\nSpace fold (WBS)\nh/l fold, open, or parent (WBS)\ns transition  d dates  e description  c comment\np properties (details)  m sprint (issues/details)\nn create  / search  f filter  o sort  x completed  b Backlog\nz/Z fold/open all  r refresh  q quit\nSprint: [] switch  / search\nv WBS source\nx completed (WBS sprint source)\nSettings: ↑↓/jk move  Enter/e change\n4 Settings\n1/2/3 switch screen (Issues, Sprint, WBS)  Tab next screen",
+            help_body: "↑↓/jk move or scroll\nEnter/l open or show details\nh/← collapse, parent, or back\nSpace fold (WBS)\nh/l fold, open, or parent (WBS)\ns transition  d dates  e description  c comment\np properties (details)  m sprint (issues/details)\nn create  / search  f filter  o sort  x completed  b Backlog\nz/Z fold/open all  u undo  r refresh  q quit\nSprint: [] switch  / search\nv WBS source\nx completed (WBS sprint source)\nSettings: ↑↓/jk move  Enter/e change\n4 Settings\n1/2/3 switch screen (Issues, Sprint, WBS)  Tab next screen",
             status: "Select status",
             completion_confirm: "Confirm completion",
             completion_confirm_hint: "y: complete all · n/Esc: cancel",
+            undo_confirm: "Confirm undo",
+            undo_confirm_hint: "y: undo · n/Esc: cancel",
             dates: "Edit dates",
             properties: "Properties",
             choose_parent: "Choose parent",
@@ -301,25 +305,25 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                     "Sprint",
                     &[("N", "new"), ("E", "edit"), ("S", "start"), ("C", "complete"), ("D", "delete")],
                 ),
-                ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
+                ("General", &[("u", "undo"), ("r", "refresh"), ("?", "help"), ("q", "quit")]),
             ],
             wbs_help: &[
                 ("Move", &[("↑↓", "row"), ("Space", "fold"), ("Enter", "details")]),
                 ("Period", &[("←→", "7 days"), ("+/-", "zoom"), ("a", "all"), ("t", "today")]),
                 ("Edit", &[("s", "status"), ("d", "dates"), ("v", "source")]),
-                ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
+                ("General", &[("u", "undo"), ("r", "refresh"), ("?", "help"), ("q", "quit")]),
             ],
             wbs_sprint_help: &[
                 ("Move", &[("↑↓", "row"), ("Space", "fold"), ("Enter", "details")]),
                 ("Period", &[("←→", "7 days"), ("+/-", "zoom"), ("a", "all"), ("t", "today")]),
                 ("View", &[("s", "status"), ("v", "source"), ("x", "completed"), ("d", "dates")]),
-                ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
+                ("General", &[("u", "undo"), ("r", "refresh"), ("?", "help"), ("q", "quit")]),
             ],
             settings_help: &[
                 ("Move", &[("↑↓/jk", "move")]),
                 ("Settings", &[("Enter", "change")]),
                 ("", &[]),
-                ("General", &[("?", "help"), ("q", "quit")]),
+                ("General", &[("u", "undo"), ("?", "help"), ("q", "quit")]),
             ],
             sprint_create: "Create sprint",
             sprint_edit: "Edit sprint",
@@ -374,19 +378,21 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                         ("b", "バックログ"),
                     ],
                 ),
-                ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
+                ("全体", &[("u", "取消"), ("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
             ],
             detail_help: &[
                 ("移動", &[("↑↓/jk", "スクロール"), ("h/Esc/q", "戻る")]),
                 ("編集", &[("s", "状態"), ("d", "日付"), ("p", "プロパティ"), ("m", "スプリント")]),
                 ("本文", &[("e", "説明"), ("c", "コメント")]),
-                ("全体", &[("?", "ヘルプ")]),
+                ("全体", &[("u", "取消"), ("?", "ヘルプ")]),
             ],
             key_help: "キー一覧",
-            help_body: "↑↓/jk 移動・スクロール\nEnter/l 開く・詳細\nh/← 畳む・親・戻る\nSpace 折畳（WBS）\nh/l 畳む・開く・親（WBS）\ns 遷移  d 日付  e 説明  c コメント\np プロパティ（詳細）  m スプリント（課題・詳細）\nn 作成  / 検索  f フィルタ  o 並び  x 完了済み  b バックログ\nz/Z 全て畳む・開く  r 再読込  q 終了\nスプリント: [] 切替  / 検索\nv 対象切替\nx 完了済み（WBS のスプリント対象）\n設定: ↑↓/jk 移動  Enter/e 変更\n4 設定\n1/2/3 画面切替（課題・スプリント・WBS）  Tab 次の画面",
+            help_body: "↑↓/jk 移動・スクロール\nEnter/l 開く・詳細\nh/← 畳む・親・戻る\nSpace 折畳（WBS）\nh/l 畳む・開く・親（WBS）\ns 遷移  d 日付  e 説明  c コメント\np プロパティ（詳細）  m スプリント（課題・詳細）\nn 作成  / 検索  f フィルタ  o 並び  x 完了済み  b バックログ\nz/Z 全て畳む・開く  u 取消  r 再読込  q 終了\nスプリント: [] 切替  / 検索\nv 対象切替\nx 完了済み（WBS のスプリント対象）\n設定: ↑↓/jk 移動  Enter/e 変更\n4 設定\n1/2/3 画面切替（課題・スプリント・WBS）  Tab 次の画面",
             status: "ステータスの選択",
             completion_confirm: "完了の確認",
             completion_confirm_hint: "y: すべて完了にする · n/Esc: やめる",
+            undo_confirm: "取消の確認",
+            undo_confirm_hint: "y: 取り消す · n/Esc: やめる",
             dates: "日付の編集",
             properties: "プロパティ",
             choose_parent: "親の選択",
@@ -461,25 +467,25 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                     &[("Enter", "詳細"), ("m", "出し入れ"), ("s", "状態"), ("x", "完了済み"), ("o", "並べ替え")],
                 ),
                 ("スプリント", &[("N", "作成"), ("E", "編集"), ("S", "開始"), ("C", "終了"), ("D", "削除")]),
-                ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
+                ("全体", &[("u", "取消"), ("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
             ],
             wbs_help: &[
                 ("移動", &[("↑↓", "行"), ("Space", "折畳"), ("Enter", "詳細")]),
                 ("期間", &[("←→", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("t", "今日")]),
                 ("編集", &[("s", "状態"), ("d", "日付"), ("v", "対象")]),
-                ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
+                ("全体", &[("u", "取消"), ("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
             ],
             wbs_sprint_help: &[
                 ("移動", &[("↑↓", "行"), ("Space", "折畳"), ("Enter", "詳細")]),
                 ("期間", &[("←→", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("t", "今日")]),
                 ("表示", &[("s", "状態"), ("v", "対象"), ("x", "完了済み"), ("d", "日付")]),
-                ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
+                ("全体", &[("u", "取消"), ("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
             ],
             settings_help: &[
                 ("移動", &[("↑↓/jk", "移動")]),
                 ("設定", &[("Enter", "変更")]),
                 ("", &[]),
-                ("全体", &[("?", "ヘルプ"), ("q", "終了")]),
+                ("全体", &[("u", "取消"), ("?", "ヘルプ"), ("q", "終了")]),
             ],
             sprint_create: "スプリントの作成",
             sprint_edit: "スプリントの編集",
@@ -693,6 +699,43 @@ pub fn tui_completion_succeeded(lang: Lang, key: &str, count: usize) -> String {
         }
         Lang::Ja => format!("{key} と子課題 {count} 件を完了にしました"),
     }
+}
+
+pub fn tui_undo_affected(lang: Lang, count: usize) -> String {
+    match lang {
+        Lang::En => format!("Affects {count} issue(s)"),
+        Lang::Ja => format!("対象課題：{count} 件"),
+    }
+}
+
+pub fn operation_summary(lang: Lang, summary: &str) -> String {
+    if lang == Lang::En {
+        return summary.to_owned();
+    }
+    for (english, japanese) in [
+        ("sprint complete ", "スプリント終了 "),
+        ("sprint create ", "スプリント作成 "),
+        ("sprint delete ", "スプリント削除 "),
+        ("sprint edit ", "スプリント編集 "),
+        ("sprint start ", "スプリント開始 "),
+        ("sprint add ", "スプリント追加 "),
+        ("sprint remove ", "スプリント除外 "),
+        ("transition ", "遷移 "),
+        ("create ", "作成 "),
+        ("edit ", "編集 "),
+        ("comment ", "コメント "),
+        ("unlink ", "リンク解除 "),
+        ("link ", "リンク "),
+        ("import ", "取り込み "),
+        ("project ", "プロジェクト "),
+        ("issue type ", "課題種類 "),
+        ("undo ", "取消 "),
+    ] {
+        if let Some(rest) = summary.strip_prefix(english) {
+            return format!("{japanese}{rest}");
+        }
+    }
+    summary.to_owned()
 }
 
 pub fn issue_commented(lang: Lang, key: &str) -> String {
