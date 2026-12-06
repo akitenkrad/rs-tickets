@@ -5,10 +5,11 @@ use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
+use crate::obsidian::IssueNotes;
 use crate::store::issues::{IssueView, TransitionsView};
 use crate::store::projects::{ProjectList, ProjectView};
 use crate::store::query::{ListIssue, ListView, PickView, StatsView, TreeView};
-use crate::store::sprints::{BurndownView, SprintList, SprintView};
+use crate::store::sprints::{BurndownView, SprintList, SprintView, VelocityView};
 
 pub fn json_line<T: Serialize>(value: &T) -> AppResult<String> {
     Ok(serde_json::to_string(value)?)
@@ -25,7 +26,7 @@ pub fn issue(issue: &IssueView, lang: Lang) -> AppResult<String> {
     lines.push(format!(
         "{}: {}",
         labels.points,
-        issue.story_points.map(|value| value.to_string()).unwrap_or_else(|| "-".to_owned())
+        issue.story_points.map(crate::text::format_points).unwrap_or_else(|| "-".to_owned())
     ));
     lines.push(format!(
         "{}: {}",
@@ -342,6 +343,63 @@ pub fn sprints(sprints: &SprintList, lang: Lang) -> String {
             ]
         }));
     }
+    crate::text::format_table(&rows).join("\n")
+}
+
+pub fn velocity(velocity: &VelocityView, lang: Lang) -> String {
+    let mut rows = vec![match lang {
+        Lang::En => vec!["ID".into(), "Name".into(), "Completed".into(), "Points".into(), "Issues".into()],
+        Lang::Ja => vec!["ID".into(), "名前".into(), "終了日時".into(), "完了ポイント".into(), "完了件数".into()],
+    }];
+    if velocity.sprints.is_empty() {
+        rows.push(vec!["-".into(), "-".into(), "-".into(), "-".into(), "-".into()]);
+    } else {
+        rows.extend(velocity.sprints.iter().map(|sprint| {
+            vec![
+                sprint.id.to_string(),
+                sprint.name.clone(),
+                sprint.completed_at.clone(),
+                crate::text::format_points(sprint.completed_points),
+                sprint.completed_issues.to_string(),
+            ]
+        }));
+    }
+    let average = velocity
+        .average_last_3
+        .map_or_else(|| "—".to_owned(), crate::text::format_points_one_decimal);
+    let mut lines = crate::text::format_table(&rows);
+    lines.push(match lang {
+        Lang::En => format!("Average (last 3): {average}"),
+        Lang::Ja => format!("直近 3 件の平均: {average}"),
+    });
+    lines.join("\n")
+}
+
+pub fn notes(notes: &IssueNotes, lang: Lang) -> String {
+    if notes.notes.is_empty() {
+        return match lang {
+            Lang::En => "No notes".to_owned(),
+            Lang::Ja => "ノートがありません".to_owned(),
+        };
+    }
+    let mut rows = vec![match lang {
+        Lang::En => vec!["No.".into(), "Source".into(), "Path".into(), "URI".into()],
+        Lang::Ja => vec!["番号".into(), "出所".into(), "パス".into(), "URI".into()],
+    }];
+    rows.extend(notes.notes.iter().enumerate().map(|(index, note)| {
+        let source = match (lang, note.source) {
+            (Lang::En, crate::obsidian::NoteSource::Description) => "description",
+            (Lang::En, crate::obsidian::NoteSource::Frontmatter) => "frontmatter",
+            (Lang::Ja, crate::obsidian::NoteSource::Description) => "説明欄",
+            (Lang::Ja, crate::obsidian::NoteSource::Frontmatter) => "参照",
+        };
+        vec![
+            (index + 1).to_string(),
+            source.to_owned(),
+            note.path.clone(),
+            note.uri.clone().unwrap_or_else(|| "-".to_owned()),
+        ]
+    }));
     crate::text::format_table(&rows).join("\n")
 }
 

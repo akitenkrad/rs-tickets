@@ -1,6 +1,6 @@
 //! Issue, comment, link, and workflow persistence.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -357,8 +357,8 @@ impl Store {
         push_change(&mut changes, "priority", old.priority.as_deref(), priority.as_deref());
         push_change(&mut changes, "start_date", old.start.as_deref(), start.as_deref());
         push_change(&mut changes, "due_date", old.due.as_deref(), due.as_deref());
-        let old_points = old.points.map(|value| value.to_string());
-        let new_points = points.map(|value| value.to_string());
+        let old_points = old.points.map(crate::text::format_points);
+        let new_points = points.map(crate::text::format_points);
         push_change(&mut changes, "story_points", old_points.as_deref(), new_points.as_deref());
         let added = new_labels.difference(&old_labels).cloned().collect::<Vec<_>>();
         let removed = old_labels.difference(&new_labels).cloned().collect::<Vec<_>>();
@@ -618,6 +618,24 @@ impl Store {
 
     pub fn resolve_issue_key(&self, key: &str) -> AppResult<String> {
         resolve_issue_key(&self.connection, key)
+    }
+
+    pub(crate) fn issue_descriptions(&self) -> AppResult<Vec<(String, String)>> {
+        let mut statement = self.connection.prepare("SELECT key, description_md FROM issues ORDER BY key")?;
+        Ok(statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub(crate) fn issue_key_alias_map(&self) -> AppResult<HashMap<String, String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT key, key FROM issues
+             UNION ALL
+             SELECT alias, issue_key FROM issue_key_aliases",
+        )?;
+        Ok(statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<HashMap<_, _>, _>>()?)
     }
 }
 

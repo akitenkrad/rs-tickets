@@ -214,20 +214,16 @@ fn assert_styled_heading(buffer: &Buffer, width: u16, height: u16, heading: &str
 
 fn assert_header_tabs(buffer: &Buffer, width: u16, lang: Lang, active: usize) {
     let tabs = match lang {
-        Lang::En => ["1 Issues", "2 Sprint", "3 WBS", "4 Settings"],
-        Lang::Ja => ["1 課題", "2 スプリント", "3 WBS", "4 設定"],
+        Lang::En => ["1 Issues", "2 Sprint", "5 Planning", "3 WBS", "4 Settings"],
+        Lang::Ja => ["1 課題", "2 スプリント", "5 計画", "3 WBS", "4 設定"],
     };
     for (index, tab) in tabs.into_iter().enumerate() {
         let column = find_text(buffer, width, 0, tab).unwrap_or_else(|| panic!("missing tab {tab:?}: {}", line_text(buffer, width, 0)));
         if index == active {
-            // Reversed instead of a fixed black text colour: themes map Black
-            // close to the highlight colour and the label vanished in Ghostty.
             assert_eq!(buffer[(column, 0)].fg, Color::Cyan, "active tab {tab:?}");
             assert_eq!(buffer[(column, 0)].bg, Color::Reset, "active tab {tab:?}");
-            assert!(
-                buffer[(column, 0)].modifier.contains(Modifier::REVERSED | Modifier::BOLD),
-                "active tab {tab:?}"
-            );
+            assert!(buffer[(column, 0)].modifier.contains(Modifier::BOLD), "active tab {tab:?}");
+            assert!(!buffer[(column, 0)].modifier.contains(Modifier::REVERSED), "active tab {tab:?}");
         } else {
             assert!(!buffer[(column, 0)].modifier.contains(Modifier::REVERSED), "inactive tab {tab:?}");
             assert_eq!(buffer[(column, 0)].fg, Color::Cyan, "inactive tab number {tab:?}");
@@ -307,11 +303,13 @@ fn header_tabs_mark_current_screen_and_detail_origin_in_both_languages() {
         for (keys, active) in [
             (vec![], 0),
             (vec![Key::Char('2')], 1),
-            (vec![Key::Char('3')], 2),
-            (vec![Key::Char('4')], 3),
+            (vec![Key::Char('5')], 2),
+            (vec![Key::Char('3')], 3),
+            (vec![Key::Char('4')], 4),
             (vec![Key::Enter], 0),
             (vec![Key::Char('2'), Key::Enter], 1),
-            (vec![Key::Char('3'), Key::Enter], 2),
+            (vec![Key::Char('5'), Key::Enter], 2),
+            (vec![Key::Char('3'), Key::Enter], 3),
         ] {
             let (_temp, mut app) = fixture_with_lang(lang);
             for key in keys {
@@ -660,8 +658,8 @@ fn help_modal_contains_every_footer_group_and_pair_for_each_screen_and_language(
 #[test]
 fn help_modal_mentions_screen_switching_in_both_languages() {
     for (lang, expected_switching, expected_settings) in [
-        (Lang::En, "1/2/3 switch screen (Issues, Sprint, WBS)  Tab next screen", "4 Settings"),
-        (Lang::Ja, "1/2/3 画面切替（課題・スプリント・WBS）  Tab 次の画面", "4 設定"),
+        (Lang::En, "1/2/3/4/5 switch screen  Tab next screen", "4 Settings"),
+        (Lang::Ja, "1/2/3/4/5 画面切替  Tab 次の画面", "4 設定"),
     ] {
         let (_temp, mut app) = fixture_with_lang(lang);
         app.handle_key(Key::Char('?')).unwrap();

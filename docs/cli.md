@@ -567,3 +567,11 @@ rs-tickets render burndown <SPRINT_ID> --out <PATH> [--width <PX>]
 rs-tickets render wbs --out charts/wbs.png --jql "project = DEMO" --all --width 1200
 rs-tickets render burndown 1 --out charts/burndown.png
 ```
+
+## Sprint velocity
+
+`rs-tickets sprint velocity --project DEMO --last 6` shows closed-sprint completed points and issue counts. Add global `--json` for machine output. `--last` defaults to 6; the average uses the latest three available closed sprints.
+
+## Obsidian notes
+
+`rs-tickets notes DEMO-12` lists linked notes. `rs-tickets open DEMO-12 [N]` opens the 1-based note number, defaulting to 1. Add `--print` to print its URI without launching an application.

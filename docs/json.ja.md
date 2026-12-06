@@ -189,3 +189,19 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `recur-run/v1` | `today:string`，`dry_run:boolean`，`created:{key,project,rule,occurrence_date,seq,summary,start,due,parent}[]` | 各項目の `parent` | プロジェクト・ルール内では occurrence 日付順 |
 | `operations/v1` | `operations: Operation[]` | 不可 | 各操作は `id`，`at`，`actor`，`kind`，`summary`，`undone`，`undoable` を持つ |
 | `undo/v1` | `operation: Operation`，`affected_issues: integer`，`affected_sprints: integer`，`undone: boolean` | 不可 | 確認時は `undone` が false，`--yes` で実行した後は true |
+
+## スプリント velocity
+
+```json
+{"sprints":[{"id":7,"name":"Sprint 7","start_date":"2026-01-01","end_date":"2026-01-07","completed_at":"2026-01-07T09:00:00Z","completed_points":13.0,"completed_issues":4}],"average_last_3":11.5}
+```
+
+closed スプリントがなければ `average_last_3` は `null` です．
+
+## Obsidian ノート
+
+```json
+{"key":"DEMO-12","notes":[{"label":"Architecture","path":"Design/Architecture","uri":"obsidian://open?vault=MyVault&file=Design/Architecture","source":"description"},{"label":"Review","path":"Reviews/Review","uri":null,"source":"frontmatter"}]}
+```
+
+`source` は `description` または `frontmatter` です．開けないノートの `uri` は `null` です．

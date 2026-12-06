@@ -84,6 +84,23 @@ pub struct BurndownDay {
     pub removed: usize,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct VelocitySprint {
+    pub id: i64,
+    pub name: String,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub completed_at: String,
+    pub completed_points: f64,
+    pub completed_issues: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct VelocityView {
+    pub sprints: Vec<VelocitySprint>,
+    pub average_last_3: Option<f64>,
+}
+
 #[derive(Debug)]
 pub struct CreateSprintInput {
     pub project: String,
@@ -682,6 +699,42 @@ impl Store {
             schema: "rs-tickets.burndown/v1",
             sprint,
             days,
+        })
+    }
+
+    pub fn velocity(&self, project: &str, last: usize) -> AppResult<VelocityView> {
+        let project = self.resolve_project_key(project)?;
+        let mut statement = self.connection.prepare(
+            "SELECT sp.id, sp.name, sp.start_date, sp.end_date, sp.completed_at,
+                    COALESCE(SUM(CASE WHEN i.resolved_at IS NOT NULL AND i.resolved_at <= sp.completed_at
+                                      THEN COALESCE(i.story_points, 0) ELSE 0 END), 0),
+                    SUM(CASE WHEN i.resolved_at IS NOT NULL AND i.resolved_at <= sp.completed_at THEN 1 ELSE 0 END)
+             FROM sprints sp
+             LEFT JOIN sprint_issues si ON si.sprint_id = sp.id AND si.removed_at IS NULL
+             LEFT JOIN issues i ON i.key = si.issue_key
+             WHERE sp.project_key = ?1 AND sp.state = 'closed' AND sp.completed_at IS NOT NULL
+             GROUP BY sp.id
+             ORDER BY sp.completed_at DESC, sp.id DESC",
+        )?;
+        let all = statement
+            .query_map([project], |row| {
+                let count = row.get::<_, i64>(6)?;
+                Ok(VelocitySprint {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    start_date: row.get(2)?,
+                    end_date: row.get(3)?,
+                    completed_at: row.get(4)?,
+                    completed_points: row.get(5)?,
+                    completed_issues: usize::try_from(count).unwrap_or_default(),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let recent = all.iter().take(3).collect::<Vec<_>>();
+        let average_last_3 = (!recent.is_empty()).then(|| recent.iter().map(|sprint| sprint.completed_points).sum::<f64>() / recent.len() as f64);
+        Ok(VelocityView {
+            sprints: all.into_iter().take(last).collect(),
+            average_last_3,
         })
     }
 }

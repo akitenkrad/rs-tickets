@@ -2,6 +2,16 @@
 
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
+/// Formats story points while normalizing IEEE-754 negative zero for display.
+pub fn format_points(value: f64) -> String {
+    if value == 0.0 { "0".to_owned() } else { value.to_string() }
+}
+
+/// Formats a one-decimal points value without exposing negative zero.
+pub fn format_points_one_decimal(value: f64) -> String {
+    if value == 0.0 { "0.0".to_owned() } else { format!("{value:.1}") }
+}
+
 /// Truncates a string to at most `width` terminal cells and adds an ellipsis when needed.
 pub fn truncate_to_width(value: &str, width: usize) -> String {
     if value.width() <= width {

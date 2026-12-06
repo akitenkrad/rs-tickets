@@ -567,3 +567,11 @@ rs-tickets render burndown <SPRINT_ID> --out <PATH> [--width <PX>]
 rs-tickets render wbs --out charts/wbs.png --jql "project = DEMO" --all --width 1200
 rs-tickets render burndown 1 --out charts/burndown.png
 ```
+
+## スプリント velocity
+
+`rs-tickets sprint velocity --project DEMO --last 6` は closed スプリントの完了ポイントと件数を表示します．機械向け出力にはグローバルの `--json` を付けます．`--last` の既定値は 6 で，平均は利用可能な直近 3 スプリントから計算します．
+
+## Obsidian ノート
+
+`rs-tickets notes DEMO-12` は紐づくノートを表示します．`rs-tickets open DEMO-12 [N]` は 1 始まりの番号でノートを開き，省略時は 1 件目です．`--print` を付けると，アプリを起動せず URI だけを表示します．

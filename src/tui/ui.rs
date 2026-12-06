@@ -11,8 +11,8 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use term_graphics::image_cache::{ImageRegions, place_image};
 
 use super::app::{
-    App, CreateField, DateField, DueFilter, FilterEditor, FilterField, ListSortField, Modal, PropertyEditor, Row, Screen, SortEditor,
-    SprintChoiceKind, SprintCreateField, parent_choice_indices,
+    App, CreateField, DateField, DueFilter, FilterEditor, FilterField, ListSortField, Modal, ObsidianSettingField, PlanningFocus, PropertyEditor,
+    Row, Screen, SortEditor, SprintChoiceKind, SprintCreateField, parent_choice_indices,
 };
 use super::editor::EditorCommandSource;
 
@@ -37,6 +37,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         Screen::List => draw_list(frame, app, content),
         Screen::Detail => draw_detail(frame, app, content),
         Screen::Sprint => draw_sprint(frame, app, content),
+        Screen::Planning => draw_planning(frame, app, content),
         Screen::Wbs => draw_wbs(frame, app, content),
         Screen::Settings => draw_settings(frame, app, content),
     }
@@ -54,21 +55,19 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let tabs = [
         (Screen::List, "1", labels.tab_issues),
         (Screen::Sprint, "2", labels.tab_sprint),
+        (Screen::Planning, "5", labels.tab_planning),
         (Screen::Wbs, "3", labels.tab_wbs),
         (Screen::Settings, "4", labels.tab_settings),
     ];
     for (index, (screen, number, label)) in tabs.into_iter().enumerate() {
         if index > 0 {
-            header.push(Span::raw("  "));
+            header.push(Span::raw("   "));
         }
+        let text = format!("{number} {label}");
         if app.tab_screen() == screen {
-            header.push(Span::styled(
-                format!(" {number} {label} "),
-                Style::new().fg(Color::Cyan).add_modifier(Modifier::REVERSED | Modifier::BOLD),
-            ));
+            header.push(Span::styled(text, Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)));
         } else {
-            header.push(Span::styled(number, Style::new().fg(Color::Cyan)));
-            header.push(Span::raw(format!(" {label}")));
+            header.push(Span::styled(text, Style::new().fg(Color::Cyan)));
         }
     }
     let header_width = header
@@ -119,7 +118,20 @@ fn draw_settings(frame: &mut Frame<'_>, app: &App, area: Rect) {
         EditorCommandSource::Editor => labels.source_editor,
         EditorCommandSource::Default => labels.source_default,
     };
-    let items = [(labels.editor, choice.command.as_str(), source)];
+    let obsidian = app.obsidian_setting();
+    let vault_name = obsidian.vault_name.as_deref().unwrap_or("-");
+    let vault_path = obsidian.vault_path.as_deref().unwrap_or("-");
+    let frontmatter_keys = obsidian.frontmatter_keys.join(", ");
+    let (vault_name_label, vault_path_label, keys_label) = match app.lang {
+        Lang::En => ("Vault name", "Vault path", "Frontmatter keys"),
+        Lang::Ja => ("Vault 名", "Vault パス", "frontmatter キー"),
+    };
+    let items = [
+        (labels.editor, choice.command.as_str(), source),
+        (vault_name_label, vault_name, ""),
+        (vault_path_label, vault_path, ""),
+        (keys_label, frontmatter_keys.as_str(), ""),
+    ];
     let lines = items
         .iter()
         .enumerate()
@@ -330,6 +342,182 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
         );
         frame.render_widget(Paragraph::new(chart_text), inner);
     }
+}
+
+fn draw_planning(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let lang = app.lang;
+    let labels = i18n::tui_labels(lang);
+    let selected = app.selected_sprint();
+    let planned = app.planning_sprint().iter().filter_map(|issue| issue.story_points).sum::<f64>();
+    let done = app
+        .planning_sprint()
+        .iter()
+        .filter(|issue| issue.category == "done")
+        .filter_map(|issue| issue.story_points)
+        .sum::<f64>();
+    let unestimated = app.planning_sprint().iter().filter(|issue| issue.story_points.is_none()).count();
+    let velocity = app.planning_velocity();
+    let average = velocity.as_ref().and_then(|view| view.average_last_3);
+    let load = average.filter(|value| *value > 0.0).map(|value| {
+        let percent = planned / value * 100.0;
+        if percent == 0.0 { 0.0 } else { percent }
+    });
+    let bar_width = 20;
+    let filled = load
+        .map_or(0, |value| ((value / 100.0) * bar_width as f64).round() as usize)
+        .min(bar_width);
+    let bar = format!("{}{}", "█".repeat(filled), "░".repeat(bar_width - filled));
+    let load_style = match load {
+        Some(value) if value > 120.0 => Style::new().fg(Color::Red),
+        Some(value) if value > 100.0 => Style::new().fg(Color::Yellow),
+        Some(_) => Style::new().fg(Color::Green),
+        None => Style::new().fg(Color::DarkGray),
+    };
+    let summary = selected.map_or_else(
+        || match lang {
+            Lang::En => "No sprints. Press N to create one".to_owned(),
+            Lang::Ja => "スプリントがありません．N で作成".to_owned(),
+        },
+        |sprint| {
+            let period = format!("{} – {}", sprint.start.as_deref().unwrap_or("—"), sprint.end.as_deref().unwrap_or("—"));
+            format!("{} · {period} · {}", sprint.name, i18n::sprint_state(lang, &sprint.state))
+        },
+    );
+    let estimate_style = if unestimated > 0 { Style::new().fg(Color::Yellow) } else { Style::new() };
+    let planned = crate::text::format_points(planned);
+    let done = crate::text::format_points(done);
+    let [summary_area, rest] = Layout::vertical([Constraint::Length(5), Constraint::Fill(1)]).areas(area);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::styled(summary, Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Line::raw(match lang {
+                Lang::En => format!(
+                    "Planned {planned} · completed {done} · velocity {}",
+                    average.map_or_else(|| "—".into(), crate::text::format_points_one_decimal)
+                ),
+                Lang::Ja => format!(
+                    "計画ポイント {planned} · うち完了 {done} · velocity {}",
+                    average.map_or_else(|| "—".into(), crate::text::format_points_one_decimal)
+                ),
+            }),
+            Line::from(vec![
+                Span::styled(
+                    load.map_or_else(
+                        || format!("{} — ", labels.planning_load),
+                        |value| format!("{} {value:.0}% ", labels.planning_load),
+                    ),
+                    load_style,
+                ),
+                Span::styled(bar, load_style),
+                Span::raw("  "),
+                Span::styled(format!("{} {unestimated}", labels.planning_unestimated), estimate_style),
+            ]),
+        ])
+        .block(Block::new().borders(Borders::ALL)),
+        summary_area,
+    );
+    let show_history = rest.height >= 15;
+    let (tables, history) = if show_history {
+        let [tables, history] = Layout::vertical([Constraint::Fill(1), Constraint::Length(7)]).areas(rest);
+        (tables, Some(history))
+    } else {
+        (rest, None)
+    };
+    let [left, right] = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(tables);
+    draw_planning_table(frame, app, left, PlanningFocus::Backlog);
+    draw_planning_table(frame, app, right, PlanningFocus::Sprint);
+    if let (Some(history), Some(velocity)) = (history, velocity) {
+        let max = velocity.sprints.iter().map(|sprint| sprint.completed_points).fold(0.0_f64, f64::max);
+        let lines = velocity
+            .sprints
+            .iter()
+            .take(6)
+            .map(|sprint| {
+                let width = if max > 0.0 {
+                    (sprint.completed_points / max * 20.0).round() as usize
+                } else {
+                    0
+                };
+                Line::raw(format!(
+                    "{:<18} {:>6} {}",
+                    truncate_to_width(&sprint.name, 18),
+                    crate::text::format_points(sprint.completed_points),
+                    "█".repeat(width)
+                ))
+            })
+            .collect::<Vec<_>>();
+        frame.render_widget(
+            Paragraph::new(lines).block(Block::new().borders(Borders::ALL).title(" velocity ")),
+            history,
+        );
+    }
+}
+
+fn draw_planning_table(frame: &mut Frame<'_>, app: &App, area: Rect, focus: PlanningFocus) {
+    let labels = i18n::tui_labels(app.lang);
+    let (issues, selected, marks, title) = match focus {
+        PlanningFocus::Backlog => (
+            app.planning_backlog(),
+            app.planning_backlog_selected(),
+            app.planning_backlog_marks(),
+            " Backlog ",
+        ),
+        PlanningFocus::Sprint => (
+            app.planning_sprint(),
+            app.planning_sprint_selected(),
+            app.planning_sprint_marks(),
+            " Sprint ",
+        ),
+    };
+    let active = app.planning_focus() == focus;
+    let border = if active { Color::Cyan } else { Color::DarkGray };
+    let height = usize::from(area.height.saturating_sub(2));
+    let offset = selected.saturating_sub(height.saturating_sub(2));
+    let mut lines = vec![Line::styled(
+        "  Key        Type      Priority Points Due         Summary",
+        Style::new().fg(Color::DarkGray),
+    )];
+    if issues.is_empty() {
+        let message = match focus {
+            PlanningFocus::Sprint => labels.planning_no_issues,
+            PlanningFocus::Backlog => labels.planning_no_backlog_issues,
+        };
+        lines.push(Line::styled(message, Style::new().fg(Color::DarkGray)));
+    } else {
+        lines.extend(
+            issues
+                .iter()
+                .enumerate()
+                .skip(offset)
+                .take(height.saturating_sub(1))
+                .map(|(index, issue)| {
+                    let mark = if marks.contains(&issue.key) { "*" } else { " " };
+                    let cursor = if active && index == selected { ">" } else { " " };
+                    let text = format!(
+                        "{cursor}{mark}{:<10} {:<9} {:<8} {:>6} {:<11} {}",
+                        issue.key,
+                        truncate_to_width(&issue.issue_type, 9),
+                        issue.priority.as_deref().unwrap_or("-"),
+                        issue.story_points.map_or_else(|| "-".into(), crate::text::format_points),
+                        issue.due.as_deref().unwrap_or("-"),
+                        issue.summary
+                    );
+                    let mut style = if issue.category == "done" {
+                        Style::new().fg(Color::DarkGray)
+                    } else {
+                        Style::new()
+                    };
+                    if active && index == selected {
+                        style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+                    }
+                    Line::styled(truncate_to_width(&text, usize::from(area.width.saturating_sub(2))), style)
+                }),
+        );
+    }
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::new().borders(Borders::ALL).border_style(Style::new().fg(border)).title(title)),
+        area,
+    );
 }
 
 fn draw_burndown_terminal_axes(frame: &mut Frame<'_>, points: &[crate::viz::burndown::BurndownPoint], inner: Rect, plot: Rect, max: usize) {
@@ -739,7 +927,7 @@ fn draw_detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
         field(labels.sprint, issue.sprint.as_ref().map_or("-", |sprint| sprint.name.as_str())),
         field(
             labels.points,
-            &issue.story_points.map_or_else(|| "-".to_owned(), |value| value.to_string()),
+            &issue.story_points.map_or_else(|| "-".to_owned(), crate::text::format_points),
         ),
         field(labels.labels, &issue.labels.join(", ")),
         field(labels.parent, &parent),
@@ -748,8 +936,21 @@ fn draw_detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
         field(labels.resolved, &issue.resolved.as_deref().map_or_else(|| "-".to_owned(), display_time)),
         field(labels.version, &issue.version.to_string()),
         Line::raw(""),
-        section(labels.description),
     ];
+    if !app.detail_notes().is_empty() {
+        lines.push(section(labels.notes));
+        lines.extend(app.detail_notes().iter().enumerate().map(|(index, note)| {
+            let source = match (app.lang, note.source) {
+                (Lang::En, crate::obsidian::NoteSource::Description) => "description",
+                (Lang::En, crate::obsidian::NoteSource::Frontmatter) => "reference",
+                (Lang::Ja, crate::obsidian::NoteSource::Description) => "説明欄",
+                (Lang::Ja, crate::obsidian::NoteSource::Frontmatter) => "参照",
+            };
+            Line::raw(format!("{}. {}  ({source})", index + 1, note.label))
+        }));
+        lines.push(Line::raw(""));
+    }
+    lines.push(section(labels.description));
     if issue.description.is_empty() {
         lines.push(Line::styled("-", Style::new().fg(Color::DarkGray)));
     } else {
@@ -842,6 +1043,7 @@ fn screen_help_groups(app: &App, labels: &i18n::TuiLabels) -> &'static [i18n::Ke
         Screen::List => labels.list_help,
         Screen::Detail => labels.detail_help,
         Screen::Sprint => labels.sprint_help,
+        Screen::Planning => labels.planning_help,
         Screen::Wbs if app.wbs_uses_sprint() => labels.wbs_sprint_help,
         Screen::Wbs => labels.wbs_help,
         Screen::Settings => labels.settings_help,
@@ -1232,7 +1434,7 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                 values.summary.clone(),
                 values.issue_type.clone(),
                 values.priority.clone().unwrap_or_else(|| labels.none.to_owned()),
-                values.points.map_or_else(|| labels.none.to_owned(), |points| points.to_string()),
+                values.points.map_or_else(|| labels.none.to_owned(), crate::text::format_points),
                 values.labels.join(" "),
                 values.parent.clone().unwrap_or_else(|| labels.none.to_owned()),
             ];
@@ -1370,6 +1572,53 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                 Line::styled(labels.editor_setting_hint, Style::new().fg(Color::DarkGray)),
             ],
             4,
+        ),
+        Modal::ObsidianSetting { field, value } => (
+            match (lang, field) {
+                (Lang::En, ObsidianSettingField::VaultName) => "Vault name",
+                (Lang::En, ObsidianSettingField::VaultPath) => "Vault path",
+                (Lang::En, ObsidianSettingField::FrontmatterKeys) => "Frontmatter keys",
+                (Lang::Ja, ObsidianSettingField::VaultName) => "Vault 名",
+                (Lang::Ja, ObsidianSettingField::VaultPath) => "Vault パス",
+                (Lang::Ja, ObsidianSettingField::FrontmatterKeys) => "frontmatter キー",
+            },
+            vec![
+                Line::raw(value.clone()),
+                Line::styled(labels.editor_setting_hint, Style::new().fg(Color::DarkGray)),
+            ],
+            4,
+        ),
+        Modal::PlanningSearch { value } => (
+            if lang == Lang::Ja { "Backlog の絞り込み" } else { "Filter Backlog" },
+            vec![
+                Line::raw(value.clone()),
+                Line::styled(labels.search_hint, Style::new().fg(Color::DarkGray)),
+            ],
+            4,
+        ),
+        Modal::PlanningPoints { value, .. } => (
+            if lang == Lang::Ja { "ポイント" } else { "Points" },
+            vec![
+                Line::raw(value.clone()),
+                Line::styled(labels.property_input_hint, Style::new().fg(Color::DarkGray)),
+            ],
+            4,
+        ),
+        Modal::NoteChoice { notes, selected } => (
+            if lang == Lang::Ja { "ノートを開く" } else { "Open note" },
+            notes
+                .iter()
+                .enumerate()
+                .map(|(index, note)| {
+                    let marker = if index == *selected { ">" } else { " " };
+                    Line::raw(format!("{marker} {}. {}", index + 1, note.path))
+                })
+                .chain(std::iter::once(Line::styled(
+                    "↑↓/jk · 1-9 · Enter · Esc",
+                    Style::new().fg(Color::DarkGray),
+                )))
+                .collect(),
+            (notes.len() as u16 + 3).clamp(4, 14),
         ),
         Modal::Create {
             issue_type,

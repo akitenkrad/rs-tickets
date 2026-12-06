@@ -6,33 +6,55 @@ use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
 
 use crate::error::{AppError, AppResult};
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Config {
     pub backup: BackupConfig,
     pub snapshot: SnapshotConfig,
     pub tui: TuiConfig,
     pub render: RenderConfig,
+    pub obsidian: ObsidianConfig,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct BackupConfig {
     pub mirrors: Vec<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SnapshotConfig {
     pub path: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct TuiConfig {
     pub default_jql: Option<String>,
     pub editor: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct RenderConfig {
     pub font: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ObsidianConfig {
+    pub vault_name: Option<String>,
+    pub vault_path: Option<String>,
+    pub frontmatter_keys: Vec<String>,
+    pub exclude: Vec<String>,
+    pub opener: Option<String>,
+}
+
+impl Default for ObsidianConfig {
+    fn default() -> Self {
+        Self {
+            vault_name: None,
+            vault_path: None,
+            frontmatter_keys: vec!["tickets".to_owned()],
+            exclude: vec![".obsidian".to_owned(), ".trash".to_owned(), "node_modules".to_owned()],
+            opener: None,
+        }
+    }
 }
 
 pub fn load(database: &Path) -> AppResult<Config> {
@@ -99,11 +121,25 @@ pub fn load(database: &Path) -> AppResult<Config> {
                 .ok_or_else(|| AppError::Invalid(format!("invalid {}: render.font must be a string", path.display())))?,
         ),
     };
+    let obsidian = table(&document, "obsidian", &path)?;
+    let defaults = ObsidianConfig::default();
+    let vault_name = optional_string(obsidian, "vault_name", &path)?;
+    let vault_path = optional_string(obsidian, "vault_path", &path)?;
+    let frontmatter_keys = string_array(obsidian, "frontmatter_keys", &path)?.unwrap_or(defaults.frontmatter_keys);
+    let exclude = string_array(obsidian, "exclude", &path)?.unwrap_or(defaults.exclude);
+    let opener = optional_string(obsidian, "opener", &path)?;
     Ok(Config {
         backup: BackupConfig { mirrors },
         snapshot: SnapshotConfig { path: snapshot_path },
         tui: TuiConfig { default_jql, editor },
         render: RenderConfig { font },
+        obsidian: ObsidianConfig {
+            vault_name,
+            vault_path,
+            frontmatter_keys,
+            exclude,
+            opener,
+        },
     })
 }
 
@@ -153,7 +189,63 @@ pub fn save(database: &Path, config: &Config) -> AppResult<()> {
             }
         }
     }
+    save_optional_string(&mut document, "obsidian", "vault_name", config.obsidian.vault_name.as_deref(), &path)?;
+    save_optional_string(&mut document, "obsidian", "vault_path", config.obsidian.vault_path.as_deref(), &path)?;
+    save_string_array(&mut document, "obsidian", "frontmatter_keys", &config.obsidian.frontmatter_keys, &path)?;
+    save_string_array(&mut document, "obsidian", "exclude", &config.obsidian.exclude, &path)?;
+    save_optional_string(&mut document, "obsidian", "opener", config.obsidian.opener.as_deref(), &path)?;
     std::fs::write(path, document.to_string())?;
+    Ok(())
+}
+
+fn optional_string(table: Option<&Table>, key: &str, path: &Path) -> AppResult<Option<String>> {
+    table
+        .and_then(|table| table.get(key))
+        .map(|item| {
+            item.as_value()
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| AppError::Invalid(format!("invalid {}: obsidian.{key} must be a string", path.display())))
+        })
+        .transpose()
+}
+
+fn string_array(table: Option<&Table>, key: &str, path: &Path) -> AppResult<Option<Vec<String>>> {
+    table
+        .and_then(|table| table.get(key))
+        .map(|item| {
+            let array = item
+                .as_value()
+                .and_then(Value::as_array)
+                .ok_or_else(|| AppError::Invalid(format!("invalid {}: obsidian.{key} must be an array", path.display())))?;
+            array
+                .iter()
+                .map(|value| {
+                    value
+                        .as_str()
+                        .map(ToOwned::to_owned)
+                        .ok_or_else(|| AppError::Invalid(format!("invalid {}: obsidian.{key} must contain strings", path.display())))
+                })
+                .collect::<AppResult<Vec<_>>>()
+        })
+        .transpose()
+}
+
+fn save_optional_string(document: &mut DocumentMut, table: &str, key: &str, value: Option<&str>, path: &Path) -> AppResult<()> {
+    if let Some(value) = value.filter(|value| !value.is_empty()) {
+        replace_preserving_decor(table_key_mut(document, table, key, path)?, toml_edit::value(value));
+    } else if let Some(table) = document.get_mut(table).and_then(Item::as_table_mut) {
+        table.remove(key);
+    }
+    Ok(())
+}
+
+fn save_string_array(document: &mut DocumentMut, table: &str, key: &str, values: &[String], path: &Path) -> AppResult<()> {
+    let mut array = Array::new();
+    for value in values {
+        array.push(value.as_str());
+    }
+    replace_preserving_decor(table_key_mut(document, table, key, path)?, toml_edit::value(array));
     Ok(())
 }
 

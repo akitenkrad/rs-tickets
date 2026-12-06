@@ -189,3 +189,19 @@ Errors are one JSON line on standard error and leave standard output empty. Impo
 | `recur-run/v1` | `today:string`, `dry_run:boolean`, `created:{key,project,rule,occurrence_date,seq,summary,start,due,parent}[]` | item `parent` | occurrence-date order within project/rule order |
 | `operations/v1` | `operations: Operation[]` | no | each operation has `id`, `at`, `actor`, `kind`, `summary`, `undone`, and `undoable` |
 | `undo/v1` | `operation: Operation`, `affected_issues: integer`, `affected_sprints: integer`, `undone: boolean` | no | `undone` is false for a preview and true after `--yes` |
+
+## Sprint velocity
+
+```json
+{"sprints":[{"id":7,"name":"Sprint 7","start_date":"2026-01-01","end_date":"2026-01-07","completed_at":"2026-01-07T09:00:00Z","completed_points":13.0,"completed_issues":4}],"average_last_3":11.5}
+```
+
+`average_last_3` is `null` when no closed sprint exists.
+
+## Obsidian notes
+
+```json
+{"key":"DEMO-12","notes":[{"label":"Architecture","path":"Design/Architecture","uri":"obsidian://open?vault=MyVault&file=Design/Architecture","source":"description"},{"label":"Review","path":"Reviews/Review","uri":null,"source":"frontmatter"}]}
+```
+
+`source` is `description` or `frontmatter`; `uri` is `null` when the note cannot be opened.

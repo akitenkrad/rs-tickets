@@ -13,6 +13,8 @@
 - Project-local named views shared by the TUI and CLI, including filters, sorting, completed, and backlog state
 - A terminal UI with issue list, detail, sprint, WBS, and settings screens, including filters, sorting, and terminal-image charts
 - Sprints with start, completion, carry-over, and burndown
+- Two-table sprint planning with completed-point velocity
+- Obsidian links and vault frontmatter reverse lookup
 - Daily, weekly, and monthly recurring issue rules with horizon-based, idempotent generation
 - Optimistic locking (`--if-version`) and a change history for every issue
 - Transactional undo from the CLI (`undo`) and TUI (`u`), with conflict detection

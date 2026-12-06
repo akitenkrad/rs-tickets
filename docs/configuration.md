@@ -142,3 +142,16 @@ schtasks /Create /SC DAILY /ST 06:00 /TN "rs-tickets recur" /TR "rs-tickets --db
 | `RS_TICKETS_NOW` | An RFC 3339 time that replaces the current time. Intended for tests and reproducible examples. |
 
 There is no environment variable for the language; pass `--lang ja` for Japanese output.
+
+## Obsidian
+
+```toml
+[obsidian]
+vault_name = "MyVault"
+vault_path = "~/notes/MyVault"
+frontmatter_keys = ["tickets"]
+exclude = [".obsidian", ".trash", "node_modules"]
+opener = ""
+```
+
+`vault_name` builds wikilink URIs. `vault_path` enables recursive frontmatter lookup and expands `~`. The shown `frontmatter_keys` and `exclude` values are the defaults. Directories whose names start with `.` are always skipped, independently of `exclude`. An empty `opener` uses the platform default. `RS_TICKETS_OPENER` overrides it and receives the URI as one argument. Without this section, existing `obsidian://` description links can still open; wikilinks are displayed without an openable URI.

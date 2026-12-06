@@ -88,6 +88,16 @@ pub enum Command {
     Import(ImportArgs),
     /// Manage project sprints.
     Sprint(SprintArgs),
+    /// List Obsidian notes linked to an issue.
+    Notes { key: String },
+    /// Open an Obsidian note linked to an issue.
+    Open {
+        key: String,
+        #[arg(default_value_t = 1)]
+        number: usize,
+        #[arg(long)]
+        print: bool,
+    },
     /// Manage recurring issue rules.
     Recur(RecurArgs),
     /// Write a deterministic dashboard snapshot.
@@ -360,6 +370,13 @@ pub enum SprintCommand {
     },
     /// Reconstruct daily sprint progress.
     Burndown { id: i64 },
+    /// Show completed-point velocity for closed sprints.
+    Velocity {
+        #[arg(long, default_value = "TASK")]
+        project: String,
+        #[arg(long, default_value_t = 6)]
+        last: usize,
+    },
 }
 
 #[derive(Debug, Args)]

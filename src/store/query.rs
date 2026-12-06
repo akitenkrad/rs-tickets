@@ -243,6 +243,42 @@ impl Store {
         })
     }
 
+    /// Loads the planning backlog without the labels, links, and sprint history
+    /// enrichment required by the general-purpose list command.
+    pub(crate) fn planning_backlog_issues(&self, project: &str) -> AppResult<Vec<ListIssue>> {
+        let project = self.resolve_project_key(project)?;
+        let sql = format!(
+            "{} {}
+             LEFT JOIN (
+                 SELECT qsi.issue_key
+                 FROM sprint_issues qsi
+                 JOIN sprints qsp ON qsp.id = qsi.sprint_id
+                 WHERE qsi.removed_at IS NULL AND qsp.state IN ('future', 'active')
+                 GROUP BY qsi.issue_key
+             ) open_sprint ON open_sprint.issue_key = i.key
+             WHERE i.project_key = ?1
+             AND i.archived_at IS NULL
+             AND s.category != 'done'
+             AND it.hierarchy = 0
+             AND open_sprint.issue_key IS NULL",
+            issue_select(),
+            issue_from()
+        );
+        query_issue_rows_basic(self.connection(), &sql, &[project.into()], clock::today()?)
+    }
+
+    /// Loads current members of one sprint using a single query and no list-only enrichment.
+    pub(crate) fn planning_sprint_issues(&self, sprint_id: i64) -> AppResult<Vec<ListIssue>> {
+        let sql = format!(
+            "{} {} JOIN sprint_issues psi ON psi.issue_key = i.key
+             WHERE psi.sprint_id = ?1 AND psi.removed_at IS NULL AND it.hierarchy = 0
+             ORDER BY i.seq",
+            issue_select(),
+            issue_from()
+        );
+        query_issue_rows_basic(self.connection(), &sql, &[sprint_id.into()], clock::today()?)
+    }
+
     pub fn issue_tree(&self, jql: &str, limit: Option<usize>, include_archived: bool) -> AppResult<TreeView> {
         let listed = self.list_issues(jql, limit, include_archived)?;
         let mut items = listed
@@ -434,8 +470,19 @@ fn issue_from() -> &'static str {
 }
 
 fn query_issue_rows(connection: &Connection, sql: &str, values: &[rusqlite::types::Value], today: chrono::NaiveDate) -> AppResult<Vec<ListIssue>> {
+    let mut issues = query_issue_rows_basic(connection, sql, values, today)?;
+    enrich_issues(connection, &mut issues)?;
+    Ok(issues)
+}
+
+fn query_issue_rows_basic(
+    connection: &Connection,
+    sql: &str,
+    values: &[rusqlite::types::Value],
+    today: chrono::NaiveDate,
+) -> AppResult<Vec<ListIssue>> {
     let mut statement = connection.prepare(sql)?;
-    let mut issues = statement
+    let issues = statement
         .query_map(params_from_iter(values.iter()), |row| {
             let due: Option<String> = row.get(12)?;
             Ok(ListIssue {
@@ -467,7 +514,6 @@ fn query_issue_rows(connection: &Connection, sql: &str, values: &[rusqlite::type
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    enrich_issues(connection, &mut issues)?;
     Ok(issues)
 }
 

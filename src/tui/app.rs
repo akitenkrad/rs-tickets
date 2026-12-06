@@ -6,6 +6,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::{Days, NaiveDate};
@@ -14,11 +16,12 @@ use term_graphics::graphics::{GraphicsDetection, GraphicsMode, GraphicsPreferenc
 use crate::config;
 use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
+use crate::obsidian::IssueNote;
 use crate::snapshot;
 use crate::store::Store;
 use crate::store::issues::{CreateIssueInput, EditIssueInput, IssueView};
 use crate::store::query::{DescendantCategoryCounts, ListIssue, TreeGroup, TreeView};
-use crate::store::sprints::{CreateSprintInput, EditSprintInput, SprintData};
+use crate::store::sprints::{CreateSprintInput, EditSprintInput, SprintData, VelocityView};
 use crate::store::views::StoredView;
 pub(crate) use crate::views::{DueFilter, ListFilter, ListSortField, SortDirection};
 use crate::views::{ListSort, ViewDefinition, view_jql};
@@ -30,6 +33,8 @@ use super::editor::{CrosstermTerminalMode, Editor, EditorCommand, ProcessEditor,
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const WBS_ZOOM_DAYS: [i64; 6] = [14, 30, 60, 90, 180, 365];
+type NoteIndex = HashMap<String, Vec<IssueNote>>;
+type NoteIndexMessage = (u64, AppResult<NoteIndex>);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Key {
@@ -49,8 +54,34 @@ pub(crate) enum Screen {
     List,
     Detail,
     Sprint,
+    Planning,
     Wbs,
     Settings,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PlanningFocus {
+    Backlog,
+    Sprint,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PlanningSort {
+    Priority,
+    Due,
+    Points,
+    Key,
+}
+
+impl PlanningSort {
+    fn next(self) -> Self {
+        match self {
+            Self::Priority => Self::Due,
+            Self::Due => Self::Points,
+            Self::Points => Self::Key,
+            Self::Key => Self::Priority,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -339,6 +370,13 @@ pub(crate) enum SprintCreateField {
     Goal,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ObsidianSettingField {
+    VaultName,
+    VaultPath,
+    FrontmatterKeys,
+}
+
 impl SprintCreateField {
     fn next(self) -> Self {
         match self {
@@ -444,6 +482,24 @@ pub(crate) enum Modal {
     EditorSetting {
         value: String,
     },
+    ObsidianSetting {
+        field: ObsidianSettingField,
+        value: String,
+    },
+    PlanningSearch {
+        value: String,
+    },
+    PlanningPoints {
+        key: String,
+        version: i64,
+        value: String,
+        /// The value still holds the issue's current points; the first typed character replaces it.
+        pristine: bool,
+    },
+    NoteChoice {
+        notes: Vec<IssueNote>,
+        selected: usize,
+    },
     Create {
         project: String,
         issue_type: String,
@@ -509,6 +565,12 @@ pub struct App {
     screen: Screen,
     detail_return: Screen,
     detail: Option<IssueView>,
+    detail_notes: Vec<IssueNote>,
+    note_cache: NoteIndex,
+    note_cache_loaded: bool,
+    note_index_generation: u64,
+    note_index_receiver: Option<Receiver<NoteIndexMessage>>,
+    note_indexing: bool,
     pub(crate) detail_scroll: u16,
     pub(crate) modal: Option<Modal>,
     status: Option<String>,
@@ -527,6 +589,17 @@ pub struct App {
     sprint_show_done: BTreeSet<i64>,
     sprint_selected: usize,
     sprint_sort: SprintSort,
+    planning_focus: PlanningFocus,
+    planning_backlog_all: Vec<ListIssue>,
+    planning_backlog: Vec<ListIssue>,
+    planning_sprint: Vec<ListIssue>,
+    planning_velocity: Option<VelocityView>,
+    planning_backlog_selected: usize,
+    planning_sprint_selected: usize,
+    planning_backlog_marks: BTreeSet<String>,
+    planning_sprint_marks: BTreeSet<String>,
+    planning_sort: PlanningSort,
+    planning_filter: String,
     wbs_source: WbsSource,
     wbs_sprint_id: Option<i64>,
     wbs_tree: TreeView,
@@ -600,6 +673,12 @@ impl App {
             screen: Screen::List,
             detail_return: Screen::List,
             detail: None,
+            detail_notes: Vec::new(),
+            note_cache: HashMap::new(),
+            note_cache_loaded: false,
+            note_index_generation: 0,
+            note_index_receiver: None,
+            note_indexing: false,
             detail_scroll: 0,
             modal: None,
             status: None,
@@ -618,6 +697,17 @@ impl App {
             sprint_show_done: BTreeSet::new(),
             sprint_selected: 0,
             sprint_sort: SprintSort::Key,
+            planning_focus: PlanningFocus::Backlog,
+            planning_backlog_all: Vec::new(),
+            planning_backlog: Vec::new(),
+            planning_sprint: Vec::new(),
+            planning_velocity: None,
+            planning_backlog_selected: 0,
+            planning_sprint_selected: 0,
+            planning_backlog_marks: BTreeSet::new(),
+            planning_sprint_marks: BTreeSet::new(),
+            planning_sort: PlanningSort::Priority,
+            planning_filter: String::new(),
             wbs_source: WbsSource::Issues,
             wbs_sprint_id: None,
             wbs_tree: tree.clone(),
@@ -638,6 +728,7 @@ impl App {
         app.rebuild_rows()?;
         app.rebuild_wbs_rows()?;
         app.reload_sprints()?;
+        app.restart_note_index()?;
         Ok(app)
     }
 
@@ -664,10 +755,12 @@ impl App {
             Key::Char('2') => return self.switch_screen(Screen::Sprint),
             Key::Char('3') => return self.switch_screen(Screen::Wbs),
             Key::Char('4') => return self.switch_screen(Screen::Settings),
+            Key::Char('5') => return self.switch_screen(Screen::Planning),
             Key::Tab if self.screen != Screen::Detail => {
                 let next = match self.screen {
                     Screen::List => Screen::Sprint,
-                    Screen::Sprint => Screen::Wbs,
+                    Screen::Sprint => Screen::Planning,
+                    Screen::Planning => Screen::Wbs,
                     Screen::Wbs => Screen::Settings,
                     Screen::Settings => Screen::List,
                     Screen::Detail => Screen::List,
@@ -680,19 +773,21 @@ impl App {
             Screen::List => self.handle_list_key(key),
             Screen::Detail => self.handle_detail_key(key),
             Screen::Sprint => self.handle_sprint_key(key),
+            Screen::Planning => self.handle_planning_key(key),
             Screen::Wbs => self.handle_wbs_key(key),
             Screen::Settings => self.handle_settings_key(key),
         }
     }
 
     pub fn refresh_if_due(&mut self, now: Instant) -> AppResult<bool> {
+        let note_index_changed = self.poll_note_index()?;
         if now.saturating_duration_since(self.last_revision_check) < REFRESH_INTERVAL {
-            return Ok(false);
+            return Ok(note_index_changed);
         }
         self.last_revision_check = now;
         let revision = self.store.revision()?;
         if revision == self.revision {
-            return Ok(false);
+            return Ok(note_index_changed);
         }
         self.reload()?;
         Ok(true)
@@ -724,6 +819,26 @@ impl App {
 
     pub fn is_sprint(&self) -> bool {
         self.screen == Screen::Sprint
+    }
+
+    pub fn is_planning(&self) -> bool {
+        self.screen == Screen::Planning
+    }
+
+    pub fn planning_backlog_keys(&self) -> Vec<&str> {
+        self.planning_backlog.iter().map(|issue| issue.key.as_str()).collect()
+    }
+
+    pub fn planning_sprint_keys(&self) -> Vec<&str> {
+        self.planning_sprint.iter().map(|issue| issue.key.as_str()).collect()
+    }
+
+    pub fn planning_selected_key(&self) -> Option<&str> {
+        self.planning_selected_issue().map(|issue| issue.key.as_str())
+    }
+
+    pub fn note_index_in_progress(&self) -> bool {
+        self.note_indexing
     }
 
     pub fn is_wbs(&self) -> bool {
@@ -866,6 +981,7 @@ impl App {
         match self.screen {
             Screen::List | Screen::Detail => self.tree.groups.iter().map(matched_group_count).sum(),
             Screen::Sprint => self.sprint_rows.len(),
+            Screen::Planning => self.planning_backlog.len() + self.planning_sprint.len(),
             Screen::Wbs => self.wbs_all_rows.len(),
             Screen::Settings => 0,
         }
@@ -888,8 +1004,16 @@ impl App {
         self.settings_selected
     }
 
+    pub(crate) fn obsidian_setting(&self) -> config::ObsidianConfig {
+        config::load(&self.database).map(|config| config.obsidian).unwrap_or_default()
+    }
+
     pub(crate) fn detail(&self) -> Option<&IssueView> {
         self.detail.as_ref()
+    }
+
+    pub(crate) fn detail_notes(&self) -> &[IssueNote] {
+        &self.detail_notes
     }
 
     pub(crate) fn detail_parent_label(&self) -> Option<String> {
@@ -936,6 +1060,38 @@ impl App {
 
     pub(crate) fn sprint_selected(&self) -> usize {
         self.sprint_selected
+    }
+
+    pub(crate) fn planning_focus(&self) -> PlanningFocus {
+        self.planning_focus
+    }
+
+    pub(crate) fn planning_backlog(&self) -> &[ListIssue] {
+        &self.planning_backlog
+    }
+
+    pub(crate) fn planning_sprint(&self) -> &[ListIssue] {
+        &self.planning_sprint
+    }
+
+    pub(crate) fn planning_backlog_selected(&self) -> usize {
+        self.planning_backlog_selected
+    }
+
+    pub(crate) fn planning_sprint_selected(&self) -> usize {
+        self.planning_sprint_selected
+    }
+
+    pub(crate) fn planning_backlog_marks(&self) -> &BTreeSet<String> {
+        &self.planning_backlog_marks
+    }
+
+    pub(crate) fn planning_sprint_marks(&self) -> &BTreeSet<String> {
+        &self.planning_sprint_marks
+    }
+
+    pub(crate) fn planning_velocity(&self) -> Option<&VelocityView> {
+        self.planning_velocity.as_ref()
     }
 
     pub(crate) fn issue_summary(&self, key: &str) -> Option<&str> {
@@ -1008,7 +1164,9 @@ impl App {
                 self.expand_all();
                 self.rebuild_rows()?;
             }
+            Key::Char('O') => self.open_selected_notes()?,
             Key::Char('r') => {
+                self.restart_note_index()?;
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
@@ -1028,9 +1186,11 @@ impl App {
             Key::Char('d') => self.open_dates()?,
             Key::Char('p') => self.open_properties()?,
             Key::Char('m') => self.open_issue_sprint_move()?,
+            Key::Char('o') => self.open_selected_notes()?,
             Key::Char('e') => self.edit_description()?,
             Key::Char('c') => self.add_comment()?,
             Key::Char('r') => {
+                self.restart_note_index()?;
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
@@ -1084,7 +1244,80 @@ impl App {
                 self.toggle_sprint_done()?;
             }
             Key::Enter => self.enter_sprint_issue()?,
+            Key::Char('O') => self.open_selected_notes()?,
             Key::Char('r') => {
+                self.restart_note_index()?;
+                self.reload()?;
+                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
+            }
+            Key::Char('?') => self.modal = Some(Modal::Help),
+            Key::Char('P') => self.switch_screen(Screen::Planning)?,
+            Key::Char('q') => self.quit = true,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn handle_planning_key(&mut self, key: Key) -> AppResult<()> {
+        match key {
+            Key::Left | Key::Char('h') => self.planning_focus = PlanningFocus::Backlog,
+            Key::Right | Key::Char('l') => self.planning_focus = PlanningFocus::Sprint,
+            Key::Up | Key::Char('k') => match self.planning_focus {
+                PlanningFocus::Backlog => self.planning_backlog_selected = self.planning_backlog_selected.saturating_sub(1),
+                PlanningFocus::Sprint => self.planning_sprint_selected = self.planning_sprint_selected.saturating_sub(1),
+            },
+            Key::Down | Key::Char('j') => match self.planning_focus {
+                PlanningFocus::Backlog => {
+                    self.planning_backlog_selected = (self.planning_backlog_selected + 1).min(self.planning_backlog.len().saturating_sub(1));
+                }
+                PlanningFocus::Sprint => {
+                    self.planning_sprint_selected = (self.planning_sprint_selected + 1).min(self.planning_sprint.len().saturating_sub(1));
+                }
+            },
+            Key::Char('g') => match self.planning_focus {
+                PlanningFocus::Backlog => self.planning_backlog_selected = 0,
+                PlanningFocus::Sprint => self.planning_sprint_selected = 0,
+            },
+            Key::Char('G') => match self.planning_focus {
+                PlanningFocus::Backlog => self.planning_backlog_selected = self.planning_backlog.len().saturating_sub(1),
+                PlanningFocus::Sprint => self.planning_sprint_selected = self.planning_sprint.len().saturating_sub(1),
+            },
+            Key::Char('[') => self.cycle_sprint(-1)?,
+            Key::Char(']') => self.cycle_sprint(1)?,
+            Key::Char(' ') => self.toggle_planning_mark(),
+            Key::Char('>') => self.move_planning_to_sprint()?,
+            Key::Char('<') => self.move_planning_to_backlog()?,
+            Key::Char('p') => self.open_planning_points(),
+            Key::Char('o') => {
+                let selected = self.planning_backlog.get(self.planning_backlog_selected).map(|issue| issue.key.clone());
+                self.planning_sort = self.planning_sort.next();
+                self.sort_planning_backlog();
+                if let Some(selected) = selected
+                    && let Some(index) = self.planning_backlog.iter().position(|issue| issue.key == selected)
+                {
+                    self.planning_backlog_selected = index;
+                }
+            }
+            Key::Char('/') => {
+                self.modal = Some(Modal::PlanningSearch {
+                    value: self.planning_filter.clone(),
+                })
+            }
+            Key::Char('N') => {
+                let (name, start, end) = default_sprint_fields(crate::clock::today()?);
+                self.modal = Some(Modal::SprintCreate {
+                    editing: None,
+                    name,
+                    start,
+                    end,
+                    goal: String::new(),
+                    field: SprintCreateField::Name,
+                });
+            }
+            Key::Enter => self.enter_planning_issue()?,
+            Key::Char('O') => self.open_selected_notes()?,
+            Key::Char('r') => {
+                self.restart_note_index()?;
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
@@ -1128,6 +1361,7 @@ impl App {
             Key::Char('s') => self.open_status()?,
             Key::Enter => self.enter_wbs_issue()?,
             Key::Char('r') => {
+                self.restart_note_index()?;
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
@@ -1139,15 +1373,31 @@ impl App {
     }
 
     fn handle_settings_key(&mut self, key: Key) -> AppResult<()> {
-        const SETTING_COUNT: usize = 1;
+        const SETTING_COUNT: usize = 4;
         match key {
             Key::Up | Key::Char('k') => self.settings_selected = self.settings_selected.saturating_sub(1),
             Key::Down | Key::Char('j') => {
                 self.settings_selected = (self.settings_selected + 1).min(SETTING_COUNT.saturating_sub(1));
             }
             Key::Enter | Key::Char('e') => {
-                let value = config::load(&self.database)?.tui.editor.unwrap_or_default();
-                self.modal = Some(Modal::EditorSetting { value });
+                let loaded = config::load(&self.database)?;
+                self.modal = Some(match self.settings_selected {
+                    0 => Modal::EditorSetting {
+                        value: loaded.tui.editor.unwrap_or_default(),
+                    },
+                    1 => Modal::ObsidianSetting {
+                        field: ObsidianSettingField::VaultName,
+                        value: loaded.obsidian.vault_name.unwrap_or_default(),
+                    },
+                    2 => Modal::ObsidianSetting {
+                        field: ObsidianSettingField::VaultPath,
+                        value: loaded.obsidian.vault_path.unwrap_or_default(),
+                    },
+                    _ => Modal::ObsidianSetting {
+                        field: ObsidianSettingField::FrontmatterKeys,
+                        value: loaded.obsidian.frontmatter_keys.join(", "),
+                    },
+                });
             }
             Key::Char('?') => self.modal = Some(Modal::Help),
             Key::Char('q') => self.quit = true,
@@ -1637,6 +1887,127 @@ impl App {
                 Key::Enter => !self.save_editor_setting(value)?,
                 _ => true,
             },
+            Modal::ObsidianSetting { field, value } => match key {
+                Key::Backspace => {
+                    value.pop();
+                    true
+                }
+                Key::Char(character) => {
+                    value.push(character);
+                    true
+                }
+                Key::Enter => {
+                    let mut loaded = config::load(&self.database)?;
+                    match field {
+                        ObsidianSettingField::VaultName => loaded.obsidian.vault_name = (!value.trim().is_empty()).then(|| value.trim().to_owned()),
+                        ObsidianSettingField::VaultPath => loaded.obsidian.vault_path = (!value.trim().is_empty()).then(|| value.trim().to_owned()),
+                        ObsidianSettingField::FrontmatterKeys => {
+                            let values = value
+                                .split([',', ' '])
+                                .map(str::trim)
+                                .filter(|value| !value.is_empty())
+                                .map(ToOwned::to_owned)
+                                .collect::<Vec<_>>();
+                            loaded.obsidian.frontmatter_keys = if values.is_empty() { vec!["tickets".to_owned()] } else { values };
+                        }
+                    }
+                    config::save(&self.database, &loaded)?;
+                    self.restart_note_index()?;
+                    self.status = Some(i18n::tui_labels(self.lang).settings_saved.to_owned());
+                    false
+                }
+                _ => true,
+            },
+            Modal::PlanningSearch { value } => match key {
+                Key::Backspace => {
+                    value.pop();
+                    true
+                }
+                Key::Char(character) => {
+                    value.push(character);
+                    true
+                }
+                Key::Enter => {
+                    self.planning_filter.clone_from(value);
+                    let selected = self.planning_backlog.get(self.planning_backlog_selected).map(|issue| issue.key.clone());
+                    self.apply_planning_filter();
+                    if let Some(selected) = selected
+                        && let Some(index) = self.planning_backlog.iter().position(|issue| issue.key == selected)
+                    {
+                        self.planning_backlog_selected = index;
+                    }
+                    false
+                }
+                _ => true,
+            },
+            Modal::PlanningPoints {
+                key: issue_key,
+                version,
+                value,
+                pristine,
+            } => match key {
+                Key::Backspace => {
+                    *pristine = false;
+                    value.pop();
+                    true
+                }
+                Key::Char(character) => {
+                    if std::mem::take(pristine) {
+                        value.clear();
+                    }
+                    value.push(character);
+                    true
+                }
+                Key::Enter => {
+                    let points = if value.trim().is_empty() {
+                        Some(None)
+                    } else if let Ok(points) = value.trim().parse::<f64>()
+                        && points.is_finite()
+                        && points >= 0.0
+                    {
+                        Some(Some(points))
+                    } else {
+                        self.status = Some(i18n::tui_labels(self.lang).points_invalid.to_owned());
+                        return Ok(());
+                    };
+                    let result = self.store.edit_issue(
+                        issue_key,
+                        EditIssueInput {
+                            points,
+                            if_version: Some(*version),
+                            ..EditIssueInput::default()
+                        },
+                        "tui",
+                    );
+                    self.finish_planning_write(result.map(|_| ()))?;
+                    false
+                }
+                _ => true,
+            },
+            Modal::NoteChoice { notes, selected } => match key {
+                Key::Up | Key::Char('k') => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                Key::Down | Key::Char('j') => {
+                    *selected = (*selected + 1).min(notes.len().saturating_sub(1));
+                    true
+                }
+                Key::Char(character) if character.is_ascii_digit() && character != '0' => {
+                    let index = character.to_digit(10).unwrap_or_default() as usize - 1;
+                    if let Some(note) = notes.get(index) {
+                        self.open_note(note.clone())?;
+                        false
+                    } else {
+                        true
+                    }
+                }
+                Key::Enter if !notes.is_empty() => {
+                    self.open_note(notes[*selected].clone())?;
+                    false
+                }
+                _ => true,
+            },
             Modal::Create {
                 project,
                 issue_type,
@@ -1836,6 +2207,7 @@ impl App {
             return Ok(());
         }
         self.detail = Some(self.store.issue(&row.key, true, true)?);
+        self.detail_notes = self.notes_for_key(&row.key)?;
         self.detail_scroll = 0;
         self.detail_return = Screen::List;
         self.screen = Screen::Detail;
@@ -1867,15 +2239,20 @@ impl App {
     fn close_detail(&mut self) {
         self.screen = self.detail_return;
         self.detail = None;
+        self.detail_notes.clear();
         self.detail_scroll = 0;
     }
 
     fn switch_screen(&mut self, screen: Screen) -> AppResult<()> {
         self.detail = None;
+        self.detail_notes.clear();
         self.detail_scroll = 0;
         self.screen = screen;
         if screen == Screen::Sprint {
             self.reload_sprints()?;
+        } else if screen == Screen::Planning {
+            self.reload_planning_rows()?;
+            self.reload_planning_velocity()?;
         } else if screen == Screen::Wbs && self.wbs_source == WbsSource::Sprint {
             self.reload_wbs_tree()?;
             self.rebuild_wbs_rows()?;
@@ -1903,6 +2280,8 @@ impl App {
         self.selected_row()
             .map(|row| row.project.clone())
             .or_else(|| self.sprint_rows.first().map(|issue| issue.project.clone()))
+            .or_else(|| self.planning_backlog.first().map(|issue| issue.project.clone()))
+            .or_else(|| self.planning_sprint.first().map(|issue| issue.project.clone()))
             .or_else(|| self.wbs_rows.first().map(|row| row.project.clone()))
             .or_else(|| {
                 self.store
@@ -1959,7 +2338,195 @@ impl App {
         self.selected_sprint_id = Some(self.navigable_sprint_ids[next]);
         self.sprint_selected_from_search = false;
         self.sprint_selected = 0;
-        self.reload_sprint_rows()
+        if self.screen == Screen::Planning {
+            self.reload_planning_sprint_rows()?;
+        } else {
+            self.reload_sprint_rows()?;
+        }
+        Ok(())
+    }
+
+    fn reload_planning_rows(&mut self) -> AppResult<()> {
+        let backlog_key = self.planning_backlog.get(self.planning_backlog_selected).map(|issue| issue.key.clone());
+        let sprint_key = self.planning_sprint.get(self.planning_sprint_selected).map(|issue| issue.key.clone());
+        let project = self
+            .selected_sprint()
+            .map(|sprint| sprint.project.clone())
+            .or_else(|| self.store.projects().ok()?.projects.first().map(|project| project.key.clone()));
+        let Some(project) = project else {
+            self.planning_backlog_all.clear();
+            self.planning_backlog.clear();
+            self.planning_sprint.clear();
+            self.planning_velocity = None;
+            return Ok(());
+        };
+        self.planning_backlog_all = self.store.planning_backlog_issues(&project)?;
+        self.apply_planning_filter();
+        self.reload_planning_sprint_rows()?;
+        self.planning_backlog_selected = backlog_key
+            .as_deref()
+            .and_then(|key| self.planning_backlog.iter().position(|issue| issue.key == key))
+            .unwrap_or(self.planning_backlog_selected.min(self.planning_backlog.len().saturating_sub(1)));
+        self.planning_sprint_selected = sprint_key
+            .as_deref()
+            .and_then(|key| self.planning_sprint.iter().position(|issue| issue.key == key))
+            .unwrap_or(self.planning_sprint_selected.min(self.planning_sprint.len().saturating_sub(1)));
+        self.planning_backlog_marks
+            .retain(|key| self.planning_backlog_all.iter().any(|issue| &issue.key == key));
+        self.planning_sprint_marks
+            .retain(|key| self.planning_sprint.iter().any(|issue| &issue.key == key));
+        Ok(())
+    }
+
+    fn reload_planning_sprint_rows(&mut self) -> AppResult<()> {
+        let selected = self.planning_sprint.get(self.planning_sprint_selected).map(|issue| issue.key.clone());
+        self.planning_sprint = match self.selected_sprint_id() {
+            Some(id) => self.store.planning_sprint_issues(id)?,
+            None => Vec::new(),
+        };
+        self.planning_sprint_selected = selected
+            .as_deref()
+            .and_then(|key| self.planning_sprint.iter().position(|issue| issue.key == key))
+            .unwrap_or(self.planning_sprint_selected.min(self.planning_sprint.len().saturating_sub(1)));
+        self.planning_sprint_marks
+            .retain(|key| self.planning_sprint.iter().any(|issue| &issue.key == key));
+        Ok(())
+    }
+
+    fn reload_planning_velocity(&mut self) -> AppResult<()> {
+        self.planning_velocity = self.selected_sprint().map(|sprint| self.store.velocity(&sprint.project, 6)).transpose()?;
+        Ok(())
+    }
+
+    fn apply_planning_filter(&mut self) {
+        let needle = self.planning_filter.to_lowercase();
+        self.planning_backlog = self
+            .planning_backlog_all
+            .iter()
+            .filter(|issue| needle.is_empty() || issue.key.to_lowercase().contains(&needle) || issue.summary.to_lowercase().contains(&needle))
+            .cloned()
+            .collect();
+        self.sort_planning_backlog();
+        self.planning_backlog_selected = self.planning_backlog_selected.min(self.planning_backlog.len().saturating_sub(1));
+    }
+
+    fn sort_planning_backlog(&mut self) {
+        let sort = self.planning_sort;
+        self.planning_backlog.sort_by(|left, right| match sort {
+            PlanningSort::Priority => priority_rank(right.priority.as_deref())
+                .cmp(&priority_rank(left.priority.as_deref()))
+                .then_with(|| left.due.cmp(&right.due))
+                .then_with(|| left.key.cmp(&right.key)),
+            PlanningSort::Due => left.due.cmp(&right.due).then_with(|| left.key.cmp(&right.key)),
+            PlanningSort::Points => left
+                .story_points
+                .partial_cmp(&right.story_points)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| left.key.cmp(&right.key)),
+            PlanningSort::Key => left.key.cmp(&right.key),
+        });
+    }
+
+    fn planning_selected_issue(&self) -> Option<&ListIssue> {
+        match self.planning_focus {
+            PlanningFocus::Backlog => self.planning_backlog.get(self.planning_backlog_selected),
+            PlanningFocus::Sprint => self.planning_sprint.get(self.planning_sprint_selected),
+        }
+    }
+
+    fn toggle_planning_mark(&mut self) {
+        let key = self.planning_selected_issue().map(|issue| issue.key.clone());
+        if let Some(key) = key {
+            let marks = match self.planning_focus {
+                PlanningFocus::Backlog => &mut self.planning_backlog_marks,
+                PlanningFocus::Sprint => &mut self.planning_sprint_marks,
+            };
+            if !marks.remove(&key) {
+                marks.insert(key);
+            }
+        }
+    }
+
+    fn move_planning_to_sprint(&mut self) -> AppResult<()> {
+        let Some(id) = self.selected_sprint_id() else { return Ok(()) };
+        let keys = if self.planning_backlog_marks.is_empty() {
+            self.planning_backlog
+                .get(self.planning_backlog_selected)
+                .map(|issue| vec![issue.key.clone()])
+                .unwrap_or_default()
+        } else {
+            self.planning_backlog_marks.iter().cloned().collect()
+        };
+        let selected = self.planning_backlog.get(self.planning_backlog_selected).map(|issue| issue.key.clone());
+        if !keys.is_empty() {
+            let result = self.store.add_to_sprint(id, &keys, "tui").map(|_| ());
+            self.finish_planning_write(result)?;
+            if let Some(selected) = selected
+                && let Some(index) = self.planning_sprint.iter().position(|issue| issue.key == selected)
+            {
+                self.planning_focus = PlanningFocus::Sprint;
+                self.planning_sprint_selected = index;
+            }
+        }
+        Ok(())
+    }
+
+    fn move_planning_to_backlog(&mut self) -> AppResult<()> {
+        let candidates = if self.planning_sprint_marks.is_empty() {
+            self.planning_sprint.get(self.planning_sprint_selected).into_iter().collect::<Vec<_>>()
+        } else {
+            self.planning_sprint
+                .iter()
+                .filter(|issue| self.planning_sprint_marks.contains(&issue.key))
+                .collect()
+        };
+        let skipped = candidates.iter().filter(|issue| issue.category == "done").count();
+        let keys = candidates
+            .into_iter()
+            .filter(|issue| issue.category != "done")
+            .map(|issue| issue.key.clone())
+            .collect::<Vec<_>>();
+        let selected = self.planning_sprint.get(self.planning_sprint_selected).map(|issue| issue.key.clone());
+        if !keys.is_empty() {
+            let result = self.store.remove_from_sprints(&keys, "tui").map(|_| ());
+            self.finish_planning_write(result)?;
+            if let Some(selected) = selected
+                && let Some(index) = self.planning_backlog.iter().position(|issue| issue.key == selected)
+            {
+                self.planning_focus = PlanningFocus::Backlog;
+                self.planning_backlog_selected = index;
+            }
+        }
+        if skipped > 0 {
+            self.status = Some(match self.lang {
+                Lang::En => format!("Skipped {skipped} completed issue(s)"),
+                Lang::Ja => format!("完了済み {skipped} 件をスキップしました"),
+            });
+        }
+        Ok(())
+    }
+
+    fn open_planning_points(&mut self) {
+        if let Some(issue) = self.planning_selected_issue() {
+            self.modal = Some(Modal::PlanningPoints {
+                key: issue.key.clone(),
+                version: issue.version,
+                value: issue.story_points.map_or_else(String::new, crate::text::format_points),
+                pristine: true,
+            });
+        }
+    }
+
+    fn enter_planning_issue(&mut self) -> AppResult<()> {
+        let Some(key) = self.planning_selected_issue().map(|issue| issue.key.clone()) else {
+            return Ok(());
+        };
+        self.detail = Some(self.store.issue(&key, true, true)?);
+        self.detail_notes = self.notes_for_key(&key)?;
+        self.detail_return = Screen::Planning;
+        self.screen = Screen::Detail;
+        self.detail_scroll = 0;
+        Ok(())
     }
 
     fn reload_sprint_rows(&mut self) -> AppResult<()> {
@@ -2173,24 +2740,146 @@ impl App {
     }
 
     fn enter_sprint_issue(&mut self) -> AppResult<()> {
-        let Some(issue) = self.sprint_rows.get(self.sprint_selected) else {
+        let Some(key) = self.sprint_rows.get(self.sprint_selected).map(|issue| issue.key.clone()) else {
             return Ok(());
         };
-        self.selected = Some(issue.key.clone());
-        self.detail = Some(self.store.issue(&issue.key, true, true)?);
+        self.selected = Some(key.clone());
+        self.detail = Some(self.store.issue(&key, true, true)?);
+        self.detail_notes = self.notes_for_key(&key)?;
         self.detail_return = Screen::Sprint;
         self.screen = Screen::Detail;
         Ok(())
     }
 
     fn enter_wbs_issue(&mut self) -> AppResult<()> {
-        let Some(row) = self.wbs_rows.get(self.wbs_selected) else {
+        let Some(key) = self.wbs_rows.get(self.wbs_selected).map(|row| row.key.clone()) else {
             return Ok(());
         };
-        self.selected = Some(row.key.clone());
-        self.detail = Some(self.store.issue(&row.key, true, true)?);
+        self.selected = Some(key.clone());
+        self.detail = Some(self.store.issue(&key, true, true)?);
+        self.detail_notes = self.notes_for_key(&key)?;
         self.detail_return = Screen::Wbs;
         self.screen = Screen::Detail;
+        Ok(())
+    }
+
+    fn notes_for_key(&mut self, key: &str) -> AppResult<Vec<IssueNote>> {
+        self.poll_note_index()?;
+        let key = self.store.resolve_issue_key(key)?;
+        if self.note_cache_loaded
+            && let Some(notes) = self.note_cache.get(&key)
+        {
+            return Ok(notes.clone());
+        }
+        let configured = config::load(&self.database)?;
+        let (_, notes) = crate::obsidian::description_notes_for_issue(&self.store, &configured.obsidian, &key)?;
+        if self.note_indexing {
+            self.status = Some(note_indexing_message(self.lang).to_owned());
+        }
+        Ok(notes)
+    }
+
+    fn restart_note_index(&mut self) -> AppResult<()> {
+        self.note_index_generation = self.note_index_generation.wrapping_add(1);
+        let generation = self.note_index_generation;
+        self.note_cache.clear();
+        self.note_cache_loaded = false;
+        self.note_index_receiver = None;
+        self.note_indexing = false;
+        let configured = config::load(&self.database)?;
+        if configured.obsidian.vault_path.is_none() {
+            self.note_cache_loaded = true;
+            return Ok(());
+        }
+        let database = self.database.clone();
+        let obsidian = configured.obsidian;
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let result = Store::open(&database).and_then(|store| crate::obsidian::all_notes(&store, &obsidian));
+            let _ = sender.send((generation, result));
+        });
+        self.note_index_receiver = Some(receiver);
+        self.note_indexing = true;
+        Ok(())
+    }
+
+    fn poll_note_index(&mut self) -> AppResult<bool> {
+        let received = match self.note_index_receiver.as_ref().map(Receiver::try_recv) {
+            Some(Ok(message)) => Some(message),
+            Some(Err(TryRecvError::Empty)) | None => return Ok(false),
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.note_index_receiver = None;
+                self.note_indexing = false;
+                return Ok(false);
+            }
+        };
+        self.note_index_receiver = None;
+        self.note_indexing = false;
+        let Some((generation, result)) = received else { return Ok(false) };
+        if generation != self.note_index_generation {
+            return Ok(false);
+        }
+        match result {
+            Ok(notes) => {
+                self.note_cache = notes;
+                self.note_cache_loaded = true;
+                if self.screen == Screen::Detail
+                    && let Some(key) = self.detail.as_ref().map(|issue| issue.key.clone())
+                {
+                    let key = self.store.resolve_issue_key(&key)?;
+                    self.detail_notes = self.note_cache.get(&key).cloned().unwrap_or_default();
+                }
+            }
+            Err(error) => {
+                self.status = Some(error.render(false, self.lang));
+            }
+        }
+        Ok(true)
+    }
+
+    fn open_selected_notes(&mut self) -> AppResult<()> {
+        let Some((key, _)) = self.selected_identity() else {
+            return Ok(());
+        };
+        let notes = self.notes_for_key(&key)?;
+        match notes.len() {
+            0 => {
+                if !self.note_indexing {
+                    self.status = Some(match self.lang {
+                        Lang::En => "No notes".to_owned(),
+                        Lang::Ja => "ノートがありません".to_owned(),
+                    });
+                }
+            }
+            1 => self.open_note(notes[0].clone())?,
+            _ => self.modal = Some(Modal::NoteChoice { notes, selected: 0 }),
+        }
+        Ok(())
+    }
+
+    fn open_note(&mut self, note: IssueNote) -> AppResult<()> {
+        let Some(uri) = note.uri.as_deref() else {
+            self.status = Some(match self.lang {
+                Lang::En => format!("Cannot open without a vault name: {}", note.label),
+                Lang::Ja => format!("vault_name がないため開けません: {}", note.label),
+            });
+            return Ok(());
+        };
+        let configured = config::load(&self.database)?;
+        match crate::obsidian::open_uri(uri, configured.obsidian.opener.as_deref()) {
+            Ok(()) => {
+                let mut status = match self.lang {
+                    Lang::En => format!("Opened: {}", note.label),
+                    Lang::Ja => format!("開きました: {}", note.label),
+                };
+                if self.note_indexing {
+                    status.push_str(" · ");
+                    status.push_str(note_indexing_message(self.lang));
+                }
+                self.status = Some(status);
+            }
+            Err(error) => self.status = Some(error.render(false, self.lang)),
+        }
         Ok(())
     }
 
@@ -2525,6 +3214,30 @@ impl App {
         }
     }
 
+    fn finish_planning_write(&mut self, result: AppResult<()>) -> AppResult<()> {
+        match result {
+            Ok(()) => {
+                let warning = snapshot::write_configured(&self.store)
+                    .err()
+                    .map(|error| i18n::snapshot_warning(self.lang, &error.to_string()));
+                self.reload_planning_rows()?;
+                self.revision = self.store.revision()?;
+                self.status = warning;
+                Ok(())
+            }
+            Err(AppError::Conflict { .. }) => {
+                self.reload_planning_rows()?;
+                self.revision = self.store.revision()?;
+                self.status = Some(i18n::tui_labels(self.lang).changed_elsewhere.to_owned());
+                Ok(())
+            }
+            Err(error) => {
+                self.status = Some(error.render(false, self.lang));
+                Ok(())
+            }
+        }
+    }
+
     fn apply_search(&mut self, input: &str) -> AppResult<()> {
         let query = if crate::query::parse(input).is_ok() {
             input.to_owned()
@@ -2782,11 +3495,20 @@ impl App {
         self.reload_wbs_tree()?;
         self.rebuild_wbs_rows()?;
         self.reload_sprints()?;
+        if self.screen == Screen::Planning || (self.screen == Screen::Detail && self.detail_return == Screen::Planning) {
+            self.reload_planning_rows()?;
+            self.reload_planning_velocity()?;
+        }
         if selected.as_ref().is_some_and(|key| self.rows.iter().any(|row| &row.key == key)) {
             self.selected = selected;
         }
         if self.screen == Screen::Detail {
             self.detail = detail_key.as_deref().map(|key| self.store.issue(key, true, true)).transpose()?;
+            self.detail_notes = if let Some(key) = detail_key.as_deref() {
+                self.notes_for_key(key)?
+            } else {
+                Vec::new()
+            };
             if self.detail.is_none() {
                 self.close_detail();
             }
@@ -3084,6 +3806,7 @@ impl App {
     fn selected_identity(&self) -> Option<(String, i64)> {
         match self.screen {
             Screen::Sprint => self.sprint_rows.get(self.sprint_selected).map(|issue| (issue.key.clone(), issue.version)),
+            Screen::Planning => self.planning_selected_issue().map(|issue| (issue.key.clone(), issue.version)),
             Screen::Wbs => self.wbs_rows.get(self.wbs_selected).map(|row| (row.key.clone(), row.version)),
             // The detail screen acts on the issue it shows. It may have been opened from the
             // sprint or WBS screen, where the issue is often not a visible row of the list.
@@ -3121,7 +3844,7 @@ fn property_editor(field: PropertyField, values: &PropertyValues, issue_types: &
             let selected = options.iter().position(|option| option == &values.priority).unwrap_or(options.len() - 1);
             PropertyEditor::Choice { options, selected }
         }
-        PropertyField::Points => PropertyEditor::Text(values.points.map_or_else(String::new, |points| points.to_string())),
+        PropertyField::Points => PropertyEditor::Text(values.points.map_or_else(String::new, crate::text::format_points)),
         PropertyField::Labels => PropertyEditor::Text(values.labels.join(" ")),
         PropertyField::Parent => unreachable!("parent uses the candidate picker"),
     }
@@ -3344,6 +4067,10 @@ fn priority_rank(priority: Option<&str>) -> Option<i64> {
         "Lowest" => 1,
         _ => 0,
     })
+}
+
+fn note_indexing_message(lang: Lang) -> &'static str {
+    i18n::tui_labels(lang).notes_indexing
 }
 
 fn update_sort_editor_direction(editor: &mut SortEditor, sort: ListSort) {

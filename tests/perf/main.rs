@@ -1,10 +1,110 @@
 use std::process::Command;
 use std::time::Instant;
 
+use rs_tickets::i18n::Lang;
 use rs_tickets::store::Store;
 use rs_tickets::store::issues::CreateIssueInput;
 use rs_tickets::store::sprints::CreateSprintInput;
+use rs_tickets::tui::app::{App, Key};
+use rs_tickets::tui::editor::NoopEditor;
 use tempfile::TempDir;
+use term_graphics::graphics::GraphicsPreference;
+
+#[test]
+fn planning_switch_and_move_three_thousand_issues() {
+    unsafe {
+        std::env::set_var("RS_TICKETS_NOW", "2026-12-02T03:04:05.678Z");
+        std::env::set_var("TZ", "Asia/Tokyo");
+    }
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    Store::open(&db).unwrap().create_project("TASK", "TASK", "perf").unwrap();
+    let mut connection = rusqlite::Connection::open(&db).unwrap();
+    let transaction = connection.transaction().unwrap();
+    for index in 1..=3_000 {
+        transaction
+            .execute(
+                "INSERT INTO issues(key, project_key, seq, issue_type, summary, status, priority, story_points, created_at, updated_at)
+                 VALUES (?1, 'TASK', ?2, 'Task', ?3, 'To Do', ?4, ?5, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                rusqlite::params![
+                    format!("TASK-{index}"),
+                    index,
+                    format!("Planning performance issue {index}"),
+                    (index % 3 == 0).then_some("High"),
+                    (index % 5 != 0).then_some((index % 13) as f64),
+                ],
+            )
+            .unwrap();
+    }
+    for index in 0..96 {
+        transaction
+            .execute(
+                "INSERT INTO sprints(project_key, name, state, start_date, end_date, goal, created_at, completed_at)
+                 VALUES ('TASK', ?1, ?2, '2026-01-01', '2026-01-07', '', '2026-01-01T00:00:00Z', ?3)",
+                rusqlite::params![
+                    format!("Sprint {index}"),
+                    if index == 95 { "future" } else { "closed" },
+                    (index != 95).then_some("2026-01-08T00:00:00Z"),
+                ],
+            )
+            .unwrap();
+    }
+    let target = transaction.last_insert_rowid();
+    for index in 1..=1_000 {
+        transaction
+            .execute(
+                "INSERT INTO sprint_issues(sprint_id, issue_key, added_at) VALUES (?1, ?2, '2026-01-01T00:00:00Z')",
+                rusqlite::params![target, format!("TASK-{index}")],
+            )
+            .unwrap();
+    }
+    for index in 1..=3_000 {
+        for sprint_id in [(index % 95 + 1) as i64, (index * 7 % 95 + 1) as i64] {
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO sprint_issues(sprint_id, issue_key, added_at) VALUES (?1, ?2, '2025-01-01T00:00:00Z')",
+                    rusqlite::params![sprint_id, format!("TASK-{index}")],
+                )
+                .unwrap();
+        }
+    }
+    transaction.commit().unwrap();
+    drop(connection);
+
+    let mut app = App::open_with_editor(
+        &db,
+        Some("project = TASK ORDER BY key ASC".into()),
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    let switch_started = Instant::now();
+    app.handle_key(Key::Char('5')).unwrap();
+    let switch_elapsed = switch_started.elapsed();
+    let move_started = Instant::now();
+    app.handle_key(Key::Char('>')).unwrap();
+    let move_elapsed = move_started.elapsed();
+    let memory_started = Instant::now();
+    app.handle_key(Key::Char('o')).unwrap();
+    app.handle_key(Key::Char('/')).unwrap();
+    for character in "issue 299".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
+    let memory_elapsed = memory_started.elapsed();
+    eprintln!(
+        "planning 3,000 issues: switch {:.3} ms, move {:.3} ms, sort+filter {:.3} ms",
+        switch_elapsed.as_secs_f64() * 1_000.0,
+        move_elapsed.as_secs_f64() * 1_000.0,
+        memory_elapsed.as_secs_f64() * 1_000.0,
+    );
+    if !cfg!(debug_assertions) {
+        assert!(switch_elapsed.as_millis() < 1_000, "planning switch took {switch_elapsed:?}");
+        assert!(move_elapsed.as_millis() < 1_000, "planning move took {move_elapsed:?}");
+        assert!(memory_elapsed.as_millis() < 250, "in-memory planning sort/filter took {memory_elapsed:?}");
+    }
+}
 
 #[test]
 fn list_four_thousand_issues_with_dashboard_query() {

@@ -233,3 +233,13 @@ font = "/path/to/font.ttc"
 Every two seconds, the TUI checks only the monotonic event/operation revision in the database. It reloads after that revision changes, for example after a CLI command in another terminal, and keeps the selected issue and the open branches. `r` reloads immediately.
 
 All writes use the same operations as the CLI, record the actor `tui`, and pass the displayed issue version. If the issue changed elsewhere in the meantime, the TUI reports it and reloads the issue instead of writing. A successful write also writes the configured snapshot; a snapshot failure appears as a warning and does not undo the change.
+
+## Sprint planning
+
+Open Planning with `5`, or press `P` on the Sprint screen. Tab order is Issues → Sprint → Planning → WBS → Settings. The left table contains incomplete, unarchived level-zero Backlog issues which are not in an active or future sprint. The right table contains every issue in the selected active or future sprint, including dimmed completed issues.
+
+Use `[`/`]` to select a sprint, `h`/`l` or the arrow keys to change tables, `j`/`k` to move, and Space to mark multiple rows. `>` moves marked Backlog issues into the sprint and `<` returns marked incomplete sprint issues to the Backlog. Each batch is one undoable operation. `p` edits points, `o` cycles Backlog ordering, `/` filters by key or summary, `N` creates a sprint, and Enter opens details. The summary shows planned and completed points, the average velocity of the latest three closed sprints, load, and unestimated count. Up to six closed-sprint velocity rows are shown when space permits.
+
+## Obsidian notes
+
+The detail screen shows linked notes when present. Press `o` there to open a note. Press `O` on Issues, Sprint, or Planning to open notes for the selected issue. A chooser is shown when several notes are available; use `j`/`k`, a number, and Enter, or Esc to cancel. When `vault_path` is configured, the TUI builds the reverse-lookup index in the background at startup. Description links remain available while it is building, and the detail screen updates when it finishes. Refresh with `r` to rebuild the index in the background.

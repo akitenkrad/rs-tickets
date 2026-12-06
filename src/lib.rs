@@ -14,6 +14,7 @@ pub mod i18n;
 pub mod jira;
 pub mod markdown;
 pub mod model;
+pub mod obsidian;
 pub mod output;
 pub(crate) mod query;
 pub mod snapshot;

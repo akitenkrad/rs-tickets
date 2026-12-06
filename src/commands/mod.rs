@@ -11,6 +11,7 @@ use crate::doctor;
 use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
 use crate::model::LinkType;
+use crate::obsidian;
 use crate::output;
 use crate::store::Store;
 use crate::store::issues::{CreateIssueInput, EditIssueInput};
@@ -683,7 +684,40 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                     Ok(output::burndown(&burndown, lang))
                 }
             }
+            SprintCommand::Velocity { project, last } => {
+                let velocity = store.velocity(&project, last)?;
+                if json {
+                    output::json_line(&velocity)
+                } else {
+                    Ok(output::velocity(&velocity, lang))
+                }
+            }
         },
+        Command::Notes { key } => {
+            let configured = crate::config::load(store.path())?;
+            let notes = obsidian::issue_notes(store, &configured.obsidian, &key)?;
+            if json {
+                output::json_line(&notes)
+            } else {
+                Ok(output::notes(&notes, lang))
+            }
+        }
+        Command::Open { key, number, print } => {
+            let configured = crate::config::load(store.path())?;
+            let notes = obsidian::issue_notes(store, &configured.obsidian, &key)?;
+            let note = number
+                .checked_sub(1)
+                .and_then(|index| notes.notes.get(index))
+                .ok_or_else(|| AppError::NotFound(format!("no notes for {}", notes.key)))?;
+            let uri = note
+                .uri
+                .as_deref()
+                .ok_or_else(|| AppError::Invalid(format!("note {} cannot be opened without an Obsidian vault name", note.path)))?;
+            if !print {
+                obsidian::open_uri(uri, configured.obsidian.opener.as_deref())?;
+            }
+            Ok(uri.to_owned())
+        }
         Command::Recur(arguments) => match arguments.command {
             RecurCommand::Add(arguments) => {
                 let description = text_argument(arguments.description, arguments.description_file.as_deref())?.unwrap_or_default();
@@ -909,7 +943,7 @@ pub fn writes_database(command: &Command) -> bool {
         },
         Command::Sprint(arguments) => !matches!(
             arguments.command,
-            SprintCommand::List { .. } | SprintCommand::Show { .. } | SprintCommand::Burndown { .. }
+            SprintCommand::List { .. } | SprintCommand::Show { .. } | SprintCommand::Burndown { .. } | SprintCommand::Velocity { .. }
         ),
         Command::Doctor
         | Command::Show { .. }
@@ -922,6 +956,8 @@ pub fn writes_database(command: &Command) -> bool {
         | Command::Backup(_)
         | Command::Undo(_)
         | Command::Snapshot(_)
+        | Command::Notes { .. }
+        | Command::Open { .. }
         | Command::Render(_)
         | Command::Tui(_) => false,
     }
