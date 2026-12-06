@@ -26,6 +26,7 @@ pub struct Snapshot {
     pub issues: Vec<SnapshotIssue>,
     pub sprints: Vec<SnapshotSprint>,
     pub links: Vec<SnapshotLink>,
+    pub views: Vec<SnapshotView>,
 }
 
 #[derive(Debug, Serialize)]
@@ -95,6 +96,13 @@ pub struct SnapshotLink {
     pub target: String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct SnapshotView {
+    pub project: String,
+    pub name: String,
+    pub jql: String,
+}
+
 /// Writes a snapshot to the configured path, or does nothing when no path is configured.
 ///
 /// This is the shared entry point for successful CLI writes and the future TUI.
@@ -137,6 +145,19 @@ pub fn build(store: &Store) -> AppResult<Snapshot> {
     let project_keys = project_statement
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
+    let stored_views = project_keys.iter().map(|project| store.views(project)).collect::<AppResult<Vec<_>>>()?;
+    let views = stored_views
+        .into_iter()
+        .flatten()
+        .map(|view| {
+            let resolved = crate::views::view_jql(store, &view.project, &view.definition, None, today)?;
+            Ok(SnapshotView {
+                project: view.project,
+                name: view.name,
+                jql: resolved.jql,
+            })
+        })
+        .collect::<AppResult<Vec<_>>>()?;
     let projects = project_keys
         .into_iter()
         .map(|key| {
@@ -195,6 +216,7 @@ pub fn build(store: &Store) -> AppResult<Snapshot> {
         issues,
         sprints,
         links,
+        views,
     })
 }
 

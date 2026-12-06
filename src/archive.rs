@@ -120,6 +120,11 @@ const TABLES: &[Table] = &[
         order: "id",
     },
     Table {
+        name: "views",
+        columns: &["id", "project_key", "name", "definition", "created_at", "updated_at"],
+        order: "project_key, name",
+    },
+    Table {
         name: "operations",
         columns: &["id", "at", "actor", "kind", "summary", "undone_by", "undoes"],
         order: "id",
@@ -216,7 +221,7 @@ fn write_sql_json(writer: &mut impl std::io::Write, value: ValueRef<'_>) -> AppR
 pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
     let manifest: Value = serde_json::from_slice(&fs::read(directory.join("manifest.json"))?)?;
     let exported_version = manifest.get("schema_version").and_then(Value::as_i64);
-    if manifest.get("schema").and_then(Value::as_str) != Some("rs-tickets.export/v1") || !matches!(exported_version, Some(1..=3)) {
+    if manifest.get("schema").and_then(Value::as_str) != Some("rs-tickets.export/v1") || !matches!(exported_version, Some(1..=4)) {
         return Err(AppError::Invalid("unsupported or malformed export manifest".to_owned()));
     }
     let occupied: i64 = store.connection().query_row(
@@ -231,9 +236,10 @@ pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
     transaction.execute_batch("PRAGMA defer_foreign_keys = ON")?;
     let mut counts = std::collections::BTreeMap::new();
     for table in TABLES.iter().filter(|table| match exported_version {
-        Some(1) => !matches!(table.name, "project_aliases" | "issue_key_aliases" | "operations"),
-        Some(2) => table.name != "operations",
-        Some(3) => true,
+        Some(1) => !matches!(table.name, "project_aliases" | "issue_key_aliases" | "operations" | "views"),
+        Some(2) => !matches!(table.name, "operations" | "views"),
+        Some(3) => table.name != "views",
+        Some(4) => true,
         _ => false,
     }) {
         let placeholders = (1..=table.columns.len()).map(|index| format!("?{index}")).collect::<Vec<_>>().join(",");
@@ -249,7 +255,7 @@ pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
                 .columns
                 .iter()
                 .map(|column| {
-                    if table.name == "events" && *column == "operation_id" && exported_version != Some(3) {
+                    if table.name == "events" && *column == "operation_id" && matches!(exported_version, Some(1 | 2)) {
                         Ok(SqlValue::Null)
                     } else {
                         json_to_sql(object.get(*column).unwrap_or(&Value::Null))

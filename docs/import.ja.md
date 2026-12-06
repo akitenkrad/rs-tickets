@@ -44,7 +44,7 @@ rs-tickets --db ./tickets.db --json export --format jsonl --out ./export
 rs-tickets --db ./restored.db --json restore ./export
 ```
 
-復元先には利用者データが無い DB が必要です．`project_aliases.jsonl`，`issue_key_aliases.jsonl`，`operations.jsonl` を含め，各テーブルを1つの JSON Lines ファイルへ書き，`manifest.json` にスキーマ版3と行数を記録します．スキーマ版1または2の書き出しも現在の DB へ復元でき，存在しない別名や操作のデータは空の状態になります．
+復元先には利用者データが無い DB が必要です．`project_aliases.jsonl`，`issue_key_aliases.jsonl`，`operations.jsonl`，`views.jsonl` を含め，各テーブルを1つの JSON Lines ファイルへ書き，`manifest.json` にスキーマ版4と行数を記録します．スキーマ版1から3の書き出しも現在の DB へ復元でき，後から追加されたテーブルのデータは空の状態になります．
 
 ## バックアップと写し先
 

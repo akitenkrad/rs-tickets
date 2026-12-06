@@ -20,4 +20,5 @@ pub mod snapshot;
 pub mod store;
 pub mod text;
 pub mod tui;
+pub mod views;
 pub mod viz;

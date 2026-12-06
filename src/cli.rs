@@ -72,6 +72,8 @@ pub enum Command {
     Workflow(WorkflowArgs),
     /// List issues matching a JQL query.
     List(ListArgs),
+    /// Manage named issue-list views.
+    View(ViewArgs),
     /// Summarize issues matching a JQL query.
     Stats(StatsArgs),
     /// Find issues quickly by key or summary.
@@ -307,6 +309,65 @@ pub struct ListArgs {
     pub limit: Option<usize>,
     #[arg(long)]
     pub include_archived: bool,
+    /// Apply a saved view before the optional JQL (the two filters are combined with AND).
+    #[arg(long)]
+    pub view: Option<String>,
+    /// Project containing --view; required when the name is not unique.
+    #[arg(long, requires = "view")]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ViewArgs {
+    #[command(subcommand)]
+    pub command: ViewCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ViewCommand {
+    /// List a project's saved views.
+    List {
+        #[arg(long)]
+        project: String,
+    },
+    /// Show a saved definition and its resulting JQL.
+    Show {
+        #[arg(long)]
+        project: String,
+        name: String,
+    },
+    /// Save a query as a named view.
+    Save {
+        #[arg(long)]
+        project: String,
+        name: String,
+        #[arg(long)]
+        jql: String,
+        #[arg(long)]
+        sort: Option<String>,
+        #[arg(long)]
+        show_done: bool,
+        #[arg(long)]
+        backlog: bool,
+        /// Overwrite an existing view with the same name.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Rename a saved view.
+    Rename {
+        #[arg(long)]
+        project: String,
+        old: String,
+        new: String,
+    },
+    /// Preview or delete a saved view.
+    Delete {
+        #[arg(long)]
+        project: String,
+        name: String,
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Args)]

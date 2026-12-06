@@ -7,7 +7,7 @@ use rs_tickets::store::Store;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-const TABLES: [&str; 17] = [
+const TABLES: [&str; 18] = [
     "projects",
     "project_aliases",
     "issue_types",
@@ -25,6 +25,7 @@ const TABLES: [&str; 17] = [
     "events",
     "operations",
     "import_raw",
+    "views",
 ];
 
 fn schema(path: &Path) -> Vec<(String, String)> {
@@ -47,14 +48,14 @@ fn user_version(path: &Path) -> i64 {
 }
 
 #[test]
-fn empty_database_migrates_to_v3_with_every_table() {
+fn empty_database_migrates_to_v4_with_every_table() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
     File::create(&path).unwrap();
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 3);
+    assert_eq!(user_version(&path), 4);
     let actual = schema(&path).into_iter().map(|(name, _)| name).collect::<BTreeSet<_>>();
     for expected in TABLES {
         assert!(actual.contains(expected), "missing table {expected}: {actual:?}");
@@ -62,7 +63,7 @@ fn empty_database_migrates_to_v3_with_every_table() {
 }
 
 #[test]
-fn opening_v3_database_twice_is_idempotent() {
+fn opening_v4_database_twice_is_idempotent() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
 
@@ -70,12 +71,12 @@ fn opening_v3_database_twice_is_idempotent() {
     let first_schema = schema(&path);
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 3);
+    assert_eq!(user_version(&path), 4);
     assert_eq!(schema(&path), first_schema);
 }
 
 #[test]
-fn opening_v1_database_migrates_to_v2_without_losing_existing_data() {
+fn opening_v1_database_migrates_to_v4_without_losing_existing_data() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
     let connection = Connection::open(&path).unwrap();
@@ -91,7 +92,7 @@ fn opening_v1_database_migrates_to_v2_without_losing_existing_data() {
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 3);
+    assert_eq!(user_version(&path), 4);
     let connection = Connection::open(&path).unwrap();
     assert_eq!(
         connection
@@ -112,7 +113,7 @@ fn opening_v1_database_migrates_to_v2_without_losing_existing_data() {
 }
 
 #[test]
-fn opening_v2_database_migrates_to_v3_and_keeps_legacy_events() {
+fn opening_v2_database_migrates_to_v4_and_keeps_legacy_events() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
     let connection = Connection::open(&path).unwrap();
@@ -129,7 +130,7 @@ fn opening_v2_database_migrates_to_v3_and_keeps_legacy_events() {
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 3);
+    assert_eq!(user_version(&path), 4);
     let connection = Connection::open(&path).unwrap();
     assert_eq!(
         connection
@@ -192,6 +193,6 @@ fn concurrent_opens_of_a_v2_database_all_succeed() {
         for handle in handles {
             handle.join().unwrap().unwrap();
         }
-        assert_eq!(user_version(&path), 3);
+        assert_eq!(user_version(&path), 4);
     }
 }

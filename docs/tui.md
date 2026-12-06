@@ -61,6 +61,8 @@ The list shows the query result as a tree: epics, then their tasks, then subtask
 | `/` | Enter a query or search text |
 | `f` | Filter the list |
 | `o` | Choose the sort order |
+| `v` | Open saved views |
+| `S` | Save the current list state as a view |
 | `x` | Show or hide completed issues |
 | `b` | Toggle the backlog view |
 | `s` | Change the status |
@@ -95,6 +97,10 @@ In the Labels field, typing narrows the candidates; `↓` moves from the typed t
 Filters are kept separately from the query, so changing the query or toggling the backlog or completed issues does not clear them. When a filter is applied, branches are opened so that the matching issues are visible.
 
 **Sort (`o`).** Choose Due, Start, Priority, Status, Type, Updated, Created, Key, or Summary, or "Reset to default". `↑` `↓` select, `Tab` or `r` reverses the direction, and `Enter` applies; choosing the active field again reverses it. Sorting applies separately among siblings at every level of the tree, with due date, priority, and creation time as tie-breakers. "Reset to default" returns to the `ORDER BY` of the query, or to key order when there is none.
+
+**Saved views (`v`, `S`).** `S` prompts for a name and saves the query, filter, sort key and direction, completed toggle, and backlog toggle in the database for the current project. If an active view exists, its name is prefilled; an existing name requires `y` before it is overwritten. `v` lists the project's views with short summaries. Select with `↑` `↓` and apply with `Enter`; `r` prompts for a new name, and `d` asks for `y`/`n` confirmation before deletion. `Esc` closes any view dialog. Save, overwrite, rename, and delete can each be undone with `u`.
+
+The header shows `View: <name>` beside the Query/Filter/Sort lines while the recalled or newly saved state is unchanged. It shows `View: <name>*` after changing the query, filter, sort, completed toggle, or backlog toggle. Saved filter values are names. A type renamed through `project type rename` resolves through its alias; a missing type or status is dropped and reported in the status line.
 
 **Status (`s`).** Lists the statuses the workflow allows. `↑` `↓` select and `Enter` applies. When you choose a status of category `done` for an issue that has unfinished descendants, a confirmation dialog shows how many there are and up to three of their keys. Press `y` to move the issue and every unfinished descendant to that status in one transaction, or `n` or `Esc` to change nothing.
 

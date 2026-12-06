@@ -206,6 +206,9 @@ fn write_command_classification_is_centralized_and_covers_every_command_family()
         &["sprint", "add", "1", "P-1"],
         &["sprint", "remove", "P-1"],
         &["undo", "--yes"],
+        &["view", "save", "--project", "P", "V", "--jql", "project = P"],
+        &["view", "rename", "--project", "P", "V", "W"],
+        &["view", "delete", "--project", "P", "W", "--yes"],
     ];
     for args in writes {
         let cli = Cli::try_parse_from(std::iter::once("rs-tickets").chain(args.iter().copied())).unwrap();
@@ -230,6 +233,9 @@ fn write_command_classification_is_centralized_and_covers_every_command_family()
         &["snapshot", "--out", "/tmp/snapshot.json"],
         &["undo"],
         &["undo", "--list"],
+        &["view", "list", "--project", "P"],
+        &["view", "show", "--project", "P", "V"],
+        &["view", "delete", "--project", "P", "V"],
     ];
     for args in reads {
         let cli = Cli::try_parse_from(std::iter::once("rs-tickets").chain(args.iter().copied())).unwrap();

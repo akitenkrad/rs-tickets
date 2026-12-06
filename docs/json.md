@@ -19,7 +19,10 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.sprint/v1` | `schema`, `id`, `project`, `name`, `state`, `start`, `end`, `goal`, `created`, `completed`, `days_left`, `issues?` | sprint create/show/edit/start/complete/add |
 | `rs-tickets.sprints/v1` | `schema`, `sprints` | `sprint list` |
 | `rs-tickets.burndown/v1` | `schema`, `sprint`, `days` | `sprint burndown` |
-| `rs-tickets.snapshot/v1` | `schema`, `generated_at`, `revision`, `today`, `projects`, `issues`, `sprints`, `links` | `snapshot` and automatic snapshot writes |
+| `rs-tickets.snapshot/v1` | `schema`, `generated_at`, `revision`, `today`, `projects`, `issues`, `sprints`, `links`, `views` | `snapshot` and automatic snapshot writes |
+| `rs-tickets.view/v1` | `schema`, `project`, `name`, `definition`, `resulting_jql`, `created`, `updated`, `warnings` | `view save`, `view show`, `view rename` |
+| `rs-tickets.views/v1` | `schema`, `views` | `view list` |
+| `rs-tickets.view-deleted/v1` | `schema`, `project`, `name`, `definition`, `deleted` | `view delete` |
 | `rs-tickets.import-report/v1` | `schema`, `issue_types?`, `categories?`, `sprints?`, `comments?`, `links?`, `lossy_adf?`, `unmapped_priorities?`, `unmapped_link_types?`, `missing_parents?`, `browse_links?`, `local_conflicts?`, `deleted?`, `unchanged?`, `phase?`, `project?` | `import jira` |
 | `rs-tickets.import-verify/v1` | `schema`, `project`, `jira_total`, `database_total`, `jira_done`, `database_done`, `matches` | `import verify` |
 | `rs-tickets.export/v1` | `schema`, `schema_version`, `tables` | `export`, `restore` |
@@ -127,10 +130,15 @@ Example: `{"schema":"rs-tickets.sprints/v1","sprints":[]}`.
 | `issues` | object[] | no | all issues, including archived issues, in project-key and numeric-sequence order |
 | `sprints` | sprint[] | no | project then id order; no issue array |
 | `links` | object[] | no | `{type,source,target}`, type/source/target order |
+| `views` | object[] | no | `{project,name,jql}`, project/name order |
 
 Snapshot issues retain `schema: "rs-tickets.issue/v1"`, omit `description`, and add `aliases: string[]`, `due_state: string`, `note_links: string[]`, `has_description: boolean`, and `comment_count: integer`; they retain `sprint` and `closed_sprints`. Aliases are sorted. Snapshot sprints retain `schema: "rs-tickets.sprint/v1"`. `due_state` is one of `none`, `overdue`, `today`, `soon`, or `later`.
 
-Example: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05.678Z","revision":0,"today":"2026-12-02","projects":[],"issues":[],"sprints":[],"links":[]}`.
+Example: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05.678Z","revision":0,"today":"2026-12-02","projects":[],"issues":[],"sprints":[],"links":[],"views":[]}`.
+
+### Saved-view schemas
+
+A view definition is `{"version":1,"query":string|null,"filter":{"types":string[],"statuses":string[],"priorities":string[],"priority_none":boolean,"labels":string[],"due":"all"|"overdue"|"within_seven_days"|"none","text":string},"sort":{"key":string,"descending":boolean}|null,"show_done":boolean,"backlog":boolean}`. Filter values are names rather than database ids. `warnings` lists names that could not be resolved when the view was evaluated. A `views/v1` item is `{project,name,summary,updated}`. A confirmed deletion emits `view-deleted/v1` with `deleted: true`; the preview without `--yes` uses the standard error schema and changes nothing.
 
 ### Import, export, and health schemas
 
@@ -139,8 +147,8 @@ Example: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05
 | `import-report/v1` | map fields `issue_types`, `categories`, `sprints`; integer fields `comments`, `links`, `browse_links`, `unchanged`; array fields `lossy_adf`, `unmapped_priorities`, `unmapped_link_types`, `missing_parents`, `local_conflicts`, `deleted` | keys conditional | convert/all report |
 | `import-report/v1` | `phase: string`, `project: string` | keys conditional | fetch-only report |
 | `import-verify/v1` | `project: string`, `jira_total: integer`, `database_total: integer`, `jira_done: integer`, `database_done: integer`, `matches: boolean` | no | count comparison |
-| `export/v1` | `schema_version: integer`, `tables: object<string,integer>` | no | deterministic table row counts; current exports use version 3, and restore accepts versions 1, 2, and 3 |
-| `doctor/v1` | `db: string`, `schema_version: integer`, `integrity: string`, `foreign_key_violations: integer` | no | database health; a current database reports schema version 3 |
+| `export/v1` | `schema_version: integer`, `tables: object<string,integer>` | no | deterministic table row counts; current exports use version 4, and restore accepts versions 1 through 4 |
+| `doctor/v1` | `db: string`, `schema_version: integer`, `integrity: string`, `foreign_key_violations: integer` | no | database health; a current database reports schema version 4 |
 
 Example: `{"schema":"rs-tickets.import-verify/v1","project":"DEMO","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`.
 

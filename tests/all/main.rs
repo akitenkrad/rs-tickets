@@ -54,6 +54,7 @@ mod tui_sprint;
 mod tui_wbs;
 mod undo;
 mod version;
+mod views;
 mod viz_geometry;
 mod viz_pixels;
 mod viz_text;

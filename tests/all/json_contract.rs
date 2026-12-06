@@ -66,6 +66,9 @@ fn documented_json_schema_key_lists_match_every_p5_contract() {
         "rs-tickets.sprints/v1",
         "rs-tickets.burndown/v1",
         "rs-tickets.snapshot/v1",
+        "rs-tickets.view/v1",
+        "rs-tickets.views/v1",
+        "rs-tickets.view-deleted/v1",
         "rs-tickets.import-report/v1",
         "rs-tickets.import-verify/v1",
         "rs-tickets.export/v1",
@@ -99,6 +102,12 @@ fn documented_json_schema_key_lists_match_every_p5_contract() {
         &db,
         &["snapshot", "--out", directory.path().join("snapshot.json").to_str().unwrap()],
     ));
+    let view = json(&run(
+        &db,
+        &["view", "save", "--project", "MYTASK", "contract", "--jql", "priority = High"],
+    ));
+    let views = json(&run(&db, &["view", "list", "--project", "MYTASK"]));
+    let view_deleted = json(&run(&db, &["view", "delete", "--project", "MYTASK", "contract", "--yes"]));
     let export = json(&run(
         &db,
         &["export", "--format", "jsonl", "--out", directory.path().join("export").to_str().unwrap()],
@@ -134,6 +143,9 @@ fn documented_json_schema_key_lists_match_every_p5_contract() {
         operations,
         undo,
         snapshot,
+        view,
+        views,
+        view_deleted,
         import,
         verify,
         export,

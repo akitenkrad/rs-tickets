@@ -1280,6 +1280,61 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX).clamp(10, 15);
             (labels.sort, lines, height)
         }
+        Modal::Views { views, selected, .. } => {
+            let mut lines = if views.is_empty() {
+                vec![Line::styled(labels.no_views, Style::new().fg(Color::DarkGray))]
+            } else {
+                views
+                    .iter()
+                    .enumerate()
+                    .map(|(index, view)| {
+                        let line = Line::raw(format!(
+                            "{} {} — {}",
+                            if index == *selected { ">" } else { " " },
+                            view.name,
+                            crate::views::summary(&view.definition)
+                        ));
+                        if index == *selected {
+                            line.style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+                        } else {
+                            line
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            };
+            lines.push(Line::styled(labels.views_hint, Style::new().fg(Color::DarkGray)));
+            let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX).clamp(4, 16);
+            (labels.views, lines, height)
+        }
+        Modal::ViewName { value } => (
+            labels.view_name,
+            vec![Line::raw(value), Line::styled(labels.view_name_hint, Style::new().fg(Color::DarkGray))],
+            4,
+        ),
+        Modal::ViewOverwrite { name, .. } => (
+            labels.view_overwrite,
+            vec![
+                Line::raw(name.clone()),
+                Line::styled(labels.view_overwrite_hint, Style::new().fg(Color::DarkGray)),
+            ],
+            4,
+        ),
+        Modal::ViewRename { old, value, .. } => (
+            labels.view_rename,
+            vec![
+                Line::raw(format!("{old} → {value}")),
+                Line::styled(labels.view_name_hint, Style::new().fg(Color::DarkGray)),
+            ],
+            4,
+        ),
+        Modal::ViewDelete { name, .. } => (
+            labels.view_delete,
+            vec![
+                Line::raw(name.clone()),
+                Line::styled(labels.view_delete_hint, Style::new().fg(Color::DarkGray)),
+            ],
+            4,
+        ),
         Modal::SprintSearch { value, selected } => {
             const VISIBLE_RESULTS: usize = 10;
             let results = app.sprint_search_results(value);

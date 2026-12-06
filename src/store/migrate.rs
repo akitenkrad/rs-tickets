@@ -4,10 +4,11 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::error::{AppError, AppResult};
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 const SCHEMA_V1: &str = include_str!("schema_v1.sql");
 const SCHEMA_V2: &str = include_str!("schema_v2.sql");
 const SCHEMA_V3: &str = include_str!("schema_v3.sql");
+const SCHEMA_V4: &str = include_str!("schema_v4.sql");
 
 pub fn migrate(connection: &mut Connection) -> AppResult<()> {
     loop {
@@ -29,6 +30,7 @@ pub fn migrate(connection: &mut Connection) -> AppResult<()> {
             1 => transaction.execute_batch(SCHEMA_V1)?,
             2 => transaction.execute_batch(SCHEMA_V2)?,
             3 => transaction.execute_batch(SCHEMA_V3)?,
+            4 => transaction.execute_batch(SCHEMA_V4)?,
             _ => unreachable!("migration version is bounded by SCHEMA_VERSION"),
         }
         transaction.pragma_update(None, "user_version", version)?;

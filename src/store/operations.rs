@@ -9,8 +9,9 @@ use crate::clock;
 use crate::error::{AppError, AppResult};
 
 use super::Store;
+use super::views::StoredViewSnapshot;
 
-const UNDOABLE_KINDS: [&str; 14] = [
+const UNDOABLE_KINDS: [&str; 18] = [
     "create",
     "edit",
     "transition",
@@ -25,6 +26,10 @@ const UNDOABLE_KINDS: [&str; 14] = [
     "sprint_add",
     "sprint_remove",
     "sprint_move",
+    "view_save",
+    "view_overwrite",
+    "view_rename",
+    "view_delete",
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -251,7 +256,8 @@ fn check_conflict(connection: &Connection, operation_id: i64) -> AppResult<()> {
                  SELECT 1 FROM events target
                  WHERE target.operation_id = ?1
                    AND ((target.issue_key IS NOT NULL AND target.issue_key = later_event.issue_key)
-                     OR (target.sprint_id IS NOT NULL AND target.sprint_id = later_event.sprint_id))
+                     OR (target.sprint_id IS NOT NULL AND target.sprint_id = later_event.sprint_id)
+                     OR (target.kind = 'view_snapshot' AND later_event.kind = 'view_snapshot' AND target.field = later_event.field))
                )
              ORDER BY later.id LIMIT 1",
             [operation_id],
@@ -350,8 +356,28 @@ fn invert_event(transaction: &Transaction<'_>, event: &EventRow) -> AppResult<()
         "sprint_deleted" => Ok(()),
         "sprint_snapshot" => restore_deleted_sprint(transaction, required_old(event)?),
         "sprint_touched" => Ok(()),
+        "view_snapshot" => restore_view_snapshot(transaction, event),
         other => Err(AppError::Invalid(format!("event kind {other} cannot be undone"))),
     }
+}
+
+fn restore_view_snapshot(transaction: &Transaction<'_>, event: &EventRow) -> AppResult<()> {
+    let id = required_field(event)?
+        .parse::<i64>()
+        .map_err(|_| AppError::Internal("view snapshot event has an invalid id".to_owned()))?;
+    if let Some(value) = event.old.as_deref() {
+        let view: StoredViewSnapshot = serde_json::from_str(value)?;
+        transaction.execute(
+            "INSERT INTO views(id, project_key, name, definition, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET project_key = excluded.project_key, name = excluded.name,
+               definition = excluded.definition, created_at = excluded.created_at, updated_at = excluded.updated_at",
+            params![view.id, view.project, view.name, view.definition, view.created, view.updated],
+        )?;
+    } else {
+        transaction.execute("DELETE FROM views WHERE id = ?1", [id])?;
+    }
+    Ok(())
 }
 
 fn delete_created_issue(transaction: &Transaction<'_>, key: &str) -> AppResult<()> {

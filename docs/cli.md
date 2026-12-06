@@ -13,7 +13,7 @@ The examples use a project with the key `DEMO`. They omit `--db`, so they act on
 - [Concepts](#concepts)
 - Projects: [`project`](#project), [`status`](#status), [`workflow`](#workflow)
 - Issues: [`create`](#create), [`show`](#show), [`edit`](#edit), [`transitions`](#transitions), [`transition`](#transition), [`comment`](#comment), [`link` and `unlink`](#link-and-unlink), [`undo`](#undo)
-- Queries: [`list`](#list), [`stats`](#stats), [`pick`](#pick)
+- Queries: [`list`](#list), [`view`](#view), [`stats`](#stats), [`pick`](#pick)
 - Sprints: [`sprint`](#sprint)
 - Data: [`export`](#export), [`restore`](#restore), [`backup`](#backup), [`import`](#import), [`snapshot`](#snapshot), [`doctor`](#doctor)
 - Interactive and charts: [`tui`](#tui), [`render`](#render)
@@ -176,7 +176,7 @@ rs-tickets undo --list [--limit N]
 
 Without an ID, `undo` selects the newest operation that is undoable and has not already been undone. Without `--yes`, it prints the operation and affected issue/sprint counts and changes nothing. `--list` shows the id, local time, actor, summary, and undone/undoable state. Project and issue-type administration, imports, and undo operations are recorded but cannot be undone.
 
-Undo is refused with exit status 2 if a later operation changed any of the same issues or sprints; undo the named blocking operation first. Legacy events recorded before schema v3 are not offered. An undo increases affected issue versions and updates their timestamps, and the configured dashboard snapshot is written after a successful undo.
+Undo is refused with exit status 2 if a later operation changed any of the same issues, sprints, or saved view; undo the named blocking operation first. Legacy events recorded before schema v3 are not offered. An undo increases affected issue versions and updates their timestamps, and the configured dashboard snapshot is written after a successful undo.
 
 ```sh
 rs-tickets undo
@@ -313,18 +313,38 @@ rs-tickets unlink DEMO-4 --blocks DEMO-2
 List issues that match a query.
 
 ```text
-rs-tickets list [--jql <QUERY>] [--tree] [--limit <N>] [--include-archived]
+rs-tickets list [--jql <QUERY>] [--view <NAME> [--project <PROJECT>]] [--tree] [--limit <N>] [--include-archived]
 ```
 
 - Without `--jql`, every issue is listed in key order.
 - `--tree` groups the result by top-level issue: epic, then tasks, then subtasks. Parents that are needed to place a matching issue but do not match the query themselves are shown for context and not counted.
 - `--limit` caps the number of issues; the JSON `total` still counts every match.
 - Archived issues are excluded unless `--include-archived` is given. Issues become archived only through the Jira import.
+- `--view NAME` applies a saved view. Without `--project`, the name must be unique across projects. When `--jql` is also present, its filter is combined with the view using `AND`; a saved sort remains authoritative.
 
 ```sh
 rs-tickets list --jql "project = DEMO AND statusCategory != Done ORDER BY due"
 rs-tickets list --tree --jql "sprint in openSprints()"
 rs-tickets --json list --jql "type = Task" --limit 1
+```
+
+## view
+
+Save and manage project-local issue-list states.
+
+```text
+rs-tickets view list --project <PROJECT>
+rs-tickets view show --project <PROJECT> <NAME>
+rs-tickets view save --project <PROJECT> <NAME> --jql <QUERY> [--sort <KEY[:asc|desc]>] [--show-done] [--backlog] [--yes]
+rs-tickets view rename --project <PROJECT> <OLD> <NEW>
+rs-tickets view delete --project <PROJECT> <NAME> [--yes]
+```
+
+`save` creates a version-1 definition whose filter is empty and whose query is `--jql`. Sort keys are `due`, `start`, `priority`, `status`, `issuetype`, `updated`, `created`, `key`, and `summary`; omitting the direction uses the TUI default for that key. Saving over an existing name requires `--yes`. `delete` without `--yes` prints the definition that would be deleted and changes nothing. Save, overwrite, rename, and delete are each one undoable operation and record `--actor`. If a saved type or status name no longer exists, it is omitted with a warning; former issue-type names resolve through type aliases.
+
+```sh
+rs-tickets view save --project DEMO "Urgent backlog" --jql 'priority in (Highest, High)' --sort priority:desc --backlog
+rs-tickets list --view "Urgent backlog" --project DEMO
 ```
 
 ## stats

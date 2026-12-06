@@ -130,6 +130,36 @@ pub(crate) fn parse(input: &str) -> AppResult<Query> {
 /// This keeps TUI-owned filters and sorting separate from the query the user edits.
 pub(crate) fn compose(input: &str, additional_filter: Option<&str>, order_override: Option<&str>) -> AppResult<String> {
     parse(input)?;
+    let (base_filter, base_order) = split_query(input)?;
+    let filter = match additional_filter.filter(|filter| !filter.trim().is_empty()) {
+        Some(additional) if base_filter.is_empty() => additional.trim().to_owned(),
+        Some(additional) => format!("({base_filter}) AND ({})", additional.trim()),
+        None => base_filter,
+    };
+    let order = order_override.map_or(base_order, |order| format!("ORDER BY {}", order.trim()));
+    join_filter_order(filter, order)
+}
+
+/// Combines two complete validated queries with `AND` while keeping one `ORDER BY` clause.
+pub(crate) fn combine_and(left: &str, right: &str, order_override: Option<&str>) -> AppResult<String> {
+    parse(left)?;
+    parse(right)?;
+    let (left_filter, left_order) = split_query(left)?;
+    let (right_filter, right_order) = split_query(right)?;
+    let filter = match (left_filter.is_empty(), right_filter.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => right_filter,
+        (false, true) => left_filter,
+        (false, false) => format!("({left_filter}) AND ({right_filter})"),
+    };
+    let order = order_override.map_or_else(
+        || if right_order.is_empty() { left_order } else { right_order },
+        |order| format!("ORDER BY {}", order.trim()),
+    );
+    join_filter_order(filter, order)
+}
+
+fn split_query(input: &str) -> AppResult<(String, String)> {
     let tokens = lex(input)?;
     let order_position = tokens.windows(2).find_map(|pair| match (&pair[0].kind, &pair[1].kind) {
         (TokenKind::Word(order), TokenKind::Word(by)) if order.eq_ignore_ascii_case("ORDER") && by.eq_ignore_ascii_case("BY") => {
@@ -138,13 +168,13 @@ pub(crate) fn compose(input: &str, additional_filter: Option<&str>, order_overri
         _ => None,
     });
     let order_byte = order_position.map(|position| input.char_indices().nth(position).map_or(input.len(), |(byte, _)| byte));
-    let (base_filter, base_order) = order_byte.map_or((input.trim(), ""), |byte| (input[..byte].trim(), input[byte..].trim()));
-    let filter = match additional_filter.filter(|filter| !filter.trim().is_empty()) {
-        Some(additional) if base_filter.is_empty() => additional.trim().to_owned(),
-        Some(additional) => format!("({base_filter}) AND ({})", additional.trim()),
-        None => base_filter.to_owned(),
-    };
-    let order = order_override.map_or_else(|| base_order.to_owned(), |order| format!("ORDER BY {}", order.trim()));
+    Ok(order_byte.map_or_else(
+        || (input.trim().to_owned(), String::new()),
+        |byte| (input[..byte].trim().to_owned(), input[byte..].trim().to_owned()),
+    ))
+}
+
+fn join_filter_order(filter: String, order: String) -> AppResult<String> {
     Ok(match (filter.is_empty(), order.is_empty()) {
         (true, true) => String::new(),
         (true, false) => order,

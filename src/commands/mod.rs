@@ -4,7 +4,7 @@ use std::io::{self, Read as _};
 use std::path::Path;
 
 use crate::cli::{
-    Command, ImportCommand, LinkArgs, ProjectCommand, ProjectTypeCommand, RenderCommand, SprintCommand, StatusCommand, WorkflowCommand,
+    Command, ImportCommand, LinkArgs, ProjectCommand, ProjectTypeCommand, RenderCommand, SprintCommand, StatusCommand, ViewCommand, WorkflowCommand,
 };
 use crate::doctor;
 use crate::error::{AppError, AppResult};
@@ -14,6 +14,8 @@ use crate::output;
 use crate::store::Store;
 use crate::store::issues::{CreateIssueInput, EditIssueInput};
 use crate::store::sprints::{CreateSprintInput, EditSprintInput};
+use crate::store::views::{ViewDeleteOutput, ViewList, ViewListItem, ViewOutput};
+use crate::views::{ViewDefinition, ViewSort, view_jql};
 
 pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lang: Lang) -> AppResult<String> {
     match command {
@@ -335,14 +337,103 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
             }
         },
         Command::List(arguments) => {
+            let jql = if let Some(name) = arguments.view.as_deref() {
+                let view = match arguments.project.as_deref() {
+                    Some(project) => store.view(project, name)?,
+                    None => store.view_by_unique_name(name)?,
+                };
+                let resolved = view_jql(store, &view.project, &view.definition, Some(&arguments.jql), crate::clock::today()?)?;
+                print_view_warnings(&resolved.warnings, lang);
+                resolved.jql
+            } else {
+                arguments.jql.clone()
+            };
             if arguments.tree {
-                let tree = store.issue_tree(&arguments.jql, arguments.limit, arguments.include_archived)?;
+                let tree = store.issue_tree(&jql, arguments.limit, arguments.include_archived)?;
                 if json { output::json_line(&tree) } else { Ok(output::tree(&tree, lang)) }
             } else {
-                let list = store.list_issues(&arguments.jql, arguments.limit, arguments.include_archived)?;
+                let list = store.list_issues(&jql, arguments.limit, arguments.include_archived)?;
                 if json { output::json_line(&list) } else { Ok(output::list(&list, lang)) }
             }
         }
+        Command::View(arguments) => match arguments.command {
+            ViewCommand::List { project } => {
+                let views = store.views(&project)?;
+                let list = ViewList {
+                    schema: "rs-tickets.views/v1",
+                    views: views.iter().map(ViewListItem::from).collect(),
+                };
+                if json { output::json_line(&list) } else { Ok(format_views(&list, lang)) }
+            }
+            ViewCommand::Show { project, name } => {
+                let view = store.view(&project, &name)?;
+                let output = view_output(store, view)?;
+                print_view_warnings(&output.warnings, lang);
+                if json {
+                    output::json_line(&output)
+                } else {
+                    Ok(format_view(&output, lang))
+                }
+            }
+            ViewCommand::Save {
+                project,
+                name,
+                jql,
+                sort,
+                show_done,
+                backlog,
+                yes,
+            } => {
+                let sort = sort.as_deref().map(ViewSort::parse).transpose()?;
+                let definition = ViewDefinition::cli(jql, sort, show_done, backlog);
+                let view = store.save_view(&project, &name, &definition, yes, actor)?;
+                let output = view_output(store, view)?;
+                print_view_warnings(&output.warnings, lang);
+                if json {
+                    output::json_line(&output)
+                } else {
+                    Ok(format_view(&output, lang))
+                }
+            }
+            ViewCommand::Rename { project, old, new } => {
+                let view = store.rename_view(&project, &old, &new, actor)?;
+                let output = view_output(store, view)?;
+                if json {
+                    output::json_line(&output)
+                } else {
+                    Ok(format_view(&output, lang))
+                }
+            }
+            ViewCommand::Delete { project, name, yes } => {
+                if !yes {
+                    let view = store.view(&project, &name)?;
+                    let definition = serde_json::to_string(&view.definition)?;
+                    return Err(AppError::Invalid(match lang {
+                        Lang::En => format!("add --yes to delete view {} / {}: {definition}", view.project, view.name),
+                        Lang::Ja => format!(
+                            "ビュー {} / {} を削除するには --yes を付けてください：{definition}",
+                            view.project, view.name
+                        ),
+                    }));
+                }
+                let view = store.delete_view(&project, &name, actor)?;
+                let output = ViewDeleteOutput {
+                    schema: "rs-tickets.view-deleted/v1",
+                    project: view.project,
+                    name: view.name,
+                    definition: view.definition,
+                    deleted: true,
+                };
+                if json {
+                    output::json_line(&output)
+                } else {
+                    Ok(match lang {
+                        Lang::En => format!("Deleted view {}", output.name),
+                        Lang::Ja => format!("ビュー {} を削除しました", output.name),
+                    })
+                }
+            }
+        },
         Command::Stats(arguments) => {
             let stats = store.issue_stats(&arguments.jql)?;
             if json {
@@ -644,6 +735,9 @@ pub fn writes_database(command: &Command) -> bool {
         | Command::Undo(crate::cli::UndoArgs { yes: true, .. })
         | Command::Status(_)
         | Command::Workflow(_)
+        | Command::View(crate::cli::ViewArgs {
+            command: ViewCommand::Save { .. } | ViewCommand::Rename { .. } | ViewCommand::Delete { yes: true, .. },
+        })
         | Command::Restore { .. } => true,
         Command::Import(arguments) => match &arguments.command {
             ImportCommand::Jira(arguments) => arguments.phase != "convert" || !arguments.dry_run,
@@ -657,6 +751,7 @@ pub fn writes_database(command: &Command) -> bool {
         | Command::Show { .. }
         | Command::Transitions { .. }
         | Command::List(_)
+        | Command::View(_)
         | Command::Stats(_)
         | Command::Pick(_)
         | Command::Export(_)
@@ -665,6 +760,61 @@ pub fn writes_database(command: &Command) -> bool {
         | Command::Snapshot(_)
         | Command::Render(_)
         | Command::Tui(_) => false,
+    }
+}
+
+fn view_output(store: &Store, view: crate::store::views::StoredView) -> AppResult<ViewOutput> {
+    let resolved = view_jql(store, &view.project, &view.definition, None, crate::clock::today()?)?;
+    Ok(ViewOutput {
+        schema: "rs-tickets.view/v1",
+        project: view.project,
+        name: view.name,
+        definition: view.definition,
+        resulting_jql: resolved.jql,
+        created: view.created,
+        updated: view.updated,
+        warnings: resolved.warnings,
+    })
+}
+
+fn print_view_warnings(warnings: &[String], lang: Lang) {
+    for warning in warnings {
+        match lang {
+            Lang::En => eprintln!("warning: {warning}"),
+            Lang::Ja => eprintln!("警告：{warning}"),
+        }
+    }
+}
+
+fn format_views(list: &ViewList, lang: Lang) -> String {
+    let mut rows = vec![match lang {
+        Lang::En => vec!["Name".to_owned(), "Summary".to_owned(), "Updated".to_owned()],
+        Lang::Ja => vec!["名前".to_owned(), "概要".to_owned(), "更新日時".to_owned()],
+    }];
+    rows.extend(
+        list.views
+            .iter()
+            .map(|view| vec![view.name.clone(), view.summary.clone(), view.updated.clone()]),
+    );
+    crate::text::format_table(&rows).join("\n")
+}
+
+fn format_view(view: &ViewOutput, lang: Lang) -> String {
+    match lang {
+        Lang::En => format!(
+            "{} / {}\nDefinition: {}\nJQL: {}",
+            view.project,
+            view.name,
+            serde_json::to_string(&view.definition).unwrap_or_default(),
+            view.resulting_jql
+        ),
+        Lang::Ja => format!(
+            "{} / {}\n定義：{}\nJQL：{}",
+            view.project,
+            view.name,
+            serde_json::to_string(&view.definition).unwrap_or_default(),
+            view.resulting_jql
+        ),
     }
 }
 

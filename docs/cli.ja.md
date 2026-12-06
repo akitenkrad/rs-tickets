@@ -13,7 +13,7 @@
 - [基本となる考え方](#基本となる考え方)
 - プロジェクト: [`project`](#project)，[`status`](#status)，[`workflow`](#workflow)
 - 課題: [`create`](#create)，[`show`](#show)，[`edit`](#edit)，[`transitions`](#transitions)，[`transition`](#transition)，[`comment`](#comment)，[`link` と `unlink`](#link-と-unlink)，[`undo`](#undo)
-- 検索: [`list`](#list)，[`stats`](#stats)，[`pick`](#pick)
+- 検索: [`list`](#list)，[`view`](#view)，[`stats`](#stats)，[`pick`](#pick)
 - スプリント: [`sprint`](#sprint)
 - データ: [`export`](#export)，[`restore`](#restore)，[`backup`](#backup)，[`import`](#import)，[`snapshot`](#snapshot)，[`doctor`](#doctor)
 - 対話画面と図: [`tui`](#tui)，[`render`](#render)
@@ -176,7 +176,7 @@ rs-tickets undo --list [--limit N]
 
 ID を省くと，取り消せる未取消操作のうち最新のものを選びます．`--yes` を付けない場合は，対象操作と課題・スプリント件数を表示するだけで変更しません．`--list` は ID，ローカル時刻，実行者，概要，取消済み・取消可能状態を表示します．プロジェクト・課題種類の管理，取り込み，取消操作自体は記録されますが，取り消せません．
 
-同じ課題またはスプリントを後の操作が変更している場合は，終了コード2で拒否し，先に取り消す操作を示します．スキーマ版3より前のイベントは候補にしません．取消後は対象課題の版と更新時刻を進め，設定済みのダッシュボードスナップショットも更新します．
+同じ課題・スプリント・保存ビューを後の操作が変更している場合は，終了コード2で拒否し，先に取り消す操作を示します．スキーマ版3より前のイベントは候補にしません．取消後は対象課題の版と更新時刻を進め，設定済みのダッシュボードスナップショットも更新します．
 
 ```sh
 rs-tickets undo
@@ -313,18 +313,38 @@ rs-tickets unlink DEMO-4 --blocks DEMO-2
 検索条件に合う課題を一覧します．
 
 ```text
-rs-tickets list [--jql <QUERY>] [--tree] [--limit <N>] [--include-archived]
+rs-tickets list [--jql <QUERY>] [--view <NAME> [--project <PROJECT>]] [--tree] [--limit <N>] [--include-archived]
 ```
 
 - `--jql` を省くと，すべての課題をキー順に一覧します．
 - `--tree` は結果を最上位の課題ごとにまとめ，エピック・タスク・サブタスクの順に並べます．合致した課題を配置するために必要でも，自身は条件に合わない親は，文脈として表示しますが数えません．
 - `--limit` は課題の件数の上限です．JSON の `total` は上限に関係なく合致した件数を数えます．
 - アーカイブ済みの課題は，`--include-archived` を付けない限り除外します．課題がアーカイブ済みになるのは Jira の取り込みによってだけです．
+- `--view NAME` は保存ビューを適用します．`--project` を省く場合，その名前は全プロジェクトで一意でなければなりません．`--jql` も指定すると，その絞り込みをビューへ `AND` で加えます．保存済みの並び順が優先されます．
 
 ```sh
 rs-tickets list --jql "project = DEMO AND statusCategory != Done ORDER BY due"
 rs-tickets list --tree --jql "sprint in openSprints()"
 rs-tickets --json list --jql "type = Task" --limit 1
+```
+
+## view
+
+プロジェクトごとの課題一覧の状態を保存・管理します．
+
+```text
+rs-tickets view list --project <PROJECT>
+rs-tickets view show --project <PROJECT> <NAME>
+rs-tickets view save --project <PROJECT> <NAME> --jql <QUERY> [--sort <KEY[:asc|desc]>] [--show-done] [--backlog] [--yes]
+rs-tickets view rename --project <PROJECT> <OLD> <NEW>
+rs-tickets view delete --project <PROJECT> <NAME> [--yes]
+```
+
+`save` は，空のフィルタと `--jql` の検索条件を持つ版1の定義を作ります．並び順のキーは `due`，`start`，`priority`，`status`，`issuetype`，`updated`，`created`，`key`，`summary` です．向きを省くと，そのキーに対する TUI の既定値を使います．同名のビューを上書きするには `--yes` が必要です．`delete` は `--yes` を付けないと削除予定の定義を表示するだけで，変更しません．保存・上書き・名前変更・削除は，それぞれ1個の取消可能な操作で，`--actor` を記録します．保存された種類名やステータス名が無くなっている場合は，警告を表示してその値を除きます．種類の旧名は alias から解決します．
+
+```sh
+rs-tickets view save --project DEMO "緊急バックログ" --jql 'priority in (Highest, High)' --sort priority:desc --backlog
+rs-tickets list --view "緊急バックログ" --project DEMO
 ```
 
 ## stats

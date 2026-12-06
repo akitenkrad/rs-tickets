@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::{Days, NaiveDate};
-use rusqlite::params_from_iter;
 use term_graphics::graphics::{GraphicsDetection, GraphicsMode, GraphicsPreference, GraphicsReason};
 
 use crate::config;
@@ -20,6 +19,9 @@ use crate::store::Store;
 use crate::store::issues::{CreateIssueInput, EditIssueInput, IssueView};
 use crate::store::query::{DescendantCategoryCounts, ListIssue, TreeGroup, TreeView};
 use crate::store::sprints::{CreateSprintInput, EditSprintInput, SprintData};
+use crate::store::views::StoredView;
+pub(crate) use crate::views::{DueFilter, ListFilter, ListSortField, SortDirection};
+use crate::views::{ListSort, ViewDefinition, view_jql};
 use crate::viz::cache::ChartImageCache;
 use crate::viz::geometry::{DateSpan, Window, gantt_window, shift_window};
 use crate::viz::progress::ProgressCounts;
@@ -184,79 +186,6 @@ pub(crate) enum SprintChoiceKind {
     Move,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum DueFilter {
-    #[default]
-    All,
-    Overdue,
-    WithinSevenDays,
-    None,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct ListFilter {
-    pub issue_types: BTreeSet<String>,
-    pub statuses: BTreeSet<String>,
-    pub priorities: BTreeSet<String>,
-    pub priority_none: bool,
-    pub labels: BTreeSet<String>,
-    pub due: DueFilter,
-    pub text: String,
-}
-
-impl ListFilter {
-    fn is_empty(&self) -> bool {
-        self.issue_types.is_empty()
-            && self.statuses.is_empty()
-            && self.priorities.is_empty()
-            && !self.priority_none
-            && self.labels.is_empty()
-            && self.due == DueFilter::All
-            && self.text.is_empty()
-    }
-
-    fn jql(&self, today: NaiveDate, matching_keys: &BTreeSet<String>, type_subtree_keys: &BTreeSet<String>) -> String {
-        let mut clauses = Vec::new();
-        if !self.issue_types.is_empty() {
-            clauses.push(if type_subtree_keys.is_empty() {
-                "key = \"__RS_TICKETS_NO_TYPE_SUBTREE_MATCH__\"".to_owned()
-            } else {
-                set_clause("key", type_subtree_keys)
-            });
-        }
-        push_set_clause(&mut clauses, "status", &self.statuses);
-        if !self.priorities.is_empty() || self.priority_none {
-            let priorities = (!self.priorities.is_empty()).then(|| set_clause("priority", &self.priorities));
-            let empty = self.priority_none.then_some("priority is EMPTY".to_owned());
-            clauses.push(match (priorities, empty) {
-                (Some(values), Some(empty)) => format!("({values} OR {empty})"),
-                (Some(values), None) => values,
-                (None, Some(empty)) => empty,
-                (None, None) => unreachable!("priority condition was checked"),
-            });
-        }
-        push_set_clause(&mut clauses, "labels", &self.labels);
-        match self.due {
-            DueFilter::All => {}
-            DueFilter::Overdue => clauses.push(format!("due < \"{today}\" AND statusCategory != \"Done\"")),
-            DueFilter::WithinSevenDays => {
-                let end = today.checked_add_days(Days::new(7)).unwrap_or(today);
-                clauses.push(format!("due >= \"{today}\" AND due <= \"{end}\""));
-            }
-            DueFilter::None => clauses.push("due is EMPTY".to_owned()),
-        }
-        if !self.text.is_empty() {
-            let summary = format!("summary ~ \"{}\"", escape_query_string(&self.text));
-            clauses.push(if matching_keys.is_empty() {
-                summary
-            } else {
-                format!("({} OR {summary})", set_clause("key", matching_keys))
-            });
-        }
-        clauses.join(" AND ")
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FilterField {
     IssueType,
@@ -381,110 +310,6 @@ impl FilterEditor {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ListSortField {
-    Due,
-    Start,
-    Priority,
-    Status,
-    IssueType,
-    Updated,
-    Created,
-    Key,
-    Summary,
-}
-
-impl ListSortField {
-    pub(crate) const ALL: [Self; 9] = [
-        Self::Due,
-        Self::Start,
-        Self::Priority,
-        Self::Status,
-        Self::IssueType,
-        Self::Updated,
-        Self::Created,
-        Self::Key,
-        Self::Summary,
-    ];
-
-    fn default_direction(self) -> SortDirection {
-        match self {
-            Self::Priority | Self::Updated | Self::Created => SortDirection::Desc,
-            _ => SortDirection::Asc,
-        }
-    }
-
-    fn jql_name(self) -> &'static str {
-        match self {
-            Self::Due => "due",
-            Self::Start => "start",
-            Self::Priority => "priority",
-            Self::Status => "status",
-            Self::IssueType => "issuetype",
-            Self::Updated => "updated",
-            Self::Created => "created",
-            Self::Key => "key",
-            Self::Summary => "summary",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SortDirection {
-    Asc,
-    Desc,
-}
-
-impl SortDirection {
-    fn toggle(self) -> Self {
-        match self {
-            Self::Asc => Self::Desc,
-            Self::Desc => Self::Asc,
-        }
-    }
-
-    fn jql(self) -> &'static str {
-        match self {
-            Self::Asc => "ASC",
-            Self::Desc => "DESC",
-        }
-    }
-
-    pub(crate) fn arrow(self) -> &'static str {
-        match self {
-            Self::Asc => "↑",
-            Self::Desc => "↓",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum ListSort {
-    #[default]
-    Default,
-    Custom {
-        field: ListSortField,
-        direction: SortDirection,
-    },
-}
-
-impl ListSort {
-    fn order_by(self) -> Option<String> {
-        let Self::Custom { field, direction } = self else { return None };
-        let mut orders = vec![format!("{} {}", field.jql_name(), direction.jql())];
-        for (tie_field, tie_direction) in [
-            (ListSortField::Due, SortDirection::Asc),
-            (ListSortField::Priority, SortDirection::Desc),
-            (ListSortField::Created, SortDirection::Desc),
-        ] {
-            if tie_field != field {
-                orders.push(format!("{} {}", tie_field.jql_name(), tie_direction.jql()));
-            }
-        }
-        Some(orders.join(", "))
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SortEditor {
     pub selected: usize,
@@ -590,6 +415,28 @@ pub(crate) enum Modal {
     },
     Filter(FilterEditor),
     Sort(SortEditor),
+    Views {
+        project: String,
+        views: Vec<StoredView>,
+        selected: usize,
+    },
+    ViewName {
+        value: String,
+    },
+    ViewOverwrite {
+        project: String,
+        name: String,
+        definition: ViewDefinition,
+    },
+    ViewRename {
+        project: String,
+        old: String,
+        value: String,
+    },
+    ViewDelete {
+        project: String,
+        name: String,
+    },
     SprintSearch {
         value: String,
         selected: usize,
@@ -628,6 +475,11 @@ pub(crate) enum Modal {
     },
 }
 
+struct ActiveView {
+    name: String,
+    state: ViewDefinition,
+}
+
 /// Where a sprint choice sends issues.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SprintTarget {
@@ -648,6 +500,7 @@ pub struct App {
     today: NaiveDate,
     list_filter: ListFilter,
     list_sort: ListSort,
+    active_view: Option<ActiveView>,
     status_ranks: HashMap<(String, String), (i64, i64)>,
     tree: TreeView,
     rows: Vec<Row>,
@@ -738,6 +591,7 @@ impl App {
             today,
             list_filter: ListFilter::default(),
             list_sort: ListSort::default(),
+            active_view: None,
             status_ranks,
             tree: tree.clone(),
             rows: Vec::new(),
@@ -953,12 +807,23 @@ impl App {
                 direction.arrow()
             )),
         };
-        match (filter, sort) {
+        let details = match (filter, sort) {
             (Some(filter), Some(sort)) => Some(format!("{filter} · {sort}")),
             (Some(filter), None) => Some(filter),
             (None, Some(sort)) => Some(sort),
             (None, None) => None,
+        };
+        match (self.active_view_label(), details) {
+            (Some(view), Some(details)) => Some(format!("{}: {view} · {details}", labels.view)),
+            (Some(view), None) => Some(format!("{}: {view}", labels.view)),
+            (None, details) => details,
         }
+    }
+
+    pub(crate) fn active_view_label(&self) -> Option<String> {
+        let active = self.active_view.as_ref()?;
+        let modified = self.current_view_definition().is_ok_and(|state| state != active.state);
+        Some(format!("{}{}", active.name, if modified { "*" } else { "" }))
     }
 
     pub(crate) fn is_backlog(&self) -> bool {
@@ -1132,6 +997,8 @@ impl App {
             Key::Char('/') => self.modal = Some(Modal::Search { value: String::new() }),
             Key::Char('f') => self.open_filter()?,
             Key::Char('o') => self.open_sort(),
+            Key::Char('v') => self.open_views()?,
+            Key::Char('S') => self.open_view_save(),
             Key::Char('x') => self.toggle_done()?,
             Key::Char('z') => {
                 self.expanded.clear();
@@ -1618,6 +1485,110 @@ impl App {
                     self.apply_sort(sort)?;
                     false
                 }
+                _ => true,
+            },
+            Modal::Views { project, views, selected } => match key {
+                Key::Up | Key::Char('k') => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                Key::Down | Key::Char('j') => {
+                    *selected = (*selected + 1).min(views.len().saturating_sub(1));
+                    true
+                }
+                Key::Enter if !views.is_empty() => {
+                    let view = views[*selected].clone();
+                    self.apply_saved_view(&view)?;
+                    false
+                }
+                Key::Char('d') if !views.is_empty() => {
+                    self.modal = Some(Modal::ViewDelete {
+                        project: project.clone(),
+                        name: views[*selected].name.clone(),
+                    });
+                    false
+                }
+                Key::Char('r') if !views.is_empty() => {
+                    self.modal = Some(Modal::ViewRename {
+                        project: project.clone(),
+                        old: views[*selected].name.clone(),
+                        value: String::new(),
+                    });
+                    false
+                }
+                _ => true,
+            },
+            Modal::ViewName { value } => match key {
+                Key::Backspace => {
+                    value.pop();
+                    true
+                }
+                Key::Char(character) => {
+                    value.push(character);
+                    true
+                }
+                Key::Enter if !value.trim().is_empty() => {
+                    let project = self.current_project()?;
+                    let name = value.trim().to_owned();
+                    let definition = self.current_view_definition()?;
+                    if self.store.view(&project, &name).is_ok() {
+                        self.modal = Some(Modal::ViewOverwrite { project, name, definition });
+                    } else {
+                        self.save_current_view(&project, &name, definition, false)?;
+                    }
+                    false
+                }
+                _ => true,
+            },
+            Modal::ViewOverwrite { project, name, definition } => match key {
+                Key::Char('y') => {
+                    self.save_current_view(project, name, definition.clone(), true)?;
+                    false
+                }
+                Key::Char('n') => false,
+                _ => true,
+            },
+            Modal::ViewRename { project, old, value } => match key {
+                Key::Backspace => {
+                    value.pop();
+                    true
+                }
+                Key::Char(character) => {
+                    value.push(character);
+                    true
+                }
+                Key::Enter if !value.trim().is_empty() => {
+                    let new = value.trim();
+                    let renamed = self.store.rename_view(project, old, new, "tui");
+                    match renamed {
+                        Ok(_) => {
+                            self.after_view_write()?;
+                            if let Some(active) = &mut self.active_view
+                                && active.name == *old
+                            {
+                                active.name = new.to_owned();
+                            }
+                        }
+                        Err(error) => self.status = Some(error.render(false, self.lang)),
+                    }
+                    false
+                }
+                _ => true,
+            },
+            Modal::ViewDelete { project, name } => match key {
+                Key::Char('y') => {
+                    match self.store.delete_view(project, name, "tui") {
+                        Ok(_) => {
+                            self.after_view_write()?;
+                            if self.active_view.as_ref().is_some_and(|active| active.name == *name) {
+                                self.active_view = None;
+                            }
+                        }
+                        Err(error) => self.status = Some(error.render(false, self.lang)),
+                    }
+                    false
+                }
+                Key::Char('n') => false,
                 _ => true,
             },
             Modal::SprintSearch { value, selected } => match key {
@@ -2599,6 +2570,88 @@ impl App {
         Ok(())
     }
 
+    fn open_views(&mut self) -> AppResult<()> {
+        let project = self.current_project()?;
+        let views = self.store.views(&project)?;
+        self.modal = Some(Modal::Views { project, views, selected: 0 });
+        Ok(())
+    }
+
+    fn open_view_save(&mut self) {
+        self.modal = Some(Modal::ViewName {
+            value: self.active_view.as_ref().map_or_else(String::new, |active| active.name.clone()),
+        });
+    }
+
+    fn current_view_definition(&self) -> AppResult<ViewDefinition> {
+        let query = self.backlog_previous_query.as_deref().unwrap_or(&self.query);
+        Ok(ViewDefinition {
+            version: 1,
+            query: Some(remove_done_filter(query)),
+            filter: self.list_filter.clone(),
+            sort: self.list_sort.into(),
+            show_done: self.show_done,
+            backlog: self.backlog_previous_query.is_some(),
+        })
+    }
+
+    fn save_current_view(&mut self, project: &str, name: &str, definition: ViewDefinition, overwrite: bool) -> AppResult<()> {
+        match self.store.save_view(project, name, &definition, overwrite, "tui") {
+            Ok(_) => {
+                self.after_view_write()?;
+                self.active_view = Some(ActiveView {
+                    name: name.to_owned(),
+                    state: self.current_view_definition()?,
+                });
+            }
+            Err(error) => self.status = Some(error.render(false, self.lang)),
+        }
+        Ok(())
+    }
+
+    fn after_view_write(&mut self) -> AppResult<()> {
+        let warning = snapshot::write_configured(&self.store)
+            .err()
+            .map(|error| i18n::snapshot_warning(self.lang, &error.to_string()));
+        self.reload()?;
+        self.status = warning;
+        Ok(())
+    }
+
+    fn apply_saved_view(&mut self, view: &StoredView) -> AppResult<()> {
+        let resolved = view_jql(&self.store, &view.project, &view.definition, None, self.today)?;
+        let list_sort = view.definition.sort.map_or(ListSort::Default, ListSort::from);
+        let mut tree = self.store.issue_tree(&resolved.jql, None, false)?;
+        sort_tree(&mut tree, list_sort, &self.status_ranks);
+
+        let base = view.definition.query.as_deref().unwrap_or("");
+        let mut normal_clauses = vec![format!("project = {}", view.project)];
+        if !view.definition.show_done {
+            normal_clauses.push("statusCategory != Done".to_owned());
+        }
+        let normal_query = crate::query::compose(base, Some(&normal_clauses.join(" AND ")), None)?;
+        self.query = if view.definition.backlog {
+            let mut backlog_clauses = normal_clauses;
+            backlog_clauses.push("sprint is EMPTY".to_owned());
+            self.backlog_previous_query = Some(normal_query);
+            crate::query::compose(base, Some(&backlog_clauses.join(" AND ")), None)?
+        } else {
+            self.backlog_previous_query = None;
+            normal_query
+        };
+        self.show_done = view.definition.show_done;
+        self.list_filter = resolved.filter;
+        self.list_sort = list_sort;
+        self.tree = tree;
+        self.rebuild_rows()?;
+        self.active_view = Some(ActiveView {
+            name: view.name.clone(),
+            state: self.current_view_definition()?,
+        });
+        self.status = (!resolved.warnings.is_empty()).then(|| resolved.warnings.join(" · "));
+        Ok(())
+    }
+
     fn open_sort(&mut self) {
         let (selected, direction) = match self.list_sort {
             ListSort::Default => (0, ListSortField::Due.default_direction()),
@@ -2647,59 +2700,25 @@ impl App {
     }
 
     fn effective_query_with(&self, query: &str, filter: &ListFilter, sort: ListSort) -> AppResult<String> {
-        let matching_keys = self.matching_keys(&filter.text)?;
-        let type_subtree_keys = self.type_subtree_keys(&filter.issue_types)?;
-        let filter = (!filter.is_empty()).then(|| filter.jql(self.today, &matching_keys, &type_subtree_keys));
-        let order = sort.order_by();
-        crate::query::compose(query, filter.as_deref(), order.as_deref())
-    }
-
-    fn type_subtree_keys(&self, issue_types: &BTreeSet<String>) -> AppResult<BTreeSet<String>> {
-        if issue_types.is_empty() {
-            return Ok(BTreeSet::new());
-        }
-        let project = self.current_project()?;
-        let placeholders = (0..issue_types.len()).map(|_| "?").collect::<Vec<_>>().join(", ");
-        let sql = format!(
-            "WITH RECURSIVE type_subtree(key, project_key) AS (
-                 SELECT issues.key, issues.project_key
-                 FROM issues
-                 JOIN issue_types
-                   ON issue_types.project_key = issues.project_key
-                  AND issue_types.name = issues.issue_type
-                 WHERE issues.project_key = ?
-                   AND issues.parent_key IS NULL
-                   AND issue_types.hierarchy = 1
-                   AND issues.issue_type IN ({placeholders})
-                 UNION ALL
-                 SELECT child.key, child.project_key
-                 FROM issues child
-                 JOIN type_subtree parent
-                   ON child.parent_key = parent.key
-                  AND child.project_key = parent.project_key
-             )
-             SELECT key FROM type_subtree"
-        );
-        let parameters = std::iter::once(project).chain(issue_types.iter().cloned()).collect::<Vec<_>>();
-        let mut statement = self.store.connection().prepare(&sql)?;
-        Ok(statement
-            .query_map(params_from_iter(parameters.iter()), |row| row.get(0))?
-            .collect::<Result<BTreeSet<String>, _>>()?)
-    }
-
-    fn matching_keys(&self, needle: &str) -> AppResult<BTreeSet<String>> {
-        if needle.is_empty() {
-            return Ok(BTreeSet::new());
-        }
-        let needle = needle.to_lowercase();
-        Ok(self
-            .store
-            .list_issues("", None, false)?
-            .issues
-            .into_iter()
-            .filter(|issue| issue.key.to_lowercase().contains(&needle))
-            .map(|issue| issue.key)
-            .collect())
+        let project = match self.current_project() {
+            Ok(project) => project,
+            Err(_) if filter.is_empty() => {
+                let order = sort.order_by();
+                return crate::query::compose(query, None, order.as_deref());
+            }
+            Err(error) => return Err(error),
+        };
+        let definition = ViewDefinition {
+            version: 1,
+            query: Some(query.to_owned()),
+            filter: filter.clone(),
+            sort: sort.into(),
+            // The live query already contains the done/backlog clauses. These flags are applied
+            // only when a persisted definition is recalled.
+            show_done: true,
+            backlog: false,
+        };
+        Ok(view_jql(&self.store, &project, &definition, None, self.today)?.jql)
     }
 
     fn toggle_done(&mut self) -> AppResult<()> {
@@ -3157,21 +3176,6 @@ fn default_query(store: &Store) -> AppResult<String> {
             project.key
         )
     }))
-}
-
-fn push_set_clause(clauses: &mut Vec<String>, field: &str, values: &BTreeSet<String>) {
-    if !values.is_empty() {
-        clauses.push(set_clause(field, values));
-    }
-}
-
-fn set_clause(field: &str, values: &BTreeSet<String>) -> String {
-    let values = values
-        .iter()
-        .map(|value| format!("\"{}\"", escape_query_string(value)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("{field} in ({values})")
 }
 
 fn toggle_set_value(values: &mut BTreeSet<String>, value: Option<&String>) {

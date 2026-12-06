@@ -358,6 +358,18 @@ fn narrow_footer_omits_whole_pairs_and_keeps_help() {
 }
 
 #[test]
+fn wide_list_footer_includes_saved_view_actions() {
+    for (lang, views, save_view) in [(Lang::En, "views", "save view"), (Lang::Ja, "ビュー", "ビュー保存")] {
+        let (_temp, app) = fixture_with_lang(lang);
+        let width = 240;
+        let height = 28;
+        let footer = footer_text(&draw(&app, width, height), width, height);
+        assert!(footer.contains(&format!("v  {views}")), "{footer}");
+        assert!(footer.contains(&format!("S  {save_view}")), "{footer}");
+    }
+}
+
+#[test]
 fn wide_sprint_footer_uses_two_aligned_grouped_rows_with_all_pairs() {
     let (_temp, mut app) = fixture();
     app.handle_key(Key::Char('2')).unwrap();
@@ -512,15 +524,39 @@ fn help_modal_contains_every_footer_group_and_pair_for_each_screen_and_language(
             &[],
             &[
                 ("Move", &[("↑↓/jk", "move"), ("Space", "fold"), ("Enter/l", "open"), ("h", "back")]),
-                ("Issue", &[("s", "status"), ("d", "dates"), ("n", "new")]),
-                ("View", &[("/", "search"), ("x", "completed"), ("z/Z", "fold/open all")]),
-                ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
+                ("Issue", &[("s", "status"), ("d", "dates"), ("n", "new"), ("m", "sprint")]),
+                (
+                    "View",
+                    &[
+                        ("/", "search"),
+                        ("f", "filter"),
+                        ("o", "sort"),
+                        ("x", "completed"),
+                        ("z/Z", "fold/open all"),
+                        ("b", "Backlog"),
+                        ("v", "views"),
+                        ("S", "save view"),
+                    ],
+                ),
+                ("General", &[("u", "undo"), ("r", "refresh"), ("?", "help"), ("q", "quit")]),
             ],
             &[
                 ("移動", &[("↑↓/jk", "移動"), ("Space", "折畳"), ("Enter/l", "開く"), ("h", "戻る")]),
-                ("課題", &[("s", "状態"), ("d", "日付"), ("n", "作成")]),
-                ("表示", &[("/", "検索"), ("x", "完了済み"), ("z/Z", "全部畳む/開く")]),
-                ("全体", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
+                ("課題", &[("s", "状態"), ("d", "日付"), ("n", "作成"), ("m", "スプリント")]),
+                (
+                    "表示",
+                    &[
+                        ("/", "検索"),
+                        ("f", "フィルタ"),
+                        ("o", "並び"),
+                        ("x", "完了済み"),
+                        ("z/Z", "全部畳む/開く"),
+                        ("b", "バックログ"),
+                        ("v", "ビュー"),
+                        ("S", "ビュー保存"),
+                    ],
+                ),
+                ("全体", &[("u", "取消"), ("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
             ],
         ),
         (

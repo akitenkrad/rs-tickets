@@ -19,7 +19,10 @@
 | `rs-tickets.sprint/v1` | `schema`, `id`, `project`, `name`, `state`, `start`, `end`, `goal`, `created`, `completed`, `days_left`, `issues?` | sprint の作成・表示・編集・開始・完了・追加 |
 | `rs-tickets.sprints/v1` | `schema`, `sprints` | `sprint list` |
 | `rs-tickets.burndown/v1` | `schema`, `sprint`, `days` | `sprint burndown` |
-| `rs-tickets.snapshot/v1` | `schema`, `generated_at`, `revision`, `today`, `projects`, `issues`, `sprints`, `links` | `snapshot` と自動スナップショット |
+| `rs-tickets.snapshot/v1` | `schema`, `generated_at`, `revision`, `today`, `projects`, `issues`, `sprints`, `links`, `views` | `snapshot` と自動スナップショット |
+| `rs-tickets.view/v1` | `schema`, `project`, `name`, `definition`, `resulting_jql`, `created`, `updated`, `warnings` | `view save`，`view show`，`view rename` |
+| `rs-tickets.views/v1` | `schema`, `views` | `view list` |
+| `rs-tickets.view-deleted/v1` | `schema`, `project`, `name`, `definition`, `deleted` | `view delete` |
 | `rs-tickets.import-report/v1` | `schema`, `issue_types?`, `categories?`, `sprints?`, `comments?`, `links?`, `lossy_adf?`, `unmapped_priorities?`, `unmapped_link_types?`, `missing_parents?`, `browse_links?`, `local_conflicts?`, `deleted?`, `unchanged?`, `phase?`, `project?` | `import jira` |
 | `rs-tickets.import-verify/v1` | `schema`, `project`, `jira_total`, `database_total`, `jira_done`, `database_done`, `matches` | `import verify` |
 | `rs-tickets.export/v1` | `schema`, `schema_version`, `tables` | `export`，`restore` |
@@ -127,10 +130,15 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `issues` | object[] | 不可 | アーカイブ済みを含む全課題，プロジェクトキー・数値連番順 |
 | `sprints` | sprint[] | 不可 | プロジェクト，id 順．issues は含めない |
 | `links` | object[] | 不可 | `{type,source,target}`，type/source/target 順 |
+| `views` | object[] | 不可 | `{project,name,jql}`，プロジェクト・名前の順 |
 
 スナップショットの課題は `schema: "rs-tickets.issue/v1"` を残し，`description` を含まず，`aliases: string[]`，`due_state: string`，`note_links: string[]`，`has_description: boolean`，`comment_count: integer` を加えます．`sprint` と `closed_sprints` は残します．aliases は並べ替えます．スプリントは `schema: "rs-tickets.sprint/v1"` を残します．`due_state` は `none`，`overdue`，`today`，`soon`，`later` のいずれかです．
 
-例: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05.678Z","revision":0,"today":"2026-12-02","projects":[],"issues":[],"sprints":[],"links":[]}`．
+例: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05.678Z","revision":0,"today":"2026-12-02","projects":[],"issues":[],"sprints":[],"links":[],"views":[]}`．
+
+### 保存ビューのスキーマ
+
+ビュー定義は `{"version":1,"query":string|null,"filter":{"types":string[],"statuses":string[],"priorities":string[],"priority_none":boolean,"labels":string[],"due":"all"|"overdue"|"within_seven_days"|"none","text":string},"sort":{"key":string,"descending":boolean}|null,"show_done":boolean,"backlog":boolean}` です．フィルタ値には DB の id ではなく名前を使います．`warnings` は，ビューの評価時に解決できなかった名前の一覧です．`views/v1` の各要素は `{project,name,summary,updated}` です．確認後の削除は `deleted: true` の `view-deleted/v1` を出力します．`--yes` を付けない確認表示は通常のエラースキーマを使い，何も変更しません．
 
 ### 取り込み・書き出し・検査のスキーマ
 
@@ -139,8 +147,8 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `import-report/v1` | map: `issue_types`，`categories`，`sprints`．integer: `comments`，`links`，`browse_links`，`unchanged`．array: `lossy_adf`，`unmapped_priorities`，`unmapped_link_types`，`missing_parents`，`local_conflicts`，`deleted` | キーが条件つき | convert/all の報告 |
 | `import-report/v1` | `phase: string`，`project: string` | キーが条件つき | fetch だけの報告 |
 | `import-verify/v1` | `project: string`，`jira_total: integer`，`database_total: integer`，`jira_done: integer`，`database_done: integer`，`matches: boolean` | 不可 | 件数の照合 |
-| `export/v1` | `schema_version: integer`，`tables: object<string,integer>` | 不可 | 決定的なテーブル行数．現在の書き出しは版3，復元は版1・2・3に対応 |
-| `doctor/v1` | `db: string`，`schema_version: integer`，`integrity: string`，`foreign_key_violations: integer` | 不可 | DB の検査結果．現在の DB はスキーマ版3 |
+| `export/v1` | `schema_version: integer`，`tables: object<string,integer>` | 不可 | 決定的なテーブル行数．現在の書き出しは版4，復元は版1から4に対応 |
+| `doctor/v1` | `db: string`，`schema_version: integer`，`integrity: string`，`foreign_key_violations: integer` | 不可 | DB の検査結果．現在の DB はスキーマ版4 |
 
 例: `{"schema":"rs-tickets.import-verify/v1","project":"DEMO","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`．
 

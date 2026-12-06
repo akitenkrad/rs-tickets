@@ -14,6 +14,7 @@ pub mod paths;
 pub mod projects;
 pub mod query;
 pub mod sprints;
+pub mod views;
 
 pub struct Store {
     path: PathBuf,
