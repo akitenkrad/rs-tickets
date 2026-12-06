@@ -1,6 +1,6 @@
 [package]
 name = "rs-tickets"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Local-first issue tracker for the terminal"
 license = "MIT"

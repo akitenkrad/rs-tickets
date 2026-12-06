@@ -15,5 +15,6 @@ fn version_starts_with_package_version_and_hash() {
         .unwrap();
 
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(String::from_utf8(output.stdout).unwrap().starts_with("rs-tickets v0.1.0 ("));
+    let expected = format!("rs-tickets v{} (", env!("CARGO_PKG_VERSION"));
+    assert!(String::from_utf8(output.stdout).unwrap().starts_with(&expected));
 }
