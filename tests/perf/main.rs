@@ -216,3 +216,59 @@ fn render_wbs_gantt_image_for_a_full_screen() {
         assert!(elapsed.as_millis() < 200, "WBS Gantt image took {elapsed:?}");
     }
 }
+
+/// 07 §4 M11: renaming the issue type of a project with 2,000 issues stays under 0.5 s in a release
+/// build. Each issue is rewritten by one operation of the same group, so this measures the cost of
+/// applying one issue operation (the issue keys must not be recomputed for the whole database).
+#[test]
+fn rename_issue_type_of_two_thousand_issues() {
+    unsafe {
+        std::env::set_var("RS_TICKETS_NOW", "2026-12-02T03:04:05.678Z");
+        std::env::set_var("TZ", "Asia/Tokyo");
+    }
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("DEMO", "DEMO", "perf").unwrap();
+    let created_started = Instant::now();
+    let mut first_half = std::time::Duration::ZERO;
+    for index in 0..2_000 {
+        if index == 1_000 {
+            first_half = created_started.elapsed();
+        }
+        store
+            .create_issue(
+                CreateIssueInput {
+                    project: "DEMO".to_owned(),
+                    issue_type: "Task".to_owned(),
+                    summary: format!("Rename performance issue {index}"),
+                    parent: None,
+                    priority: None,
+                    start: None,
+                    due: None,
+                    points: None,
+                    labels: Vec::new(),
+                    description: String::new(),
+                },
+                "perf",
+            )
+            .unwrap();
+    }
+    let created_elapsed = created_started.elapsed();
+    let type_started = Instant::now();
+    store.rename_issue_type("DEMO", "Task", "Chore", "perf").unwrap();
+    let type_elapsed = type_started.elapsed();
+    let project_started = Instant::now();
+    store.rename_project("DEMO", "WORK", Some("Work"), "perf").unwrap();
+    let project_elapsed = project_started.elapsed();
+    eprintln!(
+        "2,000 issues: create first 1,000 {:.3} ms, last 1,000 {:.3} ms, type rename {:.3} ms, project rename {:.3} ms",
+        first_half.as_secs_f64() * 1_000.0,
+        (created_elapsed - first_half).as_secs_f64() * 1_000.0,
+        type_elapsed.as_secs_f64() * 1_000.0,
+        project_elapsed.as_secs_f64() * 1_000.0,
+    );
+    if !cfg!(debug_assertions) {
+        assert!(type_elapsed.as_millis() < 500, "release type rename took {type_elapsed:?}");
+    }
+}

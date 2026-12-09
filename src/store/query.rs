@@ -268,15 +268,17 @@ impl Store {
     }
 
     /// Loads current members of one sprint using a single query and no list-only enrichment.
-    pub(crate) fn planning_sprint_issues(&self, sprint_id: i64) -> AppResult<Vec<ListIssue>> {
+    /// `sprint` is the sprint number (`sprints.seq`) shown to the user, not the row id (M3).
+    pub(crate) fn planning_sprint_issues(&self, sprint: i64) -> AppResult<Vec<ListIssue>> {
         let sql = format!(
             "{} {} JOIN sprint_issues psi ON psi.issue_key = i.key
-             WHERE psi.sprint_id = ?1 AND psi.removed_at IS NULL AND it.hierarchy = 0
+             JOIN sprints psp ON psp.id = psi.sprint_id
+             WHERE psp.seq = ?1 AND psi.removed_at IS NULL AND it.hierarchy = 0
              ORDER BY i.seq",
             issue_select(),
             issue_from()
         );
-        query_issue_rows_basic(self.connection(), &sql, &[sprint_id.into()], clock::today()?)
+        query_issue_rows_basic(self.connection(), &sql, &[sprint.into()], clock::today()?)
     }
 
     pub fn issue_tree(&self, jql: &str, limit: Option<usize>, include_archived: bool) -> AppResult<TreeView> {

@@ -518,10 +518,10 @@ fn sync_r2_s1_cli_session_rebuilds_identically_in_any_order() {
     s.ok(&["project", "type", "rename", "WORK", "Task", "Chore"]);
     s.ok(&["recur", "run", "--today", "2026-12-21"]);
     s.ok(&["undo", "--yes"]);
-    // Undoing `recur edit` after the project rename fails (the snapshot names the project by its
-    // old key; outside R2, reported). The rebuild must agree either way.
-    s.any(&["undo", "--yes"]);
-    s.any(&["undo", "--yes"]);
+    // `recur edit` and `recur run` from before the project rename are undone through the uids of
+    // their snapshots (R3, M7).
+    s.ok(&["undo", "--yes"]);
+    s.ok(&["undo", "--yes"]);
     s.ok(&["edit", "WORK-2", "--summary", "after undos"]);
     s.assert_rebuilds_agree();
 }

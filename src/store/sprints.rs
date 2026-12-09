@@ -246,7 +246,7 @@ impl Store {
         }
         let active = transaction
             .query_row(
-                "SELECT id FROM sprints WHERE project_key = ?1 AND state = 'active' LIMIT 1",
+                "SELECT seq FROM sprints WHERE project_key = ?1 AND state = 'active' ORDER BY seq LIMIT 1",
                 [&sprint.project],
                 |row| row.get::<_, i64>(0),
             )
@@ -588,7 +588,7 @@ impl Store {
              LEFT JOIN issues i ON i.key = si.issue_key
              WHERE sp.project_key = ?1 AND sp.state = 'closed' AND sp.completed_at IS NOT NULL
              GROUP BY sp.id
-             ORDER BY sp.completed_at DESC, sp.id DESC",
+             ORDER BY sp.completed_at DESC, sp.seq DESC, sp.id DESC",
         )?;
         let all = statement
             .query_map([project], |row| {
@@ -637,7 +637,7 @@ pub(crate) fn issue_sprints<'a>(
             "SELECT si.issue_key, sp.seq, sp.name, sp.state
              FROM sprint_issues si JOIN sprints sp ON sp.id = si.sprint_id
              WHERE si.removed_at IS NULL AND si.issue_key IN ({placeholders})
-             ORDER BY si.issue_key, CASE sp.state WHEN 'active' THEN 0 WHEN 'future' THEN 1 ELSE 2 END, sp.id"
+             ORDER BY si.issue_key, CASE sp.state WHEN 'active' THEN 0 WHEN 'future' THEN 1 ELSE 2 END, sp.seq, sp.id"
         );
         let mut statement = connection.prepare(&sql)?;
         let rows = statement.query_map(params_from_iter(keys), |row| {
@@ -747,7 +747,7 @@ fn open_sprint_for_issue(connection: &Connection, key: &str) -> AppResult<Option
         .query_row(
             "SELECT sp.seq FROM sprint_issues si JOIN sprints sp ON sp.id = si.sprint_id
              WHERE si.issue_key = ?1 AND si.removed_at IS NULL AND sp.state IN ('future', 'active')
-             ORDER BY CASE sp.state WHEN 'active' THEN 0 ELSE 1 END, sp.id LIMIT 1",
+             ORDER BY CASE sp.state WHEN 'active' THEN 0 ELSE 1 END, sp.seq, sp.id LIMIT 1",
             [key],
             |row| row.get(0),
         )

@@ -717,7 +717,8 @@ fn recompute_project_keys(transaction: &Transaction<'_>) -> AppResult<()> {
     for (uid, _, new) in &changes {
         rename_project_key(transaction, &temporary_project_key(*uid), new)?;
     }
-    recompute_issue_keys(transaction)?;
+    let renamed = changes.into_iter().map(|(_, _, new)| new).collect::<BTreeSet<_>>();
+    recompute_issue_keys(transaction, &KeyScope::Projects(&renamed))?;
     Ok(())
 }
 
@@ -1073,7 +1074,8 @@ fn apply_issue_create(
         return Ok(ApplyOutcome::Pending);
     }
     let uid = operation.target.to_string();
-    let exists = row_exists(transaction, "issues", &uid)?;
+    let before = issue_group(transaction, operation.target)?;
+    let exists = before.is_some();
     let create_wins = set_clock_if_earlier(transaction, operation.target, "$create", operation.hlc)?;
     let at = operation_timestamp(transaction, operation)?;
     let mut projects = BTreeSet::from([project.to_owned()]);
@@ -1139,15 +1141,122 @@ fn apply_issue_create(
     }
     claim_sequence(transaction, operation.target, seq)?;
     touch_issue(transaction, operation)?;
-    recompute_issue_keys(transaction)?;
-    for project in projects {
-        if let Ok(project) = project.parse() {
-            materialize_project_settings(transaction, project)?;
+    let groups = before
+        .into_iter()
+        .chain(issue_group(transaction, operation.target)?)
+        .collect::<BTreeSet<_>>();
+    recompute_issue_keys(transaction, &KeyScope::Groups(&groups))?;
+    if exists {
+        for project in projects {
+            if let Ok(project) = project.parse() {
+                materialize_project_settings(transaction, project)?;
+            }
         }
+    } else if issue_names_lack_rows(transaction, operation.target)?
+        && let Ok(project) = project.parse()
+    {
+        // A new issue changes the name tables only if it uses a name that has no row (07 §3.2).
+        materialize_project_settings(transaction, project)?;
     }
-    materialize_aliases(transaction)?;
+    materialize_issue_aliases(transaction, &groups)?;
     materialize_occurrences_of_issue(transaction, operation.target)?;
     Ok(ApplyOutcome::Applied)
+}
+
+/// The project key, status and issue type of an issue.
+fn issue_names(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<Option<(String, String, String)>> {
+    Ok(transaction
+        .prepare_cached("SELECT project_key,status,issue_type FROM issues WHERE uid=?1")?
+        .query_row([uid.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()?)
+}
+
+/// Whether the status or the issue type of an issue has no row in its project's name table.
+fn issue_names_lack_rows(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<bool> {
+    let Some((project, status, issue_type)) = issue_names(transaction, uid)? else {
+        return Ok(false);
+    };
+    Ok(!name_row_exists(transaction, NameKind::Status, &project, &status)?
+        || !name_row_exists(transaction, NameKind::IssueType, &project, &issue_type)?)
+}
+
+fn name_row_exists(transaction: &Transaction<'_>, kind: NameKind, project: &str, name: &str) -> AppResult<bool> {
+    let sql = match kind {
+        NameKind::Status => "SELECT EXISTS(SELECT 1 FROM statuses WHERE project_key=?1 AND name=?2)",
+        NameKind::IssueType => "SELECT EXISTS(SELECT 1 FROM issue_types WHERE project_key=?1 AND name=?2)",
+    };
+    Ok(transaction.prepare_cached(sql)?.query_row(params![project, name], |row| row.get(0))?)
+}
+
+fn name_in_use(transaction: &Transaction<'_>, kind: NameKind, project: &str, name: &str) -> AppResult<bool> {
+    let sql = match kind {
+        NameKind::Status => "SELECT EXISTS(SELECT 1 FROM issues WHERE project_key=?1 AND status=?2)",
+        NameKind::IssueType => "SELECT EXISTS(SELECT 1 FROM issues WHERE project_key=?1 AND issue_type=?2)",
+    };
+    Ok(transaction.prepare_cached(sql)?.query_row(params![project, name], |row| row.get(0))?)
+}
+
+/// Whether changing an issue's status or type from `before` can change its project's name tables
+/// (07 §3.2: the rows are the listed names and the used names). Only a name that gains its first
+/// use without a row, or loses its last use, can; checking that keeps a bulk change such as a type
+/// rename from re-deriving the tables once per issue (M11).
+fn names_changed_rows(transaction: &Transaction<'_>, uid: EntityUid, before: &(String, String, String)) -> AppResult<bool> {
+    let Some(after) = issue_names(transaction, uid)? else { return Ok(false) };
+    let (project, old_status, old_type) = before;
+    if issue_names_lack_rows(transaction, uid)? {
+        return Ok(true);
+    }
+    if *old_status != after.1 && !name_in_use(transaction, NameKind::Status, project, old_status)? {
+        return Ok(true);
+    }
+    Ok(*old_type != after.2 && !name_in_use(transaction, NameKind::IssueType, project, old_type)?)
+}
+
+/// `issue_key_aliases` of the given `(project key, seq)` groups: [`materialize_aliases`] restricted
+/// to the issues an issue operation can change (M8, M11). The project aliases themselves change
+/// only through `project.set`, which runs the full materialization.
+fn materialize_issue_aliases(transaction: &Transaction<'_>, groups: &BTreeSet<(String, i64)>) -> AppResult<()> {
+    for (project, seq) in groups {
+        let managed: bool = transaction
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM projects p JOIN project_values v ON v.entity_uid=p.uid AND v.field='aliases' WHERE p.key=?1)",
+            )?
+            .query_row([project], |row| row.get(0))?;
+        if !managed {
+            continue;
+        }
+        let aliases = transaction
+            .prepare_cached("SELECT alias,created_at FROM project_aliases WHERE project_key=?1 ORDER BY alias")?
+            .query_map([project], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if aliases.is_empty() {
+            continue;
+        }
+        let key: Option<String> = transaction
+            .prepare_cached("SELECT key FROM issues WHERE project_key=?1 AND seq=?2 AND key=?1||'-'||seq")?
+            .query_row(params![project, seq], |row| row.get(0))
+            .optional()?;
+        for (alias, at) in aliases {
+            let name = format!("{alias}-{seq}");
+            match &key {
+                Some(key) => {
+                    transaction
+                        .prepare_cached(
+                            "INSERT INTO issue_key_aliases(alias,issue_key,created_at) VALUES (?1,?2,?3)
+                             ON CONFLICT(alias) DO UPDATE SET issue_key=excluded.issue_key,created_at=excluded.created_at
+                             WHERE issue_key<>excluded.issue_key OR created_at<>excluded.created_at",
+                        )?
+                        .execute(params![name, key, at])?;
+                }
+                None => {
+                    transaction
+                        .prepare_cached("DELETE FROM issue_key_aliases WHERE alias=?1")?
+                        .execute([&name])?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Re-materializes the occurrences of every rule that claims `issue`: the issue may have just
@@ -1189,6 +1298,11 @@ fn apply_issue_set(transaction: &Transaction<'_>, operation: &Op, fields: &BTree
     if !parent_exists(transaction, fields)? {
         return Ok(ApplyOutcome::Pending);
     }
+    let names_before = if fields.contains_key("status") || fields.contains_key("issue_type") {
+        issue_names(transaction, operation.target)?
+    } else {
+        None
+    };
     let mut changed = false;
     if let Some(status) = fields.get("status") {
         changed |= apply_issue_field(transaction, operation, "status", status, false)?;
@@ -1200,7 +1314,8 @@ fn apply_issue_set(transaction: &Transaction<'_>, operation: &Op, fields: &BTree
         increment_version(transaction, operation.target)?;
     }
     touch_issue(transaction, operation)?;
-    if (fields.contains_key("status") || fields.contains_key("issue_type"))
+    if let Some(before) = names_before
+        && names_changed_rows(transaction, operation.target, &before)?
         && let Some(project) = project.and_then(|project| project.parse().ok())
     {
         materialize_project_settings(transaction, project)?;
@@ -1209,9 +1324,9 @@ fn apply_issue_set(transaction: &Transaction<'_>, operation: &Op, fields: &BTree
 }
 
 fn apply_issue_rekey(transaction: &Transaction<'_>, operation: &Op, seq: u64) -> AppResult<ApplyOutcome> {
-    if !row_exists(transaction, "issues", &operation.target.to_string())? {
+    let Some(before) = issue_group(transaction, operation.target)? else {
         return Ok(ApplyOutcome::Pending);
-    }
+    };
     if set_clock_if_newer(transaction, operation.target, "$seq", operation.hlc)? {
         let old: i64 = transaction.query_row("SELECT seq FROM issues WHERE uid=?1", [operation.target.to_string()], |row| row.get(0))?;
         let new = u64_to_i64(seq)?;
@@ -1233,8 +1348,11 @@ fn apply_issue_rekey(transaction: &Transaction<'_>, operation: &Op, seq: u64) ->
     }
     claim_sequence(transaction, operation.target, seq)?;
     touch_issue(transaction, operation)?;
-    recompute_issue_keys(transaction)?;
-    materialize_aliases(transaction)?;
+    let groups = std::iter::once(before)
+        .chain(issue_group(transaction, operation.target)?)
+        .collect::<BTreeSet<_>>();
+    recompute_issue_keys(transaction, &KeyScope::Groups(&groups))?;
+    materialize_issue_aliases(transaction, &groups)?;
     materialize_occurrences_of_issue(transaction, operation.target)?;
     Ok(ApplyOutcome::Applied)
 }
@@ -2750,28 +2868,52 @@ fn increment_version(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult
     Ok(())
 }
 
-fn recompute_issue_keys(transaction: &Transaction<'_>) -> AppResult<()> {
-    let rows = {
-        let mut statement = transaction.prepare(
-            "SELECT i.uid,i.key,i.project_key,i.seq,COALESCE(fc.hlc,'')
-             FROM issues i LEFT JOIN field_clock fc ON fc.entity_uid=i.uid AND fc.field='$seq'
-             ORDER BY i.project_key,i.seq,fc.hlc,i.uid",
-        )?;
-        statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, String>(4)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?
+/// The issues whose keys [`recompute_issue_keys`] recomputes. A key depends only on the issues
+/// that share its `(project, seq)`, so an operation on one issue recomputes only its own groups
+/// (M11).
+enum KeyScope<'a> {
+    /// Every issue of these projects (after a project key changed).
+    Projects(&'a BTreeSet<String>),
+    /// The issues of these `(project key, seq)` groups.
+    Groups(&'a BTreeSet<(String, i64)>),
+}
+
+/// The `(project key, seq)` of an issue, if it exists.
+fn issue_group(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<Option<(String, i64)>> {
+    Ok(transaction
+        .query_row("SELECT project_key,seq FROM issues WHERE uid=?1", [uid.to_string()], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()?)
+}
+
+fn recompute_issue_keys(transaction: &Transaction<'_>, scope: &KeyScope<'_>) -> AppResult<()> {
+    const COLUMNS: &str = "SELECT i.uid,i.key,i.project_key,i.seq FROM issues i
+         LEFT JOIN field_clock fc ON fc.entity_uid=i.uid AND fc.field='$seq'";
+    let read = |sql: &str, parameters: &[&dyn rusqlite::ToSql]| -> AppResult<Vec<(String, String, String, i64)>> {
+        Ok(transaction
+            .prepare_cached(sql)?
+            .query_map(parameters, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+            .collect::<Result<Vec<_>, _>>()?)
     };
+    let mut rows = Vec::new();
+    match scope {
+        KeyScope::Projects(projects) => {
+            let sql = format!("{COLUMNS} WHERE i.project_key=?1 ORDER BY i.seq,COALESCE(fc.hlc,''),i.uid");
+            for project in *projects {
+                rows.extend(read(&sql, &[project])?);
+            }
+        }
+        KeyScope::Groups(groups) => {
+            let sql = format!("{COLUMNS} WHERE i.project_key=?1 AND i.seq=?2 ORDER BY COALESCE(fc.hlc,''),i.uid");
+            for (project, seq) in *groups {
+                rows.extend(read(&sql, &[project, seq])?);
+            }
+        }
+    }
     let mut counts = BTreeMap::<(String, i64), usize>::new();
-    let mut desired = Vec::new();
-    for (uid, old, project, seq, _clock) in rows {
+    let mut renames = Vec::new();
+    for (uid, old, project, seq) in rows {
         let count = counts.entry((project.clone(), seq)).or_default();
         let key = if *count == 0 {
             format!("{project}-{seq}")
@@ -2780,33 +2922,64 @@ fn recompute_issue_keys(transaction: &Transaction<'_>) -> AppResult<()> {
             format!("{project}-{seq}~{suffix}")
         };
         *count += 1;
-        desired.push((uid, old, key));
-    }
-    for (uid, old, wanted) in &desired {
-        if old != wanted {
-            rename_issue_key(transaction, old, &format!("__sync__{uid}"))?;
+        if old != key {
+            renames.push((uid, old, key));
         }
     }
-    for (uid, old, wanted) in desired {
-        if old != wanted {
-            rename_issue_key(transaction, &format!("__sync__{uid}"), &wanted)?;
-        }
+    if renames.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    // Two passes through temporary keys, so that two issues can swap keys.
+    let to_temporary = renames
+        .iter()
+        .map(|(uid, old, _)| (old.clone(), format!("__sync__{uid}")))
+        .collect::<Vec<_>>();
+    let to_final = renames
+        .into_iter()
+        .map(|(uid, _, new)| (format!("__sync__{uid}"), new))
+        .collect::<Vec<_>>();
+    rename_issue_keys(transaction, &to_temporary)?;
+    rename_issue_keys(transaction, &to_final)
 }
 
-fn rename_issue_key(transaction: &Transaction<'_>, old: &str, new: &str) -> AppResult<()> {
-    transaction.execute("UPDATE issues SET parent_key=?2 WHERE parent_key=?1", params![old, new])?;
-    transaction.execute("UPDATE labels SET issue_key=?2 WHERE issue_key=?1", params![old, new])?;
-    transaction.execute("UPDATE comments SET issue_key=?2 WHERE issue_key=?1", params![old, new])?;
-    transaction.execute("UPDATE links SET source_key=?2 WHERE source_key=?1", params![old, new])?;
-    transaction.execute("UPDATE links SET target_key=?2 WHERE target_key=?1", params![old, new])?;
-    transaction.execute("UPDATE sprint_issues SET issue_key=?2 WHERE issue_key=?1", params![old, new])?;
-    transaction.execute("UPDATE events SET issue_key=?2 WHERE issue_key=?1", params![old, new])?;
-    transaction.execute("UPDATE issue_key_aliases SET issue_key=?2 WHERE issue_key=?1", params![old, new])?;
-    transaction.execute("UPDATE recur_rules SET parent_key=?2 WHERE parent_key=?1", params![old, new])?;
-    transaction.execute("UPDATE recur_occurrences SET issue_key=?2 WHERE issue_key=?1", params![old, new])?;
-    transaction.execute("UPDATE issues SET key=?2 WHERE key=?1", params![old, new])?;
+/// Renames issue keys everywhere they are stored, with one statement per column for the whole
+/// batch (M11). The new keys must be free.
+fn rename_issue_keys(transaction: &Transaction<'_>, renames: &[(String, String)]) -> AppResult<()> {
+    if renames.is_empty() {
+        return Ok(());
+    }
+    transaction.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS issue_key_renames(old TEXT PRIMARY KEY, new TEXT NOT NULL);
+         DELETE FROM temp.issue_key_renames;",
+    )?;
+    {
+        let mut insert = transaction.prepare_cached("INSERT INTO temp.issue_key_renames(old,new) VALUES (?1,?2)")?;
+        for (old, new) in renames {
+            insert.execute(params![old, new])?;
+        }
+    }
+    for (table, column) in [
+        ("issues", "parent_key"),
+        ("labels", "issue_key"),
+        ("comments", "issue_key"),
+        ("links", "source_key"),
+        ("links", "target_key"),
+        ("sprint_issues", "issue_key"),
+        ("events", "issue_key"),
+        ("issue_key_aliases", "issue_key"),
+        ("recur_rules", "parent_key"),
+        ("recur_occurrences", "issue_key"),
+        ("issues", "key"),
+    ] {
+        transaction.execute(
+            &format!(
+                "UPDATE {table} SET {column}=(SELECT r.new FROM temp.issue_key_renames r WHERE r.old={table}.{column})
+                 WHERE {column} IN (SELECT old FROM temp.issue_key_renames)"
+            ),
+            [],
+        )?;
+    }
+    transaction.execute("DELETE FROM temp.issue_key_renames", [])?;
     Ok(())
 }
 

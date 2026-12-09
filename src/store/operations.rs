@@ -51,6 +51,10 @@ pub struct OperationView {
     pub summary: String,
     pub undone: bool,
     pub undoable: bool,
+    /// Whether the command was written through the operation log (schema v6). Commands from before
+    /// the migration have no group and are not undoable (07 §4 H8・M5).
+    #[serde(skip)]
+    pub logged: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -146,7 +150,7 @@ impl Store {
     pub fn operations(&self, limit: usize) -> AppResult<OperationList> {
         let limit = i64::try_from(limit).map_err(|_| AppError::Invalid("undo list limit is too large".to_owned()))?;
         let mut statement = self.connection.prepare(
-            "SELECT id, at, actor, kind, summary, undone_by IS NOT NULL
+            "SELECT id, at, actor, kind, summary, undone_by IS NOT NULL, group_id IS NOT NULL
              FROM operations ORDER BY id DESC LIMIT ?1",
         )?;
         let operations = statement.query_map([limit], operation_from_row)?.collect::<Result<Vec<_>, _>>()?;
@@ -188,6 +192,7 @@ impl Store {
         }
         let plan = build_inverse_plan(&transaction, &operation, &events, &now)?;
         check_conflict(&transaction, operation.id)?;
+        check_unique(&transaction, &plan)?;
         let mut group = OpGroup::new(&transaction, actor, now_value)?;
         for action in plan.actions {
             match action {
@@ -197,30 +202,17 @@ impl Store {
                 InverseAction::RecreateSprint(sprint) => push_recreated_sprint(&mut group, sprint),
             }
         }
+        // Only logged commands are undoable (`ensure_undoable`), so the command has a group id.
         let undone_group: Option<String> = transaction.query_row("SELECT group_id FROM operations WHERE id=?1", [operation.id], |row| row.get(0))?;
         let undoes = undone_group
-            .map(|group| {
-                group
-                    .parse::<OpId>()
-                    .map_err(|error| AppError::Internal(format!("invalid operation group id {group}: {error}")))
-            })
-            .transpose()?;
-        let operations = group.finish_undo(format!("undo {}: {}", operation.id, operation.summary), undoes);
+            .ok_or_else(|| AppError::Internal(format!("operation {} has no group id", operation.id)))?
+            .parse::<OpId>()
+            .map_err(|error| AppError::Internal(format!("invalid operation group id: {error}")))?;
+        let operations = group.finish_undo(format!("undo {}: {}", operation.id, operation.summary), Some(undoes));
         if operations.is_empty() {
             return Err(AppError::Invalid(format!("operation {} has no reversible operations", operation.id)));
         }
-        let undo_group = operations[0].group.to_string();
         super::oplog::apply_and_log(&transaction, self.sink.as_mut(), &operations)?;
-        if undoes.is_none() {
-            // The undone command predates the operation log, so the log cannot name it. Link the two
-            // rows locally; other replicas never saw the undone command anyway.
-            let undo_id: i64 = transaction.query_row("SELECT id FROM operations WHERE group_id=?1", [&undo_group], |row| row.get(0))?;
-            transaction.execute("UPDATE operations SET undoes=?2 WHERE id=?1", params![undo_id, operation.id])?;
-            transaction.execute(
-                "UPDATE operations SET undone_by = ?2 WHERE id = ?1 AND undone_by IS NULL",
-                params![operation.id, undo_id],
-            )?;
-        }
         transaction.commit()?;
         Ok(UndoView {
             schema: "rs-tickets.undo/v1",
@@ -234,14 +226,16 @@ impl Store {
 
 fn operation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationView> {
     let kind = row.get::<_, String>(3)?;
+    let logged = row.get::<_, bool>(6)?;
     Ok(OperationView {
         id: row.get(0)?,
         at: row.get(1)?,
         actor: row.get(2)?,
-        undoable: is_undoable(&kind),
+        undoable: logged && is_undoable(&kind),
         kind,
         summary: row.get(4)?,
         undone: row.get(5)?,
+        logged,
     })
 }
 
@@ -249,7 +243,7 @@ fn select_operation(connection: &Connection, id: Option<i64>) -> AppResult<Opera
     let operation = if let Some(id) = id {
         connection
             .query_row(
-                "SELECT id, at, actor, kind, summary, undone_by IS NOT NULL FROM operations WHERE id = ?1",
+                "SELECT id, at, actor, kind, summary, undone_by IS NOT NULL, group_id IS NOT NULL FROM operations WHERE id = ?1",
                 [id],
                 operation_from_row,
             )
@@ -257,8 +251,8 @@ fn select_operation(connection: &Connection, id: Option<i64>) -> AppResult<Opera
     } else {
         let placeholders = std::iter::repeat_n("?", UNDOABLE_KINDS.len()).collect::<Vec<_>>().join(",");
         let sql = format!(
-            "SELECT id, at, actor, kind, summary, undone_by IS NOT NULL FROM operations
-             WHERE undone_by IS NULL AND kind IN ({placeholders}) ORDER BY id DESC LIMIT 1"
+            "SELECT id, at, actor, kind, summary, undone_by IS NOT NULL, group_id IS NOT NULL FROM operations
+             WHERE undone_by IS NULL AND group_id IS NOT NULL AND kind IN ({placeholders}) ORDER BY id DESC LIMIT 1"
         );
         connection
             .query_row(&sql, rusqlite::params_from_iter(UNDOABLE_KINDS), operation_from_row)
@@ -270,6 +264,11 @@ fn select_operation(connection: &Connection, id: Option<i64>) -> AppResult<Opera
 fn ensure_undoable(operation: &OperationView) -> AppResult<()> {
     if operation.undone {
         Err(AppError::Invalid(format!("operation {} has already been undone", operation.id)))
+    } else if !operation.logged && is_undoable(&operation.kind) {
+        Err(AppError::Invalid(format!(
+            "operation {} ({}) was made before the operation log (schema v6 migration) and cannot be undone",
+            operation.id, operation.summary
+        )))
     } else if !operation.undoable {
         Err(AppError::Invalid(format!(
             "operation {} of kind {} is not undoable",
@@ -331,6 +330,86 @@ fn check_conflict(connection: &Connection, operation_id: i64) -> AppResult<()> {
         .optional()?;
     if let Some((blocking_id, summary)) = blocker {
         Err(AppError::UndoConflict { blocking_id, summary })
+    } else {
+        Ok(())
+    }
+}
+
+/// Refuses an undo that would break what the unique constraints of schema v5 used to guarantee
+/// (07 §4 M4): one active sprint per project, and one view and one recurrence rule per name in a
+/// project. The constraints themselves were removed because two replicas can break them.
+fn check_unique(connection: &Connection, plan: &InversePlan) -> AppResult<()> {
+    for action in &plan.actions {
+        match action {
+            InverseAction::Operation(target, Operation::SprintSet { fields }) if fields.get("state").and_then(Value::as_str) == Some("active") => {
+                let project: Option<String> = connection
+                    .query_row("SELECT project_key FROM sprints WHERE uid=?1", [target.to_string()], |row| row.get(0))
+                    .optional()?;
+                if let Some(project) = project {
+                    ensure_no_active_sprint(connection, &project, Some(*target))?;
+                }
+            }
+            InverseAction::RecreateSprint(sprint) if sprint.fields.get("state").and_then(Value::as_str) == Some("active") => {
+                if let Some(project) = project_key_of(connection, &sprint.project)? {
+                    ensure_no_active_sprint(connection, &project, None)?;
+                }
+            }
+            InverseAction::Operation(target, Operation::ViewPut { definition }) => {
+                ensure_free_name(connection, "views", "view", *target, definition)?;
+            }
+            InverseAction::Operation(target, Operation::RecurPut { definition }) => {
+                ensure_free_name(connection, "recur_rules", "recurrence rule", *target, definition)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn project_key_of(connection: &Connection, uid: &str) -> AppResult<Option<String>> {
+    Ok(connection
+        .query_row("SELECT key FROM projects WHERE uid=?1", [uid], |row| row.get(0))
+        .optional()?)
+}
+
+fn ensure_no_active_sprint(connection: &Connection, project: &str, except: Option<EntityUid>) -> AppResult<()> {
+    let active: Option<i64> = connection
+        .query_row(
+            "SELECT seq FROM sprints WHERE project_key=?1 AND state='active' AND uid IS NOT ?2 ORDER BY seq LIMIT 1",
+            params![project, except.map(|uid| uid.to_string())],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match active {
+        Some(active) => Err(AppError::Workflow(format!(
+            "project {project} already has active sprint {active}; complete it before undoing"
+        ))),
+        None => Ok(()),
+    }
+}
+
+fn ensure_free_name(connection: &Connection, table: &str, noun: &str, target: EntityUid, definition: &Value) -> AppResult<()> {
+    let (Some(project), Some(name)) = (
+        definition.get("project").and_then(Value::as_str),
+        definition.get("name").and_then(Value::as_str),
+    ) else {
+        return Ok(());
+    };
+    let Some(project) = project_key_of(connection, project)? else {
+        return Ok(());
+    };
+    let taken = connection
+        .query_row(
+            &format!("SELECT 1 FROM {table} WHERE project_key=?1 AND name=?2 AND uid IS NOT ?3 LIMIT 1"),
+            params![project, name, target.to_string()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if taken {
+        Err(AppError::Invalid(format!(
+            "{noun} {name} already exists in project {project}; rename or delete it before undoing"
+        )))
     } else {
         Ok(())
     }
@@ -415,11 +494,9 @@ fn build_inverse_plan(transaction: &Transaction<'_>, operation: &OperationView, 
                         .or(event.new.as_deref())
                         .ok_or_else(|| AppError::Internal("link snapshot has no stored row".to_owned()))?,
                 )?;
-                if event.issue_key.as_deref() != Some(stored.source_key.as_str()) {
-                    continue;
-                }
-                let source = issue_uid(transaction, &stored.source_key)?;
-                let target = issue_uid(transaction, &stored.target_key)?;
+                // The snapshot names the issues by their keys at the time; a project rename since
+                // changes them. Identify the link by the uids its tags carry (M7).
+                let (source, target) = link_ends(transaction, event, &stored)?;
                 if !links.insert((source, stored.link_type.clone(), target)) {
                     continue;
                 }
@@ -514,6 +591,73 @@ fn build_inverse_plan(transaction: &Transaction<'_>, operation: &OperationView, 
 fn issue_uid(connection: &Connection, key: &str) -> AppResult<EntityUid> {
     let value: String = connection.query_row("SELECT uid FROM issues WHERE key=?1", [key], |row| row.get(0))?;
     parse_entity_uid(&value, "issue")
+}
+
+/// The uid of the issue a snapshot names by `key`, which may be its key before a project rename
+/// (M7): the current key, else an issue key alias. A project alias stays reserved, so an old key
+/// never names a different issue.
+fn snapshot_issue_uid(connection: &Connection, key: &str) -> AppResult<EntityUid> {
+    let value: Option<String> = connection
+        .query_row(
+            "SELECT uid FROM issues WHERE key=?1
+             UNION ALL
+             SELECT i.uid FROM issue_key_aliases a JOIN issues i ON i.key=a.issue_key WHERE a.alias=?1
+             LIMIT 1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let value = value.ok_or_else(|| AppError::NotFound(format!("issue {key}")))?;
+    parse_entity_uid(&value, "issue")
+}
+
+/// The uid of the project a snapshot names by `key`, which may be its key before a rename (M7).
+fn snapshot_project_uid(connection: &Connection, key: &str) -> AppResult<String> {
+    connection
+        .query_row(
+            "SELECT uid FROM projects WHERE key=?1
+             UNION ALL
+             SELECT p.uid FROM project_aliases a JOIN projects p ON p.key=a.project_key WHERE a.alias=?1
+             LIMIT 1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("project {key}")))
+}
+
+/// The source and target of the link a `link_snapshot` event recorded: from the tag its operation
+/// added, or the tags it removed, else from the keys of the snapshot.
+fn link_ends(connection: &Connection, event: &EventRow, stored: &StoredLink) -> AppResult<(EntityUid, EntityUid)> {
+    let op_id = required_op_id(event)?;
+    let ends: Option<(String, String)> = if event.new.is_some() {
+        connection
+            .query_row("SELECT source_uid,target_uid FROM link_tags WHERE tag=?1", [op_id.to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?
+    } else {
+        let hlc = operation_hlc(connection, event)?;
+        let rows = connection
+            .prepare("SELECT DISTINCT source_uid,link_type,target_uid FROM link_tags WHERE removed=?1")?
+            .query_map([hlc], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut ends = rows
+            .into_iter()
+            .filter(|(_, link_type, _)| crate::sync::database_link_type(link_type) == crate::sync::database_link_type(&stored.link_type))
+            .map(|(source, _, target)| (source, target))
+            .collect::<BTreeSet<_>>();
+        if ends.len() == 1 { ends.pop_first() } else { None }
+    };
+    match ends {
+        Some((source, target)) => Ok((parse_entity_uid(&source, "issue")?, parse_entity_uid(&target, "issue")?)),
+        None => Ok((
+            snapshot_issue_uid(connection, &stored.source_key)?,
+            snapshot_issue_uid(connection, &stored.target_key)?,
+        )),
+    }
 }
 
 fn sprint_uid(connection: &Connection, id: i64) -> AppResult<EntityUid> {
@@ -628,11 +772,7 @@ fn view_put_definition(connection: &Connection, snapshot: &StoredViewSnapshot) -
         return Ok(definition);
     }
     // The snapshot names the project by its key at the time; it may have been renamed since.
-    let project: String = connection.query_row(
-        "SELECT uid FROM projects WHERE key=?1 OR key=(SELECT project_key FROM project_aliases WHERE alias=?1) LIMIT 1",
-        [&snapshot.project],
-        |row| row.get(0),
-    )?;
+    let project = snapshot_project_uid(connection, &snapshot.project)?;
     Ok(serde_json::json!({"project": project, "name": snapshot.name, "definition": definition}))
 }
 
@@ -670,10 +810,10 @@ fn operation_hlc(connection: &Connection, event: &EventRow) -> AppResult<String>
 
 fn recreated_sprint(connection: &Connection, value: &str) -> AppResult<RecreatedSprint> {
     let sprint: StoredSprint = serde_json::from_str(value)?;
-    let project: String = connection.query_row("SELECT uid FROM projects WHERE key=?1", [&sprint.project], |row| row.get(0))?;
+    let project = snapshot_project_uid(connection, &sprint.project)?;
     let mut members = Vec::new();
     for membership in sprint.memberships.iter().filter(|membership| membership.removed_at.is_none()) {
-        members.push(issue_uid(connection, &membership.issue_key)?);
+        members.push(snapshot_issue_uid(connection, &membership.issue_key)?);
     }
     members.sort_unstable();
     members.dedup();
@@ -711,8 +851,8 @@ fn push_recreated_sprint(group: &mut OpGroup, mut sprint: RecreatedSprint) {
 
 fn recur_definition(connection: &Connection, snapshot: &StoredRuleSnapshot) -> AppResult<Value> {
     let rule = &snapshot.rule;
-    let project: String = connection.query_row("SELECT uid FROM projects WHERE key=?1", [&rule.project], |row| row.get(0))?;
-    let parent = rule.parent.as_deref().map(|key| issue_uid(connection, key)).transpose()?;
+    let project = snapshot_project_uid(connection, &rule.project)?;
+    let parent = rule.parent.as_deref().map(|key| snapshot_issue_uid(connection, key)).transpose()?;
     Ok(json!({
         "project": project,
         "name": rule.name,
@@ -738,7 +878,7 @@ fn recur_definition(connection: &Connection, snapshot: &StoredRuleSnapshot) -> A
 fn issue_event_value(connection: &Connection, field: &str, value: Option<&str>) -> AppResult<Value> {
     let Some(value) = value else { return Ok(Value::Null) };
     match field {
-        "parent" => Ok(Value::String(issue_uid(connection, value)?.to_string())),
+        "parent" => Ok(Value::String(snapshot_issue_uid(connection, value)?.to_string())),
         "story_points" => value
             .parse::<f64>()
             .map(Value::from)

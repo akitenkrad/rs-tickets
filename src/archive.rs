@@ -5,13 +5,13 @@ use std::io::{BufRead as _, BufReader, BufWriter, Write as _};
 use std::path::Path;
 
 use rusqlite::types::{Value as SqlValue, ValueRef};
-use rusqlite::{params_from_iter, TransactionBehavior};
+use rusqlite::{TransactionBehavior, params_from_iter};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
-use crate::store::migrate::SCHEMA_VERSION;
 use crate::store::Store;
+use crate::store::migrate::SCHEMA_VERSION;
 
 struct Table {
     name: &'static str,
@@ -238,7 +238,17 @@ const TABLES: &[Table] = &[
         columns: &["sprint_uid", "issue_uid", "tag", "removed"],
         order: "sprint_uid, issue_uid, tag",
     },
+    // The AUTOINCREMENT counters, so that a restored database does not hand out an id or a sprint
+    // number the source had already used (M9). Restored last, over the counters that the inserted
+    // rows produced.
+    Table {
+        name: SEQUENCE_TABLE,
+        columns: &["name", "seq"],
+        order: "name",
+    },
 ];
+
+const SEQUENCE_TABLE: &str = "sqlite_sequence";
 
 #[derive(Debug, Serialize)]
 pub struct ExportReport {
@@ -324,6 +334,9 @@ pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
     transaction.execute_batch("PRAGMA defer_foreign_keys = ON")?;
     let mut counts = std::collections::BTreeMap::new();
     for table in TABLES.iter().filter(|table| {
+        if table.name == SEQUENCE_TABLE {
+            return false;
+        }
         if exported_version != Some(6) && is_v6_table(table.name) {
             return false;
         }
@@ -363,6 +376,30 @@ pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
             count += 1;
         }
         counts.insert(table.name.to_owned(), count);
+    }
+    let sequence_path = directory.join(format!("{SEQUENCE_TABLE}.jsonl"));
+    if sequence_path.exists() {
+        let mut count = 0_u64;
+        for line in BufReader::new(File::open(sequence_path)?).lines() {
+            let value: Value = serde_json::from_str(&line?)?;
+            let name = value
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| AppError::Invalid(format!("{SEQUENCE_TABLE} contains a row without a name")))?;
+            let seq = value
+                .get("seq")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| AppError::Invalid(format!("{SEQUENCE_TABLE} contains a row without a counter")))?;
+            if !TABLES.iter().any(|table| table.name == name && table.name != SEQUENCE_TABLE) {
+                return Err(AppError::Invalid(format!("{SEQUENCE_TABLE} names an unknown table {name}")));
+            }
+            let updated = transaction.execute("UPDATE sqlite_sequence SET seq=MAX(seq,?2) WHERE name=?1", rusqlite::params![name, seq])?;
+            if updated == 0 {
+                transaction.execute("INSERT INTO sqlite_sequence(name,seq) VALUES (?1,?2)", rusqlite::params![name, seq])?;
+            }
+            count += 1;
+        }
+        counts.insert(SEQUENCE_TABLE.to_owned(), count);
     }
     drop(transaction.prepare("PRAGMA foreign_key_check")?);
     let violations: i64 = transaction.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;

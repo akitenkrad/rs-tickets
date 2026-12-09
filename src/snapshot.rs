@@ -187,7 +187,7 @@ pub fn build(store: &Store) -> AppResult<Snapshot> {
         })
         .collect::<AppResult<Vec<_>>>()?;
 
-    let mut sprint_statement = connection.prepare("SELECT id FROM sprints ORDER BY project_key, id")?;
+    let mut sprint_statement = connection.prepare("SELECT seq FROM sprints ORDER BY project_key, seq, id")?;
     let sprint_ids = sprint_statement
         .query_map([], |row| row.get::<_, i64>(0))?
         .collect::<Result<Vec<_>, _>>()?;

@@ -16,7 +16,45 @@ pub struct DoctorReport {
     /// Operations from the log that failed when retried and were set aside (07 §3.3, 意見 2).
     #[serde(skip_serializing_if = "is_zero")]
     pub quarantined_ops: usize,
+    /// Values that schema v5 kept unique and that two replicas (or an older bug) can duplicate
+    /// (07 §4 M4). Duplicate issue numbers are expected after concurrent creates: their keys carry
+    /// a `~xxxx` suffix.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub duplicates: Vec<Duplicate>,
 }
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct Duplicate {
+    /// `issue_seq`, `sprint_seq`, `active_sprint`, `view_name` or `recur_name`.
+    pub kind: &'static str,
+    pub project: Option<String>,
+    pub value: String,
+    pub count: usize,
+}
+
+const DUPLICATE_CHECKS: [(&str, &str); 5] = [
+    (
+        "issue_seq",
+        "SELECT project_key, CAST(seq AS TEXT), COUNT(*) FROM issues GROUP BY project_key, seq HAVING COUNT(*) > 1",
+    ),
+    (
+        "sprint_seq",
+        "SELECT NULL, CAST(seq AS TEXT), COUNT(*) FROM sprints WHERE seq IS NOT NULL GROUP BY seq HAVING COUNT(*) > 1",
+    ),
+    (
+        "active_sprint",
+        "SELECT project_key, group_concat(seq, ','), COUNT(*) FROM (SELECT project_key, seq FROM sprints WHERE state = 'active' ORDER BY seq)
+         GROUP BY project_key HAVING COUNT(*) > 1",
+    ),
+    (
+        "view_name",
+        "SELECT project_key, name, COUNT(*) FROM views GROUP BY project_key, name HAVING COUNT(*) > 1",
+    ),
+    (
+        "recur_name",
+        "SELECT project_key, name, COUNT(*) FROM recur_rules GROUP BY project_key, name HAVING COUNT(*) > 1",
+    ),
+];
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_zero(value: &usize) -> bool {
@@ -40,6 +78,23 @@ pub fn inspect(store: &Store) -> AppResult<DoctorReport> {
         |row| row.get(0),
     )?;
     let quarantined_ops = usize::try_from(quarantined).unwrap_or_default();
+    let mut duplicates = Vec::new();
+    if schema_version >= 6 {
+        for (kind, sql) in DUPLICATE_CHECKS {
+            let mut statement = connection.prepare(&format!("{sql} ORDER BY 1, 2"))?;
+            let rows = statement.query_map([], |row| {
+                Ok(Duplicate {
+                    kind,
+                    project: row.get(0)?,
+                    value: row.get(1)?,
+                    count: usize::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
+                })
+            })?;
+            for row in rows {
+                duplicates.push(row?);
+            }
+        }
+    }
     Ok(DoctorReport {
         schema: "rs-tickets.doctor/v1",
         db: store.path().to_string_lossy().into_owned(),
@@ -47,6 +102,7 @@ pub fn inspect(store: &Store) -> AppResult<DoctorReport> {
         integrity,
         foreign_key_violations,
         quarantined_ops,
+        duplicates,
     })
 }
 
@@ -64,6 +120,22 @@ pub fn format_text(report: &DoctorReport, lang: Lang) -> String {
             Lang::En => format!(
                 "quarantined operations: {} (failed when retried; see quarantined_ops)",
                 report.quarantined_ops
+            ),
+        });
+    }
+    for duplicate in &report.duplicates {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let project = duplicate.project.as_deref().unwrap_or("-");
+        text.push_str(&match lang {
+            Lang::Ja => format!(
+                "重複: {} プロジェクト {} の {}（{} 件）",
+                duplicate.kind, project, duplicate.value, duplicate.count
+            ),
+            Lang::En => format!(
+                "duplicate {}: project {} value {} ({} rows)",
+                duplicate.kind, project, duplicate.value, duplicate.count
             ),
         });
     }

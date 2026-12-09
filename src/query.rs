@@ -929,7 +929,7 @@ impl Compiler {
         let value = self.literal(value)?;
         let placeholder = self.bind(value);
         let exists = format!(
-            "EXISTS (SELECT 1 FROM sprint_issues qsi JOIN sprints qsp ON qsp.id = qsi.sprint_id WHERE qsi.issue_key = CASE WHEN it.hierarchy = -1 THEN i.parent_key ELSE i.key END AND qsi.removed_at IS NULL AND (CAST(qsp.id AS TEXT) = {placeholder} OR LOWER(qsp.name) = LOWER({placeholder})))"
+            "EXISTS (SELECT 1 FROM sprint_issues qsi JOIN sprints qsp ON qsp.id = qsi.sprint_id WHERE qsi.issue_key = CASE WHEN it.hierarchy = -1 THEN i.parent_key ELSE i.key END AND qsi.removed_at IS NULL AND (CAST(qsp.seq AS TEXT) = {placeholder} OR LOWER(qsp.name) = LOWER({placeholder})))"
         );
         Ok(if operator == CompareOp::Eq { exists } else { format!("NOT {exists}") })
     }
@@ -950,7 +950,7 @@ impl Compiler {
                 QueryValue::Literal { text, .. } => {
                     let placeholder = self.bind(text.clone());
                     predicates.push(format!(
-                        "(CAST(qsp.id AS TEXT) = {placeholder} OR LOWER(qsp.name) = LOWER({placeholder}))"
+                        "(CAST(qsp.seq AS TEXT) = {placeholder} OR LOWER(qsp.name) = LOWER({placeholder}))"
                     ));
                 }
             }

@@ -1,5 +1,10 @@
 PRAGMA defer_foreign_keys = ON;
 
+-- `DROP TABLE` also drops the table's row in `sqlite_sequence`. Keep the AUTOINCREMENT counters of
+-- the rebuilt tables, so that a view or rule created after the migration never takes the id of one
+-- deleted before it (H7).
+CREATE TEMP TABLE v6_sequence AS SELECT name, seq FROM sqlite_sequence WHERE name IN ('views', 'recur_rules');
+
 -- A project key may carry a `~XXXX` suffix (the last four characters of the project uid) when two
 -- replicas created projects with the same key: the later claim is stored as `KEY~XXXX`.
 CREATE TABLE projects_v6 (
@@ -52,6 +57,10 @@ ALTER TABLE issues_v6 RENAME TO issues;
 CREATE INDEX issues_parent ON issues(parent_key);
 CREATE INDEX issues_status ON issues(project_key, status);
 CREATE INDEX issues_due ON issues(due_date);
+-- Non-unique replacements of the unique constraints that two replicas can break (M4); `doctor`
+-- reports duplicates.
+CREATE INDEX issues_project_seq ON issues(project_key, seq);
+CREATE INDEX issues_type ON issues(project_key, issue_type);
 
 ALTER TABLE comments ADD COLUMN uid TEXT;
 CREATE UNIQUE INDEX comments_uid ON comments(uid) WHERE uid IS NOT NULL;
@@ -60,6 +69,7 @@ CREATE UNIQUE INDEX links_uid ON links(uid) WHERE uid IS NOT NULL;
 ALTER TABLE sprints ADD COLUMN uid TEXT;
 CREATE UNIQUE INDEX sprints_uid ON sprints(uid) WHERE uid IS NOT NULL;
 ALTER TABLE sprints ADD COLUMN seq INTEGER;
+CREATE INDEX sprints_seq ON sprints(seq);
 DROP INDEX sprints_one_active;
 ALTER TABLE sprint_issues ADD COLUMN tag TEXT;
 CREATE UNIQUE INDEX sprint_issues_tag ON sprint_issues(tag) WHERE tag IS NOT NULL;
@@ -79,6 +89,7 @@ INSERT INTO views_v6(id,project_key,name,definition,created_at,updated_at)
 SELECT id,project_key,name,definition,created_at,updated_at FROM views;
 DROP TABLE views;
 ALTER TABLE views_v6 RENAME TO views;
+CREATE INDEX views_project_name ON views(project_key, name);
 
 CREATE TABLE recur_rules_v6 (
   id                   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -116,6 +127,13 @@ SELECT id,project_key,name,summary_template,issue_type,parent_key,priority,label
 FROM recur_rules;
 DROP TABLE recur_rules;
 ALTER TABLE recur_rules_v6 RENAME TO recur_rules;
+CREATE INDEX recur_rules_project_name ON recur_rules(project_key, name);
+
+UPDATE sqlite_sequence SET seq = MAX(seq, (SELECT s.seq FROM v6_sequence s WHERE s.name = sqlite_sequence.name))
+ WHERE name IN (SELECT name FROM v6_sequence);
+INSERT INTO sqlite_sequence(name, seq)
+  SELECT name, seq FROM v6_sequence s WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence q WHERE q.name = s.name);
+DROP TABLE temp.v6_sequence;
 
 ALTER TABLE events ADD COLUMN op_id TEXT;
 ALTER TABLE operations ADD COLUMN replica TEXT;
@@ -163,6 +181,7 @@ CREATE TABLE occurrence_claims (
   seq       INTEGER,  -- ordinal of the occurrence in the rule's schedule, from the earliest claim
   PRIMARY KEY(rule_uid, date, issue_uid)
 );
+CREATE INDEX occurrence_claims_issue ON occurrence_claims(issue_uid);
 
 CREATE TABLE applied_ops (
   op_id TEXT PRIMARY KEY,
