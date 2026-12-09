@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use rs_tickets::sync::{apply, canonical_json, EntityUid, Hlc, Op, OpId, Operation, ReplicaId, State};
-use serde_json::{json, Value};
+use rs_tickets::sync::{EntityUid, Hlc, Op, OpId, Operation, ReplicaId, State, apply, canonical_json};
+use serde_json::{Value, json};
 
 fn replica(value: u128) -> ReplicaId {
     ReplicaId::from_u128(value)
@@ -155,6 +155,7 @@ fn link_and_sprint_membership_use_observed_remove_sets() {
         Operation::SprintMemberRemove {
             issue: member,
             tags: BTreeSet::from([member_seen.id]),
+            retract: false,
         },
     );
     let mut state = State::default();

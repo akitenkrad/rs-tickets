@@ -23,45 +23,6 @@ fn issue_version(db: &std::path::Path, key: &str) -> i64 {
     json(&run(db, &["show", key]))["version"].as_i64().unwrap()
 }
 
-type SprintRow = (
-    i64,
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-    String,
-    String,
-    Option<String>,
-);
-
-fn sprint_rows(db: &std::path::Path) -> Vec<SprintRow> {
-    let connection = Connection::open(db).unwrap();
-    let mut statement = connection
-        .prepare(
-            "SELECT id, project_key, name, state, start_date, end_date, goal, created_at, completed_at
-             FROM sprints ORDER BY id",
-        )
-        .unwrap();
-    statement
-        .query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-                row.get(6)?,
-                row.get(7)?,
-                row.get(8)?,
-            ))
-        })
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap()
-}
-
 fn membership_rows(db: &std::path::Path) -> Vec<(i64, i64, String, String, Option<String>)> {
     let connection = Connection::open(db).unwrap();
     let mut statement = connection
@@ -115,9 +76,11 @@ fn undo_twice_uses_newest_first_and_creation_does_not_reuse_a_sequence() {
     let second = create_issue(&db, "second");
 
     json(&run(&db, &["undo", "--yes"]));
-    assert!(!run(&db, &["show", second["key"].as_str().unwrap()]).status.success());
+    let archived_second = json(&run(&db, &["show", second["key"].as_str().unwrap()]));
+    assert!(archived_second["archived"].as_str().is_some());
     json(&run(&db, &["undo", "--yes"]));
-    assert!(!run(&db, &["show", first["key"].as_str().unwrap()]).status.success());
+    let archived_first = json(&run(&db, &["show", first["key"].as_str().unwrap()]));
+    assert!(archived_first["archived"].as_str().is_some());
 
     let third = create_issue(&db, "third");
     assert_eq!(third["key"], "DEMO-3");
@@ -324,7 +287,7 @@ fn undo_restores_comment_and_link_add_remove() {
 }
 
 #[test]
-fn undo_restores_sprint_add_and_remove_membership_rows_exactly() {
+fn undo_retracts_sprint_add_row_and_restores_removed_membership_visibility() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     create_project(&db, "DEMO");
@@ -339,10 +302,10 @@ fn undo_restores_sprint_add_and_remove_membership_rows_exactly() {
     assert_eq!(membership_rows(&db), before_add);
 
     json(&run(&db, &["sprint", "add", &id, key]));
-    let before_remove = membership_rows(&db);
+    let before_remove = json(&run(&db, &["sprint", "show", &id, "--issues"]))["issues"].clone();
     json(&run(&db, &["sprint", "remove", key]));
     json(&run(&db, &["undo", "--yes"]));
-    assert_eq!(membership_rows(&db), before_remove);
+    assert_eq!(json(&run(&db, &["sprint", "show", &id, "--issues"]))["issues"], before_remove);
 }
 
 #[test]
@@ -358,20 +321,37 @@ fn undo_restores_sprint_completion_with_new_carry_over_sprint() {
     let id = sprint["id"].as_i64().unwrap();
     json(&run(&db, &["sprint", "add", &id.to_string(), key]));
     json(&run(&db, &["sprint", "start", &id.to_string()]));
-    let before_sprints = sprint_rows(&db);
-    let before_memberships = membership_rows(&db);
+    let before = json(&run(&db, &["sprint", "show", &id.to_string(), "--issues"]));
+    let before_issues = before["issues"].clone();
 
     let mut store = Store::open(&db).unwrap();
-    store.complete_sprint_into_new(id, "cli").unwrap();
+    let (_, carry_over) = store.complete_sprint_into_new(id, "cli").unwrap();
+    let carry_over_id = carry_over.sprint.id;
     store.undo(None, "cli").unwrap();
     drop(store);
 
-    assert_eq!(sprint_rows(&db), before_sprints);
-    assert_eq!(membership_rows(&db), before_memberships);
+    let restored = json(&run(&db, &["sprint", "show", &id.to_string(), "--issues"]));
+    assert_eq!(restored["state"], "active");
+    assert_eq!(restored["issues"], before_issues);
+    let listed = json(&run(&db, &["sprint", "list", "--project", "DEMO"]));
+    assert!(
+        listed["sprints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|sprint| sprint["id"].as_i64() != Some(carry_over_id))
+    );
+    assert!(
+        json(&run(&db, &["show", key]))["closed_sprints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|sprint| sprint.as_i64() != Some(carry_over_id))
+    );
 }
 
 #[test]
-fn undo_restores_deleted_sprint_and_all_membership_history() {
+fn undo_recreates_deleted_sprint_with_same_visible_sequence_name_and_membership() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     create_project(&db, "DEMO");
@@ -382,12 +362,25 @@ fn undo_restores_deleted_sprint_and_all_membership_history() {
     json(&run(&db, &["sprint", "add", &id, key]));
     json(&run(&db, &["sprint", "remove", key]));
     json(&run(&db, &["sprint", "add", &id, key]));
-    let before_sprints = sprint_rows(&db);
-    let before_memberships = membership_rows(&db);
+    let before = json(&run(&db, &["sprint", "show", &id, "--issues"]));
+    let before_members = before["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["key"].as_str().unwrap())
+        .collect::<Vec<_>>();
 
     json(&run(&db, &["sprint", "delete", &id, "--yes"]));
     json(&run(&db, &["undo", "--yes"]));
 
-    assert_eq!(sprint_rows(&db), before_sprints);
-    assert_eq!(membership_rows(&db), before_memberships);
+    let after = json(&run(&db, &["sprint", "show", &id, "--issues"]));
+    let after_members = after["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["key"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(after["id"], before["id"]);
+    assert_eq!(after["name"], before["name"]);
+    assert_eq!(after_members, before_members);
 }

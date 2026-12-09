@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
-use rs_tickets::sync::{apply, canonical_json, EntityUid, Hlc, HlcClock, Op, OpId, Operation, ReplicaId, State};
+use rs_tickets::sync::{EntityUid, Hlc, HlcClock, Op, OpId, Operation, ReplicaId, State, apply, canonical_json};
 use serde_json::json;
 
 const ISSUE_COUNT: u8 = 3;
@@ -69,7 +69,7 @@ enum ActionSpec {
     SprintSet { sprint: u8, value: u16 },
     SprintDelete { sprint: u8 },
     SprintMemberAdd { sprint: u8, issue: u8 },
-    SprintMemberRemove { sprint: u8, issue: u8 },
+    SprintMemberRemove { sprint: u8, issue: u8, retract: bool },
     ViewPut { value: u16 },
     ViewDelete,
     RecurPut { value: u16 },
@@ -100,7 +100,7 @@ fn action_strategy() -> BoxedStrategy<ActionSpec> {
         (any::<u8>(), any::<u16>()).prop_map(|(sprint, value)| ActionSpec::SprintSet { sprint, value }),
         any::<u8>().prop_map(|sprint| ActionSpec::SprintDelete { sprint }),
         (any::<u8>(), any::<u8>()).prop_map(|(sprint, issue)| ActionSpec::SprintMemberAdd { sprint, issue }),
-        (any::<u8>(), any::<u8>()).prop_map(|(sprint, issue)| ActionSpec::SprintMemberRemove { sprint, issue }),
+        (any::<u8>(), any::<u8>(), any::<bool>()).prop_map(|(sprint, issue, retract)| ActionSpec::SprintMemberRemove { sprint, issue, retract }),
         any::<u16>().prop_map(|value| ActionSpec::ViewPut { value }),
         Just(ActionSpec::ViewDelete),
         any::<u16>().prop_map(|value| ActionSpec::RecurPut { value }),
@@ -212,7 +212,14 @@ fn coverage_steps() -> Vec<Step> {
         local(2, SprintDelete { sprint: 1 }),
         local(0, SprintMemberAdd { sprint: 0, issue: 0 }),
         sync_all(0, 1),
-        local(1, SprintMemberRemove { sprint: 0, issue: 0 }),
+        local(
+            1,
+            SprintMemberRemove {
+                sprint: 0,
+                issue: 0,
+                retract: true,
+            },
+        ),
         local(0, ViewPut { value: 12 }),
         sync_all(0, 1),
         local(1, ViewDelete),
@@ -473,9 +480,10 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
         ActionSpec::SprintMemberRemove {
             sprint: sprint_index,
             issue: issue_index,
+            retract,
         } => {
             if let Some((target, issue, tags)) = observed_member(state, sprint_index, issue_index) {
-                (target, Operation::SprintMemberRemove { issue, tags })
+                (target, Operation::SprintMemberRemove { issue, tags, retract })
             } else {
                 (sprint(sprint_index), Operation::SprintMemberAdd { issue: issue(issue_index) })
             }

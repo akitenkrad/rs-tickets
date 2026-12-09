@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use proptest::prelude::*;
-use rs_tickets::store::{sqlite_canonical_json, SqliteApplier, Store};
-use rs_tickets::sync::{apply, canonical_json, EntityUid, FileSink, Hlc, NoopSink, Op, OpId, OpSink, Operation, ReplicaId, State};
+use rs_tickets::store::{SqliteApplier, Store, sqlite_canonical_json};
+use rs_tickets::sync::{EntityUid, FileSink, Hlc, NoopSink, Op, OpId, OpSink, Operation, ReplicaId, State, apply, canonical_json};
 use rusqlite::Connection;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::tempdir;
 
 fn uid(value: u128) -> EntityUid {
@@ -202,6 +202,88 @@ fn duplicate_issue_sequence_uses_uid_suffix_for_the_loser_even_when_winner_arriv
         .unwrap();
     assert_eq!(winner_key, "DEMO-7");
     assert_eq!(loser_key, format!("DEMO-7~{}", loser.suffix4()));
+}
+
+#[test]
+fn retract_remove_wins_over_normal_remove_in_either_delivery_order() {
+    let project = uid(30);
+    let issue = uid(31);
+    let sprint = uid(32);
+    let project_op = operation(
+        20,
+        1,
+        project,
+        Operation::ProjectSet {
+            fields: fields(&[("key", json!("DEMO")), ("name", json!("Demo"))]),
+        },
+    );
+    let issue_op = operation(
+        21,
+        2,
+        issue,
+        Operation::IssueCreate {
+            project: project.to_string(),
+            seq: 1,
+            fields: fields(&[("summary", json!("issue")), ("status", json!("Open")), ("issue_type", json!("Task"))]),
+        },
+    );
+    let sprint_op = operation(
+        22,
+        3,
+        sprint,
+        Operation::SprintCreate {
+            project: project.to_string(),
+            seq: 1,
+            fields: fields(&[("name", json!("Sprint")), ("state", json!("future"))]),
+        },
+    );
+    let add = operation(23, 4, sprint, Operation::SprintMemberAdd { issue });
+    let normal_remove = operation(
+        24,
+        5,
+        sprint,
+        Operation::SprintMemberRemove {
+            issue,
+            tags: BTreeSet::from([add.id]),
+            retract: false,
+        },
+    );
+    let retract_remove = operation(
+        25,
+        6,
+        sprint,
+        Operation::SprintMemberRemove {
+            issue,
+            tags: BTreeSet::from([add.id]),
+            retract: true,
+        },
+    );
+
+    for removals in [[&normal_remove, &retract_remove], [&retract_remove, &normal_remove]] {
+        let (_temp, mut connection) = connection();
+        let mut applier = SqliteApplier::new(&mut connection);
+        for operation in [&project_op, &issue_op, &sprint_op, &add] {
+            applier.apply(operation).unwrap();
+        }
+        for operation in removals {
+            applier.apply(operation).unwrap();
+        }
+        assert_eq!(
+            applier
+                .connection()
+                .query_row("SELECT COUNT(*) FROM sprint_issues", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            applier
+                .connection()
+                .query_row("SELECT COUNT(*) FROM sprint_member_tags WHERE removed IS NOT NULL", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
 }
 
 proptest! {

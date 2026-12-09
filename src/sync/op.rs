@@ -61,6 +61,7 @@ pub enum Operation {
     SprintMemberRemove {
         issue: EntityUid,
         tags: BTreeSet<OpId>,
+        retract: bool,
     },
     ViewPut {
         definition: Value,
@@ -231,9 +232,12 @@ impl Operation {
                 insert(&mut data, "issue", issue);
                 "sprint.member.add"
             }
-            Self::SprintMemberRemove { issue, tags } => {
+            Self::SprintMemberRemove { issue, tags, retract } => {
                 insert(&mut data, "issue", issue);
                 insert(&mut data, "tags", tags);
+                if *retract {
+                    insert(&mut data, "retract", retract);
+                }
                 "sprint.member.remove"
             }
             Self::ViewPut { definition } => {
@@ -311,6 +315,7 @@ impl Operation {
             "sprint.member.remove" => Self::SprintMemberRemove {
                 issue: take(kind, &mut data, "issue")?,
                 tags: take(kind, &mut data, "tags")?,
+                retract: take_optional(kind, &mut data, "retract")?.unwrap_or_default(),
             },
             "view.put" => Self::ViewPut {
                 definition: take(kind, &mut data, "definition")?,
@@ -346,6 +351,12 @@ fn insert<T: Serialize>(data: &mut BTreeMap<String, Value>, key: &str, value: T)
 fn take<T: DeserializeOwned>(kind: &str, data: &mut BTreeMap<String, Value>, key: &str) -> Result<T, OpError> {
     let value = data.remove(key).ok_or_else(|| invalid_data(kind, format!("missing key {key}")))?;
     serde_json::from_value(value).map_err(|error| invalid_data(kind, format!("invalid key {key}: {error}")))
+}
+
+fn take_optional<T: DeserializeOwned>(kind: &str, data: &mut BTreeMap<String, Value>, key: &str) -> Result<Option<T>, OpError> {
+    data.remove(key)
+        .map(|value| serde_json::from_value(value).map_err(|error| invalid_data(kind, format!("invalid key {key}: {error}"))))
+        .transpose()
 }
 
 fn invalid_data(kind: &str, message: String) -> OpError {

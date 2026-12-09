@@ -19,20 +19,24 @@ pub(crate) struct OpGroup {
 impl OpGroup {
     pub(crate) fn new(transaction: &Transaction<'_>, actor: &str, now: chrono::DateTime<chrono::Utc>) -> AppResult<Self> {
         let mut generator = SystemUlidGenerator;
-        let stored = transaction
-            .query_row("SELECT replica_id,last_hlc FROM replica_state ORDER BY rowid LIMIT 1", [], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        let stored_replica = transaction
+            .query_row("SELECT replica_id FROM replica_state ORDER BY rowid LIMIT 1", [], |row| {
+                row.get::<_, String>(0)
             })
             .optional()?;
-        let (replica, last) = match stored {
-            Some((replica, last)) => {
+        let last = transaction.query_row("SELECT MAX(last_hlc) FROM replica_state", [], |row| row.get::<_, Option<String>>(0))?;
+        let (replica, last) = match stored_replica {
+            Some(replica) => {
                 let replica = replica
                     .parse()
                     .map_err(|error| AppError::Internal(format!("invalid stored replica id {replica}: {error}")))?;
                 let last = last
-                    .parse()
-                    .map_err(|error| AppError::Internal(format!("invalid stored HLC {last}: {error}")))?;
-                (replica, Some(last))
+                    .map(|last| {
+                        last.parse()
+                            .map_err(|error| AppError::Internal(format!("invalid stored HLC {last}: {error}")))
+                    })
+                    .transpose()?;
+                (replica, last)
             }
             None => (ReplicaId::generate(&mut generator), None),
         };

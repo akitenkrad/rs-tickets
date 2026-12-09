@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rs_tickets::sync::{EntityUid, Hlc, Op, OpError, OpId, Operation, ReplicaId};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn replica(value: u128) -> ReplicaId {
     ReplicaId::from_u128(value)
@@ -84,6 +84,7 @@ fn every_operation_round_trips_byte_for_byte() {
         Operation::SprintMemberRemove {
             issue: uid(3),
             tags: observed.clone(),
+            retract: true,
         },
         Operation::ViewPut {
             definition: json!({"query": "status = open", "columns": ["key", "title"]}),
@@ -120,6 +121,23 @@ fn every_operation_round_trips_byte_for_byte() {
         assert!(line.contains(",\"actor\":"));
         assert!(line.contains(",\"replica\":"));
     }
+}
+
+#[test]
+fn sprint_member_remove_defaults_retract_to_false_and_omits_it_when_false() {
+    let original = operation(
+        1,
+        Operation::SprintMemberRemove {
+            issue: uid(3),
+            tags: BTreeSet::from([op_id(4)]),
+            retract: false,
+        },
+    );
+    let line = original.to_json_line();
+    assert!(!line.contains("retract"));
+
+    let parsed = Op::from_json_line(&line).unwrap();
+    assert_eq!(parsed, original);
 }
 
 #[test]

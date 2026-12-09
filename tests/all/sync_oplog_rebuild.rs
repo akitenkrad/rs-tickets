@@ -4,15 +4,15 @@ use std::process::{Command, Output};
 use std::sync::{Mutex, OnceLock};
 
 use rs_tickets::i18n::Lang;
-use rs_tickets::store::{sqlite_canonical_json, SqliteApplier, Store};
-use rs_tickets::sync::Op;
+use rs_tickets::store::{SqliteApplier, Store, sqlite_canonical_json};
+use rs_tickets::sync::{FileSink, Hlc, Op, OpId, OpSink as _, Operation, ReplicaId};
 use rs_tickets::tui::app::{App, Key};
 use rs_tickets::tui::editor::NoopEditor;
 use rusqlite::Connection;
 use tempfile::tempdir;
 use term_graphics::graphics::GraphicsPreference;
 
-use super::support::{environment_lock, json, set_test_time_zone, NOW};
+use super::support::{NOW, environment_lock, json, set_test_time_zone};
 
 static ACTIVE_OPLOG: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 
@@ -60,10 +60,10 @@ fn rebuild(path: &std::path::Path, operations: impl IntoIterator<Item = Op>) -> 
     let mut connection = Connection::open(path).unwrap();
     connection.execute_batch("PRAGMA foreign_keys=ON").unwrap();
     let mut applier = SqliteApplier::new(&mut connection);
-    for operation in operations {
+    for (index, operation) in operations.into_iter().enumerate() {
         applier
             .apply(&operation)
-            .unwrap_or_else(|error| panic!("failed to apply {:?}: {error}", operation.action));
+            .unwrap_or_else(|error| panic!("failed to apply operation {index} {:?}: {error}", operation.action));
     }
     sqlite_canonical_json(applier.connection()).unwrap()
 }
@@ -273,6 +273,10 @@ fn cli_writes_every_supported_command_as_a_rebuildable_operation_log() {
     json(&run(&db, &["sprint", "start", &target_id]));
     json(&run(&db, &["sprint", "complete", &target_id, "--carry-over", "backlog"]));
     json(&run(&db, &["sprint", "delete", &deleted_id, "--yes"]));
+    let deleted_operation_id = json(&run(&db, &["undo", "--list", "--limit", "1"]))["operations"][0]["id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
     let after_delete = json(&run(&db, &["sprint", "create", "--project", "WORK", "--name", "After delete"]));
     assert!(after_delete["id"].as_i64().unwrap() > deleted["id"].as_i64().unwrap());
 
@@ -332,6 +336,84 @@ fn cli_writes_every_supported_command_as_a_rebuildable_operation_log() {
     ));
     json(&run(&db, &["recur", "remove", "--project", "WORK", "daily", "--yes"]));
 
+    json(&run(&db, &["undo", "--yes"]));
+    json(&run(&db, &["undo", "--yes"]));
+    json(&run(&db, &["undo", &deleted_operation_id, "--yes"]));
+    let after_undo = json(&run(
+        &db,
+        &[
+            "create",
+            "--project",
+            "WORK",
+            "--type",
+            "Task",
+            "--summary",
+            "After undo",
+            "--priority",
+            "Low",
+        ],
+    ));
+    assert!(after_undo["key"].as_str().is_some());
+
+    let open_a_uid = {
+        let connection = Connection::open(&db).unwrap();
+        connection
+            .query_row("SELECT uid FROM issues WHERE key=?1", [open_a["key"].as_str().unwrap()], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let last_hlc = {
+        let connection = Connection::open(&db).unwrap();
+        connection
+            .query_row("SELECT MAX(hlc) FROM applied_ops", [], |row| row.get::<_, String>(0))
+            .unwrap()
+            .parse::<Hlc>()
+            .unwrap()
+    };
+    let foreign = Op {
+        id: OpId::from_u128(0xf001),
+        hlc: Hlc {
+            wall_ms: last_hlc.wall_ms,
+            counter: last_hlc.counter + 1,
+            replica: ReplicaId::from_u128(0xf0),
+        },
+        action: Operation::IssueSet {
+            fields: [("summary".to_owned(), serde_json::json!("Foreign edit"))].into(),
+        },
+        target: open_a_uid,
+        group: OpId::from_u128(0xf002),
+        actor: "foreign".to_owned(),
+        replica: ReplicaId::from_u128(0xf0),
+    };
+    FileSink::open(&oplog).unwrap().append_group(std::slice::from_ref(&foreign)).unwrap();
+    let mut connection = Connection::open(&db).unwrap();
+    SqliteApplier::new(&mut connection).apply(&foreign).unwrap();
+    drop(connection);
+    assert_eq!(json(&run(&db, &["show", open_a["key"].as_str().unwrap()]))["summary"], "Foreign edit");
+
+    json(&run(&db, &["undo", "--yes"]));
+    assert_eq!(json(&run(&db, &["show", open_a["key"].as_str().unwrap()]))["summary"], "Open A");
+    let connection = Connection::open(&db).unwrap();
+    let metadata: (String, i64, i64, i64) = connection
+        .query_row(
+            "SELECT undo.kind,original.id,original.undone_by,undo.undoes FROM operations original
+             JOIN operations undo ON undo.id=original.undone_by WHERE original.group_id=?1",
+            [foreign.group.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(metadata.0, "undo");
+    assert_eq!(metadata.1, metadata.3);
+    assert!(metadata.2 > metadata.1);
+    drop(connection);
+    json(&run(
+        &db,
+        &["comment", open_a["key"].as_str().unwrap(), "--body", "written after foreign undo"],
+    ));
+
     let operations = read_operations(&oplog);
     assert!(operations.len() >= 50, "only {} operations were written", operations.len());
     assert!(operations.windows(2).all(|pair| pair[0].hlc < pair[1].hlc));
@@ -340,12 +422,47 @@ fn cli_writes_every_supported_command_as_a_rebuildable_operation_log() {
         operations[0].hlc.wall_ms,
         NOW.parse::<chrono::DateTime<chrono::Utc>>().unwrap().timestamp_millis() as u64
     );
-
     let expected = canonical(&db);
     assert_eq!(rebuild(&temp.path().join("ordered.db"), operations.clone()), expected);
     let mut shuffled = operations;
     shuffle(&mut shuffled);
     assert_eq!(rebuild(&temp.path().join("shuffled.db"), shuffled), expected);
+}
+
+#[test]
+fn undo_conflict_uses_group_hlc_for_later_changes_to_the_same_issue() {
+    let _lock = environment_lock();
+    let temp = tempdir().unwrap();
+    let db = temp.path().join("conflict.db");
+    let oplog = temp.path().join("conflict.jsonl");
+    let _oplog = OplogEnv::set(&oplog);
+
+    json(&run(&db, &["project", "create", "DEMO", "--name", "Demo"]));
+    let issue = json(&run(&db, &["create", "--project", "DEMO", "--type", "Task", "--summary", "before"]));
+    let key = issue["key"].as_str().unwrap();
+    json(&run(&db, &["edit", key, "--summary", "middle"]));
+    let first_edit = json(&run(&db, &["undo", "--list", "--limit", "1"]))["operations"][0]["id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    json(&run(&db, &["comment", key, "--body", "later comment"]));
+    let refused = run(&db, &["undo", &first_edit, "--yes"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(json(&run(&db, &["show", key]))["summary"], "middle");
+
+    json(&run(&db, &["undo", "--yes"]));
+    json(&run(&db, &["undo", &first_edit, "--yes"]));
+    assert_eq!(json(&run(&db, &["show", key]))["summary"], "before");
+
+    json(&run(&db, &["edit", key, "--summary", "second"]));
+    let second_edit = json(&run(&db, &["undo", "--list", "--limit", "1"]))["operations"][0]["id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    json(&run(&db, &["edit", key, "--summary", "third"]));
+    let refused = run(&db, &["undo", &second_edit, "--yes"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(json(&run(&db, &["show", key]))["summary"], "third");
 }
 
 #[test]
@@ -370,9 +487,11 @@ fn tui_write_uses_the_same_operation_log_path() {
         drop(app);
         let operations = read_operations(&oplog);
         assert!(operations.len() > before);
-        assert!(operations[before..]
-            .iter()
-            .any(|operation| matches!(operation.action, rs_tickets::sync::Operation::SprintCreate { .. })));
+        assert!(
+            operations[before..]
+                .iter()
+                .any(|operation| matches!(operation.action, rs_tickets::sync::Operation::SprintCreate { .. }))
+        );
         return;
     }
     let _lock = environment_lock();

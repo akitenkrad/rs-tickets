@@ -215,7 +215,7 @@ fn past_occurrences_and_existing_occurrence_rows_prevent_backfill_or_recreation(
 }
 
 #[test]
-fn dry_run_is_read_only_and_run_undo_removes_issues_and_occurrences() {
+fn dry_run_is_read_only_and_run_undo_archives_issues_and_keeps_occurrences() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     create_project(&db, "DEMO");
@@ -240,8 +240,11 @@ fn dry_run_is_read_only_and_run_undo_removes_issues_and_occurrences() {
     let actual = json(&run(&db, &["recur", "run", "--today", "2026-12-01"]));
     assert_eq!(actual["created"].as_array().unwrap().len(), 3);
     json(&run(&db, &["undo", "--yes"]));
-    assert_eq!(table_count(&db, "issues"), 0);
-    assert_eq!(table_count(&db, "recur_occurrences"), 0);
+    assert_eq!(table_count(&db, "issues"), 3);
+    assert_eq!(table_count(&db, "recur_occurrences"), 3);
+    for created in actual["created"].as_array().unwrap() {
+        assert!(json(&run(&db, &["show", created["key"].as_str().unwrap()]))["archived"].is_string());
+    }
     assert_eq!(table_count(&db, "recur_rules"), 1);
 }
 

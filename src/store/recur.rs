@@ -3,19 +3,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike as _, Days, Duration, NaiveDate};
-use rusqlite::{params, OptionalExtension as _, Transaction, TransactionBehavior};
+use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
 use crate::model;
 use crate::sync::{EntityUid, Operation};
 
-use super::issues::{validate_hierarchy, validate_required, RequiredValues};
-use super::oplog::{append_apply_commit, OpGroup};
-use super::projects::{ensure_project, resolve_issue_type};
 use super::Store;
+use super::issues::{RequiredValues, validate_hierarchy, validate_required};
+use super::oplog::{OpGroup, append_apply_commit};
+use super::projects::{ensure_project, resolve_issue_type};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RecurRule {
@@ -1112,54 +1112,4 @@ fn schedule_words(rule: &RecurRule) -> String {
         "monthly" => format!("every {} month(s) on day {}", rule.interval, rule.month_day.unwrap_or(1)),
         _ => rule.frequency.clone(),
     }
-}
-
-pub(crate) fn restore_rule_snapshot(transaction: &Transaction<'_>, value: Option<&str>, id: i64) -> AppResult<()> {
-    transaction.execute("DELETE FROM recur_rules WHERE id=?1", [id])?;
-    let Some(value) = value else {
-        return Ok(());
-    };
-    let snapshot: StoredRuleSnapshot = serde_json::from_str(value)?;
-    let rule = snapshot.rule;
-    transaction.execute(
-        "INSERT INTO recur_rules(id,project_key,name,summary_template,issue_type,parent_key,priority,labels,
-         description_template,story_points,frequency,interval,weekday,month_day,duration_days,first_date,until_date,
-         horizon_days,paused,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
-        params![
-            rule.id,
-            rule.project,
-            rule.name,
-            rule.summary_template,
-            rule.issue_type,
-            rule.parent,
-            rule.priority,
-            serde_json::to_string(&rule.labels)?,
-            rule.description_template,
-            rule.story_points,
-            rule.frequency,
-            rule.interval,
-            rule.weekday,
-            rule.month_day,
-            rule.duration_days,
-            rule.first_date,
-            rule.until_date,
-            rule.horizon_days,
-            i64::from(rule.paused),
-            rule.created,
-            rule.updated,
-        ],
-    )?;
-    for occurrence in snapshot.occurrences {
-        transaction.execute(
-            "INSERT INTO recur_occurrences(rule_id,occurrence_date,seq,issue_key,created_at) VALUES (?1,?2,?3,?4,?5)",
-            params![
-                occurrence.rule_id,
-                occurrence.occurrence_date,
-                occurrence.seq,
-                occurrence.issue_key,
-                occurrence.created_at
-            ],
-        )?;
-    }
-    Ok(())
 }

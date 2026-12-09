@@ -1,14 +1,18 @@
 //! User-level write operations and transactional undo.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
+use crate::sync::{EntityUid, OpId, Operation};
 
 use super::Store;
+use super::oplog::OpGroup;
+use super::recur::StoredRuleSnapshot;
 use super::views::StoredViewSnapshot;
 
 const UNDOABLE_KINDS: [&str; 24] = [
@@ -66,13 +70,32 @@ pub struct UndoView {
 
 #[derive(Debug)]
 struct EventRow {
-    at: String,
     issue_key: Option<String>,
     sprint_id: Option<i64>,
     kind: String,
     field: Option<String>,
     old: Option<String>,
     new: Option<String>,
+    op_id: Option<String>,
+}
+
+#[derive(Debug)]
+enum InverseAction {
+    Operation(EntityUid, Operation),
+    RecreateSprint(RecreatedSprint),
+}
+
+#[derive(Debug)]
+struct RecreatedSprint {
+    project: String,
+    seq: u64,
+    fields: BTreeMap<String, Value>,
+    members: Vec<EntityUid>,
+}
+
+#[derive(Debug, Default)]
+struct InversePlan {
+    actions: Vec<InverseAction>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -94,6 +117,8 @@ pub(crate) struct StoredSprintMembership {
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct StoredSprint {
     pub id: i64,
+    #[serde(default)]
+    pub seq: Option<i64>,
     pub project: String,
     pub name: String,
     pub state: String,
@@ -145,11 +170,11 @@ impl Store {
     }
 
     pub fn undo(&mut self, id: Option<i64>, actor: &str) -> AppResult<UndoView> {
-        let now = clock::format_timestamp(clock::now()?);
+        let now_value = clock::now()?;
+        let now = clock::format_timestamp(now_value);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let operation = select_operation(&transaction, id)?;
         ensure_undoable(&operation)?;
-        check_conflict(&transaction, operation.id)?;
         let events = operation_events(&transaction, operation.id)?;
         let mut issues = BTreeSet::new();
         let mut sprints = BTreeSet::new();
@@ -161,16 +186,29 @@ impl Store {
                 sprints.insert(id);
             }
         }
-        for event in events.iter().rev() {
-            invert_event(&transaction, event)?;
+        let plan = build_inverse_plan(&transaction, &operation, &events, &now)?;
+        check_conflict(&transaction, operation.id)?;
+        let mut group = OpGroup::new(&transaction, actor, now_value)?;
+        for action in plan.actions {
+            match action {
+                InverseAction::Operation(target, action) => {
+                    group.push(target, action);
+                }
+                InverseAction::RecreateSprint(sprint) => push_recreated_sprint(&mut group, sprint),
+            }
         }
-        for key in &issues {
-            transaction.execute(
-                "UPDATE issues SET updated_at = ?2, version = version + 1 WHERE key = ?1",
-                params![key, now],
-            )?;
+        let operations = group.finish();
+        if operations.is_empty() {
+            return Err(AppError::Invalid(format!("operation {} has no reversible operations", operation.id)));
         }
-        let undo_id = insert_undo_operation(&transaction, &now, actor, &operation)?;
+        let undo_group = operations[0].group.to_string();
+        self.sink.append_group(&operations)?;
+        super::sync_applier::apply_group(&transaction, &operations)?;
+        let undo_id: i64 = transaction.query_row("SELECT id FROM operations WHERE group_id=?1", [&undo_group], |row| row.get(0))?;
+        transaction.execute(
+            "UPDATE operations SET at=?2,actor=?3,kind='undo',summary=?4,undoes=?5 WHERE id=?1",
+            params![undo_id, now, actor, format!("undo {}: {}", operation.id, operation.summary), operation.id],
+        )?;
         transaction.execute(
             "UPDATE operations SET undone_by = ?2 WHERE id = ?1 AND undone_by IS NULL",
             params![operation.id, undo_id],
@@ -254,21 +292,33 @@ fn affected_counts(connection: &Connection, operation_id: i64) -> AppResult<(usi
 fn check_conflict(connection: &Connection, operation_id: i64) -> AppResult<()> {
     let blocker = connection
         .query_row(
-            "SELECT later.id, later.summary
-             FROM operations later
-             JOIN events later_event ON later_event.operation_id = later.id
-             WHERE later.id > ?1 AND later.undone_by IS NULL AND later.kind <> 'undo'
-               AND EXISTS (
-                 SELECT 1 FROM events target
-                 WHERE target.operation_id = ?1
-                   AND ((target.issue_key IS NOT NULL AND target.issue_key = later_event.issue_key)
-                     OR (target.sprint_id IS NOT NULL AND target.sprint_id = later_event.sprint_id)
-                     OR (target.kind = 'view_snapshot' AND later_event.kind = 'view_snapshot' AND target.field = later_event.field)
-                     OR (target.kind = 'recur_rule_snapshot' AND later_event.kind = 'recur_rule_snapshot' AND target.field = later_event.field))
-               )
-             ORDER BY later.id LIMIT 1",
+            "WITH target_clock AS (
+               SELECT MAX(a.hlc) AS hlc
+               FROM events e JOIN applied_ops a ON a.op_id=e.op_id
+               WHERE e.operation_id=?1
+             ), candidate_clock AS (
+               SELECT later.id,later.summary,MAX(a.hlc) AS hlc
+               FROM operations later
+               JOIN events later_event ON later_event.operation_id=later.id
+               JOIN applied_ops a ON a.op_id=later_event.op_id
+               WHERE later.id<>?1 AND later.undone_by IS NULL AND later.kind<>'undo'
+                 AND EXISTS (
+                   SELECT 1 FROM events target
+                   WHERE target.operation_id=?1
+                     AND ((target.issue_key IS NOT NULL AND target.issue_key=later_event.issue_key)
+                       OR (target.sprint_id IS NOT NULL AND target.sprint_id=later_event.sprint_id)
+                       OR (target.kind='view_snapshot' AND later_event.kind='view_snapshot' AND target.field=later_event.field)
+                       OR (target.kind='recur_rule_snapshot' AND later_event.kind='recur_rule_snapshot' AND target.field=later_event.field))
+                 )
+               GROUP BY later.id,later.summary
+             )
+             SELECT candidate_clock.id,candidate_clock.summary
+             FROM candidate_clock,target_clock
+             WHERE candidate_clock.hlc>target_clock.hlc
+             ORDER BY candidate_clock.hlc,candidate_clock.id
+             LIMIT 1",
             [operation_id],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
     if let Some((blocking_id, summary)) = blocker {
@@ -280,235 +330,386 @@ fn check_conflict(connection: &Connection, operation_id: i64) -> AppResult<()> {
 
 fn operation_events(connection: &Connection, operation_id: i64) -> AppResult<Vec<EventRow>> {
     let mut statement = connection.prepare(
-        "SELECT at, issue_key, sprint_id, kind, field, old_value, new_value
+        "SELECT issue_key, sprint_id, kind, field, old_value, new_value, op_id
          FROM events WHERE operation_id = ?1 ORDER BY id",
     )?;
     Ok(statement
         .query_map([operation_id], |row| {
             Ok(EventRow {
-                at: row.get(0)?,
-                issue_key: row.get(1)?,
-                sprint_id: row.get(2)?,
-                kind: row.get(3)?,
-                field: row.get(4)?,
-                old: row.get(5)?,
-                new: row.get(6)?,
+                issue_key: row.get(0)?,
+                sprint_id: row.get(1)?,
+                kind: row.get(2)?,
+                field: row.get(3)?,
+                old: row.get(4)?,
+                new: row.get(5)?,
+                op_id: row.get(6)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?)
 }
 
-fn insert_undo_operation(transaction: &Transaction<'_>, at: &str, actor: &str, target: &OperationView) -> AppResult<i64> {
-    transaction.execute(
-        "INSERT INTO operations(at, actor, kind, summary, undoes) VALUES (?1, ?2, 'undo', ?3, ?4)",
-        params![at, actor, format!("undo {}: {}", target.id, target.summary), target.id],
-    )?;
-    Ok(transaction.last_insert_rowid())
-}
-
-fn invert_event(transaction: &Transaction<'_>, event: &EventRow) -> AppResult<()> {
-    match event.kind.as_str() {
-        "created" => delete_created_issue(transaction, required_issue(event)?),
-        "issue_touched" => Ok(()),
-        "field_changed" => restore_issue_field(transaction, required_issue(event)?, required_field(event)?, event.old.as_deref()),
-        "label_added" => {
-            transaction.execute(
-                "DELETE FROM labels WHERE issue_key = ?1 AND label = ?2",
-                params![required_issue(event)?, required_new(event)?],
-            )?;
-            Ok(())
+fn build_inverse_plan(transaction: &Transaction<'_>, operation: &OperationView, events: &[EventRow], now: &str) -> AppResult<InversePlan> {
+    let mut plan = InversePlan::default();
+    let mut issue_fields = BTreeMap::<EntityUid, BTreeMap<String, Value>>::new();
+    let mut sprint_fields = BTreeMap::<EntityUid, BTreeMap<String, Value>>::new();
+    let mut links = BTreeSet::new();
+    let mut memberships = BTreeSet::new();
+    for event in events.iter().rev() {
+        match event.kind.as_str() {
+            "created" => {
+                let target = issue_uid(transaction, required_issue(event)?)?;
+                issue_fields
+                    .entry(target)
+                    .or_default()
+                    .insert("archived_at".to_owned(), Value::String(now.to_owned()));
+            }
+            "field_changed" | "transitioned" => {
+                let target = issue_uid(transaction, required_issue(event)?)?;
+                let field = if event.kind == "transitioned" {
+                    "status"
+                } else {
+                    required_field(event)?
+                };
+                issue_fields
+                    .entry(target)
+                    .or_default()
+                    .insert(field.to_owned(), issue_event_value(transaction, field, event.old.as_deref())?);
+            }
+            "label_added" => {
+                let target = issue_uid(transaction, required_issue(event)?)?;
+                plan.actions.push(InverseAction::Operation(
+                    target,
+                    Operation::LabelRemove {
+                        label: required_new(event)?.to_owned(),
+                        tags: BTreeSet::from([required_op_id(event)?]),
+                    },
+                ));
+            }
+            "label_removed" => {
+                let target = issue_uid(transaction, required_issue(event)?)?;
+                plan.actions.push(InverseAction::Operation(
+                    target,
+                    Operation::LabelAdd {
+                        label: required_old(event)?.to_owned(),
+                    },
+                ));
+            }
+            "commented" => {
+                let target = comment_uid(transaction, event)?;
+                plan.actions.push(InverseAction::Operation(target, Operation::CommentDelete));
+            }
+            "linked" | "unlinked" => {}
+            "link_snapshot" => {
+                let stored: StoredLink = serde_json::from_str(
+                    event
+                        .old
+                        .as_deref()
+                        .or(event.new.as_deref())
+                        .ok_or_else(|| AppError::Internal("link snapshot has no stored row".to_owned()))?,
+                )?;
+                if event.issue_key.as_deref() != Some(stored.source_key.as_str()) {
+                    continue;
+                }
+                let source = issue_uid(transaction, &stored.source_key)?;
+                let target = issue_uid(transaction, &stored.target_key)?;
+                if !links.insert((source, stored.link_type.clone(), target)) {
+                    continue;
+                }
+                let action = if event.old.is_some() {
+                    Operation::LinkAdd {
+                        link_type: stored.link_type,
+                        link: target,
+                    }
+                } else {
+                    Operation::LinkRemove {
+                        link_type: stored.link_type,
+                        link: target,
+                        tags: BTreeSet::from([required_op_id(event)?]),
+                    }
+                };
+                plan.actions.push(InverseAction::Operation(source, action));
+            }
+            "sprint_created" => {
+                let target = sprint_uid(transaction, required_sprint(event)?)?;
+                plan.actions.push(InverseAction::Operation(target, Operation::SprintDelete));
+            }
+            "sprint_changed" => {
+                let target = sprint_uid(transaction, required_sprint(event)?)?;
+                let field = match required_field(event)? {
+                    "start" => "start_date",
+                    "end" => "end_date",
+                    field => field,
+                };
+                sprint_fields
+                    .entry(target)
+                    .or_default()
+                    .insert(field.to_owned(), optional_string_value(event.old.as_deref()));
+            }
+            "sprint_started" | "sprint_completed" => {
+                let target = sprint_uid(transaction, required_sprint(event)?)?;
+                let fields = sprint_fields.entry(target).or_default();
+                fields.insert("state".to_owned(), Value::String(required_old(event)?.to_owned()));
+                if event.kind == "sprint_completed" {
+                    fields.insert("completed_at".to_owned(), Value::Null);
+                }
+            }
+            "sprint_moved" if operation.kind != "sprint_delete" => {
+                append_membership_inverse(transaction, event, &mut plan.actions, &mut memberships)?;
+            }
+            "sprint_touched" => {
+                append_touched_membership_inverse(transaction, event, &mut plan.actions, &mut memberships)?;
+            }
+            "sprint_snapshot" => {
+                plan.actions
+                    .push(InverseAction::RecreateSprint(recreated_sprint(transaction, required_old(event)?)?));
+            }
+            "view_snapshot" => {
+                let target = definition_target(transaction, event, "views")?;
+                let action = match event.old.as_deref() {
+                    Some(value) => {
+                        let snapshot: StoredViewSnapshot = serde_json::from_str(value)?;
+                        Operation::ViewPut {
+                            definition: serde_json::from_str(&snapshot.definition)?,
+                        }
+                    }
+                    None => Operation::ViewDelete,
+                };
+                plan.actions.push(InverseAction::Operation(target, action));
+            }
+            "recur_rule_snapshot" => {
+                let target = definition_target(transaction, event, "recur_rules")?;
+                let action = match event.old.as_deref() {
+                    Some(value) => Operation::RecurPut {
+                        definition: recur_definition(transaction, &serde_json::from_str(value)?)?,
+                    },
+                    None => Operation::RecurDelete,
+                };
+                plan.actions.push(InverseAction::Operation(target, action));
+            }
+            "issue_touched" | "sprint_deleted" | "sprint_moved" | "recur_occurrence_created" => {}
+            other => return Err(AppError::Invalid(format!("event kind {other} cannot be undone"))),
         }
-        "label_removed" => {
-            transaction.execute(
-                "INSERT OR IGNORE INTO labels(issue_key, label) VALUES (?1, ?2)",
-                params![required_issue(event)?, required_old(event)?],
-            )?;
-            Ok(())
-        }
-        "transitioned" => restore_issue_field(transaction, required_issue(event)?, "status", event.old.as_deref()),
-        "commented" => {
-            let id = required_new(event)?
-                .parse::<i64>()
-                .map_err(|_| AppError::Internal("invalid comment event id".to_owned()))?;
-            transaction.execute(
-                "DELETE FROM comments WHERE id = ?1 AND issue_key = ?2",
-                params![id, required_issue(event)?],
-            )?;
-            Ok(())
-        }
-        "linked" | "unlinked" => Ok(()),
-        "link_snapshot" => restore_link(transaction, event.old.as_deref().or(event.new.as_deref()), event.old.is_some()),
-        "sprint_created" => {
-            let id = required_sprint(event)?;
-            transaction.execute("DELETE FROM sprint_issues WHERE sprint_id = ?1", [id])?;
-            transaction.execute("DELETE FROM sprints WHERE id = ?1", [id])?;
-            Ok(())
-        }
-        "sprint_changed" => restore_sprint_field(transaction, required_sprint(event)?, required_field(event)?, event.old.as_deref()),
-        "sprint_started" => {
-            transaction.execute(
-                "UPDATE sprints SET state = ?2 WHERE id = ?1",
-                params![required_sprint(event)?, required_old(event)?],
-            )?;
-            Ok(())
-        }
-        "sprint_completed" => {
-            transaction.execute(
-                "UPDATE sprints SET state = ?2, completed_at = NULL WHERE id = ?1",
-                params![required_sprint(event)?, required_old(event)?],
-            )?;
-            Ok(())
-        }
-        "sprint_moved" => restore_sprint_membership(transaction, event),
-        "sprint_deleted" => Ok(()),
-        "sprint_snapshot" => restore_deleted_sprint(transaction, required_old(event)?),
-        "sprint_touched" => Ok(()),
-        "view_snapshot" => restore_view_snapshot(transaction, event),
-        "recur_rule_snapshot" => {
-            let id = required_field(event)?
-                .parse::<i64>()
-                .map_err(|_| AppError::Internal("recurrence snapshot event has an invalid id".to_owned()))?;
-            super::recur::restore_rule_snapshot(transaction, event.old.as_deref(), id)
-        }
-        "recur_occurrence_created" => {
-            let rule_id = required_field(event)?
-                .parse::<i64>()
-                .map_err(|_| AppError::Internal("recurrence occurrence event has an invalid rule id".to_owned()))?;
-            transaction.execute(
-                "DELETE FROM recur_occurrences WHERE rule_id=?1 AND occurrence_date=?2",
-                params![rule_id, required_new(event)?],
-            )?;
-            Ok(())
-        }
-        other => Err(AppError::Invalid(format!("event kind {other} cannot be undone"))),
     }
+    plan.actions.extend(
+        issue_fields
+            .into_iter()
+            .map(|(target, fields)| InverseAction::Operation(target, Operation::IssueSet { fields })),
+    );
+    plan.actions.extend(
+        sprint_fields
+            .into_iter()
+            .map(|(target, fields)| InverseAction::Operation(target, Operation::SprintSet { fields })),
+    );
+    Ok(plan)
 }
 
-fn restore_view_snapshot(transaction: &Transaction<'_>, event: &EventRow) -> AppResult<()> {
+fn issue_uid(connection: &Connection, key: &str) -> AppResult<EntityUid> {
+    let value: String = connection.query_row("SELECT uid FROM issues WHERE key=?1", [key], |row| row.get(0))?;
+    parse_entity_uid(&value, "issue")
+}
+
+fn sprint_uid(connection: &Connection, id: i64) -> AppResult<EntityUid> {
+    let value: String = connection.query_row("SELECT uid FROM sprints WHERE id=?1", [id], |row| row.get(0))?;
+    parse_entity_uid(&value, "sprint")
+}
+
+fn parse_entity_uid(value: &str, kind: &str) -> AppResult<EntityUid> {
+    value
+        .parse()
+        .map_err(|error| AppError::Internal(format!("invalid {kind} uid {value}: {error}")))
+}
+
+fn comment_uid(connection: &Connection, event: &EventRow) -> AppResult<EntityUid> {
+    let id = required_new(event)?
+        .parse::<i64>()
+        .map_err(|_| AppError::Internal("invalid comment event id".to_owned()))?;
+    if let Some(uid) = connection
+        .query_row("SELECT uid FROM comments WHERE id=?1", [id], |row| row.get::<_, String>(0))
+        .optional()?
+    {
+        return parse_entity_uid(&uid, "comment");
+    }
+    entity_at_clock(connection, "$create", &operation_hlc(connection, event)?)
+}
+
+fn append_membership_inverse(
+    connection: &Connection,
+    event: &EventRow,
+    actions: &mut Vec<InverseAction>,
+    seen: &mut BTreeSet<(EntityUid, EntityUid)>,
+) -> AppResult<()> {
+    let op_id = required_op_id(event)?;
+    let added = connection
+        .query_row(
+            "SELECT sprint_uid,issue_uid FROM sprint_member_tags WHERE tag=?1",
+            [op_id.to_string()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    if let Some((sprint, issue)) = added {
+        let sprint = parse_entity_uid(&sprint, "sprint")?;
+        let issue = parse_entity_uid(&issue, "issue")?;
+        if seen.insert((sprint, issue)) {
+            actions.push(InverseAction::Operation(
+                sprint,
+                Operation::SprintMemberRemove {
+                    issue,
+                    tags: BTreeSet::from([op_id]),
+                    retract: true,
+                },
+            ));
+        }
+        return Ok(());
+    }
+    let hlc = operation_hlc(connection, event)?;
+    let rows = connection
+        .prepare("SELECT DISTINCT sprint_uid,issue_uid FROM sprint_member_tags WHERE removed=?1 ORDER BY sprint_uid,issue_uid")?
+        .query_map([hlc], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (sprint, issue) in rows {
+        let sprint = parse_entity_uid(&sprint, "sprint")?;
+        let issue = parse_entity_uid(&issue, "issue")?;
+        if seen.insert((sprint, issue)) {
+            actions.push(InverseAction::Operation(sprint, Operation::SprintMemberAdd { issue }));
+        }
+    }
+    Ok(())
+}
+
+fn append_touched_membership_inverse(
+    connection: &Connection,
+    event: &EventRow,
+    actions: &mut Vec<InverseAction>,
+    seen: &mut BTreeSet<(EntityUid, EntityUid)>,
+) -> AppResult<()> {
+    let added_tag = required_op_id(event)?;
+    let issue = connection
+        .query_row("SELECT issue_uid FROM sprint_member_tags WHERE tag=?1", [added_tag.to_string()], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?
+        .ok_or_else(|| AppError::Internal(format!("sprint member tag {added_tag} is missing")))?;
+    let sprint = sprint_uid(connection, required_sprint(event)?)?;
+    let issue = parse_entity_uid(&issue, "issue")?;
+    if seen.insert((sprint, issue)) {
+        actions.push(InverseAction::Operation(sprint, Operation::SprintMemberAdd { issue }));
+    }
+    Ok(())
+}
+
+fn definition_target(connection: &Connection, event: &EventRow, table: &str) -> AppResult<EntityUid> {
     let id = required_field(event)?
         .parse::<i64>()
-        .map_err(|_| AppError::Internal("view snapshot event has an invalid id".to_owned()))?;
-    if let Some(value) = event.old.as_deref() {
-        let view: StoredViewSnapshot = serde_json::from_str(value)?;
-        transaction.execute(
-            "INSERT INTO views(id, project_key, name, definition, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(id) DO UPDATE SET project_key = excluded.project_key, name = excluded.name,
-               definition = excluded.definition, created_at = excluded.created_at, updated_at = excluded.updated_at",
-            params![view.id, view.project, view.name, view.definition, view.created, view.updated],
-        )?;
-    } else {
-        transaction.execute("DELETE FROM views WHERE id = ?1", [id])?;
+        .map_err(|_| AppError::Internal(format!("{} snapshot event has an invalid id", event.kind)))?;
+    if let Some(uid) = connection
+        .query_row(&format!("SELECT uid FROM {table} WHERE id=?1"), [id], |row| row.get::<_, String>(0))
+        .optional()?
+    {
+        return parse_entity_uid(&uid, "definition");
     }
-    Ok(())
+    entity_at_clock(connection, "definition", &operation_hlc(connection, event)?)
 }
 
-fn delete_created_issue(transaction: &Transaction<'_>, key: &str) -> AppResult<()> {
-    transaction.execute("DELETE FROM labels WHERE issue_key = ?1", [key])?;
-    transaction.execute("DELETE FROM comments WHERE issue_key = ?1", [key])?;
-    transaction.execute("DELETE FROM links WHERE source_key = ?1 OR target_key = ?1", [key])?;
-    transaction.execute("DELETE FROM sprint_issues WHERE issue_key = ?1", [key])?;
-    transaction.execute("DELETE FROM issue_key_aliases WHERE issue_key = ?1", [key])?;
-    transaction.execute("DELETE FROM issues WHERE key = ?1", [key])?;
-    Ok(())
-}
-
-fn restore_issue_field(transaction: &Transaction<'_>, key: &str, field: &str, value: Option<&str>) -> AppResult<()> {
-    let column = match field {
-        "summary" => "summary",
-        "description" => "description_md",
-        "issue_type" => "issue_type",
-        "parent" => "parent_key",
-        "priority" => "priority",
-        "start_date" => "start_date",
-        "due_date" => "due_date",
-        "story_points" => "story_points",
-        "status" => "status",
-        "resolved_at" => "resolved_at",
-        other => return Err(AppError::Invalid(format!("issue field {other} cannot be undone"))),
-    };
-    transaction.execute(&format!("UPDATE issues SET {column} = ?2 WHERE key = ?1"), params![key, value])?;
-    Ok(())
-}
-
-fn restore_link(transaction: &Transaction<'_>, value: Option<&str>, insert: bool) -> AppResult<()> {
-    let stored: StoredLink = serde_json::from_str(value.ok_or_else(|| AppError::Internal("link event has no stored row".to_owned()))?)?;
-    if insert {
-        transaction.execute(
-            "INSERT OR IGNORE INTO links(link_type, source_key, target_key, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![stored.link_type, stored.source_key, stored.target_key, stored.created_at],
-        )?;
-    } else {
-        transaction.execute(
-            "DELETE FROM links WHERE link_type = ?1 AND source_key = ?2 AND target_key = ?3",
-            params![stored.link_type, stored.source_key, stored.target_key],
-        )?;
-    }
-    Ok(())
-}
-
-fn restore_sprint_field(transaction: &Transaction<'_>, id: i64, field: &str, value: Option<&str>) -> AppResult<()> {
-    let column = match field {
-        "name" => "name",
-        "start" => "start_date",
-        "end" => "end_date",
-        "goal" => "goal",
-        other => return Err(AppError::Invalid(format!("sprint field {other} cannot be undone"))),
-    };
-    transaction.execute(&format!("UPDATE sprints SET {column} = ?2 WHERE id = ?1"), params![id, value])?;
-    Ok(())
-}
-
-fn restore_sprint_membership(transaction: &Transaction<'_>, event: &EventRow) -> AppResult<()> {
-    let key = required_issue(event)?;
-    let old = required_old(event)?;
-    let new = required_new(event)?;
-    if new != "backlog" {
-        let new_id = parse_sprint_id(new)?;
-        transaction.execute(
-            "DELETE FROM sprint_issues WHERE sprint_id = ?1 AND issue_key = ?2 AND added_at = ?3",
-            params![new_id, key, event.at],
-        )?;
-    }
-    if old != "backlog" {
-        let old_id = parse_sprint_id(old)?;
-        transaction.execute(
-            "UPDATE sprint_issues SET removed_at = NULL
-             WHERE id = (SELECT id FROM sprint_issues WHERE sprint_id = ?1 AND issue_key = ?2 AND removed_at = ?3 ORDER BY id DESC LIMIT 1)
-               AND NOT EXISTS (
-                 SELECT 1 FROM sprint_issues open
-                 WHERE open.sprint_id = ?1 AND open.issue_key = ?2 AND open.removed_at IS NULL
-               )",
-            params![old_id, key, event.at],
-        )?;
-    }
-    Ok(())
-}
-
-fn restore_deleted_sprint(transaction: &Transaction<'_>, value: &str) -> AppResult<()> {
-    let sprint: StoredSprint = serde_json::from_str(value)?;
-    transaction.execute(
-        "INSERT INTO sprints(id, project_key, name, state, start_date, end_date, goal, created_at, completed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![
-            sprint.id,
-            sprint.project,
-            sprint.name,
-            sprint.state,
-            sprint.start,
-            sprint.end,
-            sprint.goal,
-            sprint.created,
-            sprint.completed,
-        ],
+fn entity_at_clock(connection: &Connection, field: &str, hlc: &str) -> AppResult<EntityUid> {
+    let value: String = connection.query_row(
+        "SELECT entity_uid FROM field_clock WHERE field=?1 AND hlc=?2 ORDER BY entity_uid LIMIT 1",
+        params![field, hlc],
+        |row| row.get(0),
     )?;
-    for membership in sprint.memberships {
-        transaction.execute(
-            "INSERT INTO sprint_issues(id, sprint_id, issue_key, added_at, removed_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![membership.id, sprint.id, membership.issue_key, membership.added_at, membership.removed_at],
-        )?;
+    parse_entity_uid(&value, "entity")
+}
+
+fn operation_hlc(connection: &Connection, event: &EventRow) -> AppResult<String> {
+    connection
+        .query_row(
+            "SELECT hlc FROM applied_ops WHERE op_id=?1",
+            [required_op_id(event)?.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(AppError::from)
+}
+
+fn recreated_sprint(connection: &Connection, value: &str) -> AppResult<RecreatedSprint> {
+    let sprint: StoredSprint = serde_json::from_str(value)?;
+    let project: String = connection.query_row("SELECT uid FROM projects WHERE key=?1", [&sprint.project], |row| row.get(0))?;
+    let mut members = Vec::new();
+    for membership in sprint.memberships.iter().filter(|membership| membership.removed_at.is_none()) {
+        members.push(issue_uid(connection, &membership.issue_key)?);
     }
-    Ok(())
+    members.sort_unstable();
+    members.dedup();
+    Ok(RecreatedSprint {
+        project,
+        seq: u64::try_from(sprint.seq.unwrap_or(sprint.id)).map_err(|_| AppError::Internal("negative stored sprint sequence".to_owned()))?,
+        fields: BTreeMap::from([
+            ("name".to_owned(), Value::String(sprint.name)),
+            ("state".to_owned(), Value::String(sprint.state)),
+            ("start_date".to_owned(), optional_string_value(sprint.start.as_deref())),
+            ("end_date".to_owned(), optional_string_value(sprint.end.as_deref())),
+            ("goal".to_owned(), Value::String(sprint.goal)),
+            ("completed_at".to_owned(), optional_string_value(sprint.completed.as_deref())),
+        ]),
+        members,
+    })
+}
+
+fn push_recreated_sprint(group: &mut OpGroup, mut sprint: RecreatedSprint) {
+    let target = group.new_entity();
+    let name = sprint.fields.remove("name").unwrap_or_else(|| Value::String("Sprint".to_owned()));
+    group.push(
+        target,
+        Operation::SprintCreate {
+            project: sprint.project,
+            seq: sprint.seq,
+            fields: BTreeMap::from([("name".to_owned(), name)]),
+        },
+    );
+    group.push(target, Operation::SprintSet { fields: sprint.fields });
+    for issue in sprint.members {
+        group.push(target, Operation::SprintMemberAdd { issue });
+    }
+}
+
+fn recur_definition(connection: &Connection, snapshot: &StoredRuleSnapshot) -> AppResult<Value> {
+    let rule = &snapshot.rule;
+    let project: String = connection.query_row("SELECT uid FROM projects WHERE key=?1", [&rule.project], |row| row.get(0))?;
+    let parent = rule.parent.as_deref().map(|key| issue_uid(connection, key)).transpose()?;
+    Ok(json!({
+        "project": project,
+        "name": rule.name,
+        "summary_template": rule.summary_template,
+        "issue_type": rule.issue_type,
+        "parent": parent,
+        "priority": rule.priority,
+        "labels": rule.labels,
+        "description_template": rule.description_template,
+        "story_points": rule.story_points,
+        "frequency": rule.frequency,
+        "interval": rule.interval,
+        "weekday": rule.weekday,
+        "month_day": rule.month_day,
+        "duration_days": rule.duration_days,
+        "first_date": rule.first_date,
+        "until_date": rule.until_date,
+        "horizon_days": rule.horizon_days,
+        "paused": rule.paused,
+    }))
+}
+
+fn issue_event_value(connection: &Connection, field: &str, value: Option<&str>) -> AppResult<Value> {
+    let Some(value) = value else { return Ok(Value::Null) };
+    match field {
+        "parent" => Ok(Value::String(issue_uid(connection, value)?.to_string())),
+        "story_points" => value
+            .parse::<f64>()
+            .map(Value::from)
+            .map_err(|_| AppError::Internal(format!("invalid stored story points {value}"))),
+        _ => Ok(Value::String(value.to_owned())),
+    }
+}
+
+fn optional_string_value(value: Option<&str>) -> Value {
+    value.map_or(Value::Null, |value| Value::String(value.to_owned()))
 }
 
 fn required_issue(event: &EventRow) -> AppResult<&str> {
@@ -545,6 +746,12 @@ fn required_new(event: &EventRow) -> AppResult<&str> {
         .ok_or_else(|| AppError::Internal(format!("{} event has no new value", event.kind)))
 }
 
-fn parse_sprint_id(value: &str) -> AppResult<i64> {
-    value.parse().map_err(|_| AppError::Internal(format!("invalid stored sprint id {value}")))
+fn required_op_id(event: &EventRow) -> AppResult<OpId> {
+    let value = event
+        .op_id
+        .as_deref()
+        .ok_or_else(|| AppError::Internal(format!("{} event has no operation id", event.kind)))?;
+    value
+        .parse()
+        .map_err(|error| AppError::Internal(format!("invalid event operation id {value}: {error}")))
 }

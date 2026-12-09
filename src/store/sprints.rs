@@ -3,18 +3,18 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Datelike as _, Duration, Local, NaiveDate};
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension as _, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params, params_from_iter};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
 use crate::sync::{EntityUid, OpId, Operation};
 
-use super::issues::IssueView;
-use super::oplog::{append_apply_commit, OpGroup};
-use super::projects::ensure_project;
 use super::Store;
+use super::issues::IssueView;
+use super::oplog::{OpGroup, append_apply_commit};
+use super::projects::ensure_project;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct SprintReference {
@@ -415,6 +415,7 @@ impl Store {
                     Operation::SprintMemberRemove {
                         issue: issue_uid,
                         tags: active_sprint_tags(&transaction, old_uid, issue_uid)?,
+                        retract: false,
                     },
                 );
             }
@@ -450,6 +451,7 @@ impl Store {
                 Operation::SprintMemberRemove {
                     issue: issue_uid,
                     tags: active_sprint_tags(&transaction, old_uid, issue_uid)?,
+                    retract: false,
                 },
             );
             removed.push(issue_key.clone());
@@ -789,10 +791,6 @@ fn active_sprint_tags(connection: &Connection, sprint: EntityUid, issue: EntityU
     let mut statement = connection.prepare(
         "SELECT t.tag FROM sprint_member_tags t
          WHERE t.sprint_uid=?1 AND t.issue_uid=?2 AND t.removed IS NULL
-           AND NOT EXISTS(
-             SELECT 1 FROM events e JOIN operations o ON o.id=e.operation_id
-             WHERE e.op_id=t.tag AND o.undone_by IS NOT NULL
-           )
          ORDER BY t.tag",
     )?;
     statement
@@ -997,6 +995,7 @@ fn push_close_sprint(
             Operation::SprintMemberRemove {
                 issue,
                 tags: active_sprint_tags(transaction, source_uid, issue)?,
+                retract: false,
             },
         );
     }

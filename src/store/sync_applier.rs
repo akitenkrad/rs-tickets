@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use rusqlite::{params, Connection, OptionalExtension as _, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
@@ -155,7 +155,7 @@ fn apply_one(transaction: &Transaction<'_>, operation: &Op) -> AppResult<ApplyOu
         Operation::SprintSet { fields } => apply_sprint_set(transaction, operation, fields),
         Operation::SprintDelete => apply_sprint_delete(transaction, operation),
         Operation::SprintMemberAdd { issue } => apply_sprint_member_add(transaction, operation, *issue),
-        Operation::SprintMemberRemove { issue, tags } => apply_sprint_member_remove(transaction, operation, *issue, tags),
+        Operation::SprintMemberRemove { issue, tags, retract } => apply_sprint_member_remove(transaction, operation, *issue, tags, *retract),
         Operation::ViewPut { definition } => apply_view_put(transaction, operation, definition),
         Operation::ViewDelete => apply_definition_delete(transaction, operation, "view", "views"),
         Operation::RecurPut { definition } => apply_recur_put(transaction, operation, definition),
@@ -624,7 +624,7 @@ fn apply_issue_create(
     let Some(project_key) = project_key(transaction, project)? else {
         return Ok(ApplyOutcome::Pending);
     };
-    if !issue_references_exist(transaction, fields)? {
+    if !issue_references_exist(transaction, &project_key, fields)? {
         return Ok(ApplyOutcome::Pending);
     }
     let uid = operation.target.to_string();
@@ -688,7 +688,15 @@ fn apply_issue_create(
 }
 
 fn apply_issue_set(transaction: &Transaction<'_>, operation: &Op, fields: &BTreeMap<String, Value>) -> AppResult<ApplyOutcome> {
-    if !row_exists(transaction, "issues", &operation.target.to_string())? || !issue_references_exist(transaction, fields)? {
+    let project_key = transaction
+        .query_row("SELECT project_key FROM issues WHERE uid=?1", [operation.target.to_string()], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?;
+    let Some(project_key) = project_key else {
+        return Ok(ApplyOutcome::Pending);
+    };
+    if !issue_references_exist(transaction, &project_key, fields)? {
         return Ok(ApplyOutcome::Pending);
     }
     let mut changed = false;
@@ -733,7 +741,23 @@ fn apply_issue_rekey(transaction: &Transaction<'_>, operation: &Op, seq: u64) ->
     Ok(ApplyOutcome::Applied)
 }
 
-fn issue_references_exist(transaction: &Transaction<'_>, fields: &BTreeMap<String, Value>) -> AppResult<bool> {
+fn issue_references_exist(transaction: &Transaction<'_>, project_key: &str, fields: &BTreeMap<String, Value>) -> AppResult<bool> {
+    for (field, table) in [("issue_type", "issue_types"), ("status", "statuses")] {
+        let Some(value) = fields.get(field).and_then(Value::as_str) else {
+            continue;
+        };
+        if transaction
+            .query_row(
+                &format!("SELECT 1 FROM {table} WHERE project_key=?1 AND name=?2"),
+                params![project_key, value],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_none()
+        {
+            return Ok(false);
+        }
+    }
     let Some(parent) = fields.get("parent") else { return Ok(true) };
     let Some(parent) = parent.as_str() else { return Ok(parent.is_null()) };
     row_exists(transaction, "issues", parent)
@@ -1287,10 +1311,6 @@ fn apply_sprint_member_add(transaction: &Transaction<'_>, operation: &Op, issue:
         "SELECT EXISTS(
            SELECT 1 FROM sprint_member_tags t
            WHERE t.sprint_uid=?1 AND t.issue_uid=?2 AND t.removed IS NULL
-             AND NOT EXISTS(
-               SELECT 1 FROM events e JOIN operations o ON o.id=e.operation_id
-               WHERE e.op_id=t.tag AND o.undone_by IS NOT NULL
-             )
          )",
         params![operation.target.to_string(), issue.to_string()],
         |row| row.get(0),
@@ -1329,9 +1349,13 @@ fn apply_sprint_member_remove(
     operation: &Op,
     issue: EntityUid,
     tags: &BTreeSet<crate::sync::OpId>,
+    retract: bool,
 ) -> AppResult<ApplyOutcome> {
     if has_tombstone(transaction, operation.target)? {
         for tag in tags {
+            if retract {
+                mark_sprint_member_retracted(transaction, tag, operation)?;
+            }
             transaction.execute(
                 "INSERT INTO sprint_member_tags(sprint_uid,issue_uid,tag,removed) VALUES (?1,?2,?3,?4)
                  ON CONFLICT(tag) DO UPDATE SET removed=COALESCE(sprint_member_tags.removed,excluded.removed)",
@@ -1355,15 +1379,14 @@ fn apply_sprint_member_remove(
         "SELECT EXISTS(
            SELECT 1 FROM sprint_member_tags t
            WHERE t.sprint_uid=?1 AND t.issue_uid=?2 AND t.removed IS NULL
-             AND NOT EXISTS(
-               SELECT 1 FROM events e JOIN operations o ON o.id=e.operation_id
-               WHERE e.op_id=t.tag AND o.undone_by IS NOT NULL
-             )
          )",
         params![operation.target.to_string(), issue.to_string()],
         |row| row.get(0),
     )?;
     for tag in tags {
+        if retract {
+            mark_sprint_member_retracted(transaction, tag, operation)?;
+        }
         transaction.execute(
             "INSERT INTO sprint_member_tags(sprint_uid,issue_uid,tag,removed) VALUES (?1,?2,?3,?4)
              ON CONFLICT(tag) DO UPDATE SET removed=COALESCE(sprint_member_tags.removed,excluded.removed)",
@@ -1374,10 +1397,22 @@ fn apply_sprint_member_remove(
                 operation.hlc.to_string()
             ],
         )?;
-        transaction.execute(
-            "UPDATE sprint_issues SET removed_at=?2 WHERE tag=?1 AND removed_at IS NULL",
-            params![tag.to_string(), operation_timestamp(transaction, operation)?],
-        )?;
+        if sprint_member_is_retracted(transaction, &tag.to_string())? {
+            transaction.execute("DELETE FROM sprint_issues WHERE tag=?1", [tag.to_string()])?;
+        } else {
+            let removed_at = operation_timestamp(transaction, operation)?;
+            let changed = transaction.execute(
+                "UPDATE sprint_issues SET removed_at=?2 WHERE tag=?1 AND removed_at IS NULL",
+                params![tag.to_string(), removed_at],
+            )?;
+            if changed == 0 {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO sprint_issues(sprint_id,issue_key,added_at,removed_at,tag)
+                     VALUES (?1,?2,'1970-01-01T00:00:00.000Z',?3,?4)",
+                    params![sprint_id, issue_key, removed_at, tag.to_string()],
+                )?;
+            }
+        }
     }
     materialize_sprint_members(transaction, operation.target)?;
     if existed && open_sprint_for_issue_uid(transaction, issue, None)?.is_none() {
@@ -1395,6 +1430,26 @@ fn apply_sprint_member_remove(
     Ok(ApplyOutcome::Applied)
 }
 
+fn mark_sprint_member_retracted(transaction: &Transaction<'_>, tag: &crate::sync::OpId, operation: &Op) -> AppResult<()> {
+    transaction.execute(
+        "INSERT INTO field_clock(entity_uid,field,hlc) VALUES (?1,'$sprint_member_retract',?2)
+         ON CONFLICT(entity_uid,field) DO UPDATE SET hlc=MAX(field_clock.hlc,excluded.hlc)",
+        params![tag.to_string(), operation.hlc.to_string()],
+    )?;
+    Ok(())
+}
+
+fn sprint_member_is_retracted(transaction: &Transaction<'_>, tag: &str) -> AppResult<bool> {
+    Ok(transaction
+        .query_row(
+            "SELECT 1 FROM field_clock WHERE entity_uid=?1 AND field='$sprint_member_retract'",
+            [tag],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 fn sprint_identity(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<Option<(i64, i64)>> {
     Ok(transaction
         .query_row("SELECT id,seq FROM sprints WHERE uid=?1", [uid.to_string()], |row| {
@@ -1409,10 +1464,6 @@ fn open_sprint_for_issue_uid(transaction: &Transaction<'_>, issue: EntityUid, ex
             "SELECT s.id,s.seq FROM sprint_member_tags t
              JOIN sprints s ON s.uid=t.sprint_uid
              WHERE t.issue_uid=?1 AND t.removed IS NULL AND (?2 IS NULL OR t.sprint_uid<>?2)
-               AND NOT EXISTS(
-                 SELECT 1 FROM events e JOIN operations o ON o.id=e.operation_id
-                 WHERE e.op_id=t.tag AND o.undone_by IS NOT NULL
-               )
                AND s.state IN ('future','active')
              ORDER BY CASE s.state WHEN 'active' THEN 0 ELSE 1 END,s.seq LIMIT 1",
             params![issue.to_string(), exclude.map(|value| value.to_string())],
@@ -1438,6 +1489,7 @@ fn apply_sprint_delete(transaction: &Transaction<'_>, operation: &Op) -> AppResu
         |row| {
             Ok(StoredSprint {
                 id,
+                seq: Some(seq),
                 project: row.get(0)?,
                 name: row.get(1)?,
                 state: row.get(2)?,
@@ -1510,10 +1562,6 @@ fn materialize_sprint_members(transaction: &Transaction<'_>, sprint: EntityUid) 
             "SELECT t.issue_uid,t.tag,t.removed,i.key FROM sprint_member_tags t
              LEFT JOIN issues i ON i.uid=t.issue_uid
              WHERE t.sprint_uid=?1
-               AND NOT EXISTS(
-                 SELECT 1 FROM events e JOIN operations o ON o.id=e.operation_id
-                 WHERE e.op_id=t.tag AND o.undone_by IS NOT NULL
-               )
              ORDER BY t.tag",
         )?;
         statement
@@ -1529,10 +1577,22 @@ fn materialize_sprint_members(transaction: &Transaction<'_>, sprint: EntityUid) 
     };
     for (_issue_uid, tag, removed, key) in rows {
         let Some(key) = key else { continue };
-        transaction.execute(
-            "INSERT OR IGNORE INTO sprint_issues(sprint_id,issue_key,added_at,removed_at,tag) VALUES (?1,?2,'1970-01-01T00:00:00.000Z',?3,?4)",
-            params![sprint_id, key, removed.as_deref().map(hlc_wall_timestamp).transpose()?, tag],
-        )?;
+        if let Some(removed) = removed {
+            if sprint_member_is_retracted(transaction, &tag)? {
+                transaction.execute("DELETE FROM sprint_issues WHERE tag=?1", [&tag])?;
+            } else {
+                transaction.execute(
+                    "UPDATE sprint_issues SET removed_at=?2 WHERE tag=?1 AND removed_at IS NULL",
+                    params![tag, hlc_wall_timestamp(&removed)?],
+                )?;
+            }
+        } else {
+            transaction.execute(
+                "INSERT OR IGNORE INTO sprint_issues(sprint_id,issue_key,added_at,removed_at,tag)
+                 VALUES (?1,?2,'1970-01-01T00:00:00.000Z',NULL,?3)",
+                params![sprint_id, key, tag],
+            )?;
+        }
     }
     Ok(())
 }
