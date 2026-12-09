@@ -1,0 +1,356 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use thiserror::Error;
+
+use super::{EntityUid, Hlc, OpId, ReplicaId};
+
+pub const OP_FORMAT_VERSION: u64 = 1;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Operation {
+    IssueCreate {
+        project: String,
+        seq: u64,
+        fields: BTreeMap<String, Value>,
+    },
+    IssueSet {
+        fields: BTreeMap<String, Value>,
+    },
+    IssueRekey {
+        seq: u64,
+    },
+    LabelAdd {
+        label: String,
+    },
+    LabelRemove {
+        label: String,
+        tags: BTreeSet<OpId>,
+    },
+    CommentAdd {
+        issue: EntityUid,
+        body: String,
+    },
+    CommentEdit {
+        body: String,
+    },
+    CommentDelete,
+    LinkAdd {
+        link_type: String,
+        link: EntityUid,
+    },
+    LinkRemove {
+        link_type: String,
+        link: EntityUid,
+        tags: BTreeSet<OpId>,
+    },
+    SprintCreate {
+        project: String,
+        seq: u64,
+        fields: BTreeMap<String, Value>,
+    },
+    SprintSet {
+        fields: BTreeMap<String, Value>,
+    },
+    SprintDelete,
+    SprintMemberAdd {
+        issue: EntityUid,
+    },
+    SprintMemberRemove {
+        issue: EntityUid,
+        tags: BTreeSet<OpId>,
+    },
+    ViewPut {
+        definition: Value,
+    },
+    ViewDelete,
+    RecurPut {
+        definition: Value,
+    },
+    RecurDelete,
+    RecurOccur {
+        date: String,
+        issue: EntityUid,
+    },
+    ProjectSet {
+        fields: BTreeMap<String, Value>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Op {
+    pub id: OpId,
+    pub hlc: Hlc,
+    pub action: Operation,
+    pub target: EntityUid,
+    pub group: OpId,
+    pub actor: String,
+    pub replica: ReplicaId,
+}
+
+#[derive(Debug, Error)]
+pub enum OpError {
+    #[error("invalid operation JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("unsupported operation version {0}")]
+    UnsupportedVersion(u64),
+    #[error("unknown operation type {0}")]
+    UnknownOp(String),
+    #[error("invalid data for {op}: {message}")]
+    InvalidData { op: String, message: String },
+}
+
+#[derive(Serialize)]
+struct WireOpRef<'a> {
+    v: u64,
+    id: OpId,
+    hlc: Hlc,
+    #[serde(rename = "op")]
+    kind: &'a str,
+    target: EntityUid,
+    data: BTreeMap<String, Value>,
+    group: OpId,
+    actor: &'a str,
+    replica: ReplicaId,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireOp {
+    v: u64,
+    id: OpId,
+    hlc: Hlc,
+    #[serde(rename = "op")]
+    kind: String,
+    target: EntityUid,
+    data: BTreeMap<String, Value>,
+    group: OpId,
+    actor: String,
+    replica: ReplicaId,
+}
+
+impl Op {
+    pub fn to_json_line(&self) -> String {
+        let (kind, data) = self.action.to_wire();
+        let wire = WireOpRef {
+            v: OP_FORMAT_VERSION,
+            id: self.id,
+            hlc: self.hlc,
+            kind,
+            target: self.target,
+            data,
+            group: self.group,
+            actor: &self.actor,
+            replica: self.replica,
+        };
+        let mut line = serde_json::to_string(&wire).expect("operation values are JSON serializable");
+        line.push('\n');
+        line
+    }
+
+    pub fn from_json_line(line: &str) -> Result<Self, OpError> {
+        let wire: WireOp = serde_json::from_str(line)?;
+        if wire.v != OP_FORMAT_VERSION {
+            return Err(OpError::UnsupportedVersion(wire.v));
+        }
+        let action = Operation::from_wire(&wire.kind, wire.data)?;
+        Ok(Self {
+            id: wire.id,
+            hlc: wire.hlc,
+            action,
+            target: wire.target,
+            group: wire.group,
+            actor: wire.actor,
+            replica: wire.replica,
+        })
+    }
+}
+
+impl Operation {
+    fn to_wire(&self) -> (&'static str, BTreeMap<String, Value>) {
+        let mut data = BTreeMap::new();
+        let kind = match self {
+            Self::IssueCreate { project, seq, fields } => {
+                data.clone_from(fields);
+                insert(&mut data, "project", project);
+                insert(&mut data, "seq", seq);
+                "issue.create"
+            }
+            Self::IssueSet { fields } => {
+                data.clone_from(fields);
+                "issue.set"
+            }
+            Self::IssueRekey { seq } => {
+                insert(&mut data, "seq", seq);
+                "issue.rekey"
+            }
+            Self::LabelAdd { label } => {
+                insert(&mut data, "label", label);
+                "label.add"
+            }
+            Self::LabelRemove { label, tags } => {
+                insert(&mut data, "label", label);
+                insert(&mut data, "tags", tags);
+                "label.remove"
+            }
+            Self::CommentAdd { issue, body } => {
+                insert(&mut data, "body", body);
+                insert(&mut data, "issue", issue);
+                "comment.add"
+            }
+            Self::CommentEdit { body } => {
+                insert(&mut data, "body", body);
+                "comment.edit"
+            }
+            Self::CommentDelete => "comment.delete",
+            Self::LinkAdd { link_type, link } => {
+                insert(&mut data, "link", link);
+                insert(&mut data, "link_type", link_type);
+                "link.add"
+            }
+            Self::LinkRemove { link_type, link, tags } => {
+                insert(&mut data, "link", link);
+                insert(&mut data, "link_type", link_type);
+                insert(&mut data, "tags", tags);
+                "link.remove"
+            }
+            Self::SprintCreate { project, seq, fields } => {
+                data.clone_from(fields);
+                insert(&mut data, "project", project);
+                insert(&mut data, "seq", seq);
+                "sprint.create"
+            }
+            Self::SprintSet { fields } => {
+                data.clone_from(fields);
+                "sprint.set"
+            }
+            Self::SprintDelete => "sprint.delete",
+            Self::SprintMemberAdd { issue } => {
+                insert(&mut data, "issue", issue);
+                "sprint.member.add"
+            }
+            Self::SprintMemberRemove { issue, tags } => {
+                insert(&mut data, "issue", issue);
+                insert(&mut data, "tags", tags);
+                "sprint.member.remove"
+            }
+            Self::ViewPut { definition } => {
+                insert(&mut data, "definition", definition);
+                "view.put"
+            }
+            Self::ViewDelete => "view.delete",
+            Self::RecurPut { definition } => {
+                insert(&mut data, "definition", definition);
+                "recur.put"
+            }
+            Self::RecurDelete => "recur.delete",
+            Self::RecurOccur { date, issue } => {
+                insert(&mut data, "date", date);
+                insert(&mut data, "issue", issue);
+                "recur.occur"
+            }
+            Self::ProjectSet { fields } => {
+                data.clone_from(fields);
+                "project.set"
+            }
+        };
+        (kind, data)
+    }
+
+    fn from_wire(kind: &str, mut data: BTreeMap<String, Value>) -> Result<Self, OpError> {
+        let operation = match kind {
+            "issue.create" => Self::IssueCreate {
+                project: take(kind, &mut data, "project")?,
+                seq: take(kind, &mut data, "seq")?,
+                fields: std::mem::take(&mut data),
+            },
+            "issue.set" => Self::IssueSet {
+                fields: std::mem::take(&mut data),
+            },
+            "issue.rekey" => Self::IssueRekey {
+                seq: take(kind, &mut data, "seq")?,
+            },
+            "label.add" => Self::LabelAdd {
+                label: take(kind, &mut data, "label")?,
+            },
+            "label.remove" => Self::LabelRemove {
+                label: take(kind, &mut data, "label")?,
+                tags: take(kind, &mut data, "tags")?,
+            },
+            "comment.add" => Self::CommentAdd {
+                issue: take(kind, &mut data, "issue")?,
+                body: take(kind, &mut data, "body")?,
+            },
+            "comment.edit" => Self::CommentEdit {
+                body: take(kind, &mut data, "body")?,
+            },
+            "comment.delete" => Self::CommentDelete,
+            "link.add" => Self::LinkAdd {
+                link_type: take(kind, &mut data, "link_type")?,
+                link: take(kind, &mut data, "link")?,
+            },
+            "link.remove" => Self::LinkRemove {
+                link_type: take(kind, &mut data, "link_type")?,
+                link: take(kind, &mut data, "link")?,
+                tags: take(kind, &mut data, "tags")?,
+            },
+            "sprint.create" => Self::SprintCreate {
+                project: take(kind, &mut data, "project")?,
+                seq: take(kind, &mut data, "seq")?,
+                fields: std::mem::take(&mut data),
+            },
+            "sprint.set" => Self::SprintSet {
+                fields: std::mem::take(&mut data),
+            },
+            "sprint.delete" => Self::SprintDelete,
+            "sprint.member.add" => Self::SprintMemberAdd {
+                issue: take(kind, &mut data, "issue")?,
+            },
+            "sprint.member.remove" => Self::SprintMemberRemove {
+                issue: take(kind, &mut data, "issue")?,
+                tags: take(kind, &mut data, "tags")?,
+            },
+            "view.put" => Self::ViewPut {
+                definition: take(kind, &mut data, "definition")?,
+            },
+            "view.delete" => Self::ViewDelete,
+            "recur.put" => Self::RecurPut {
+                definition: take(kind, &mut data, "definition")?,
+            },
+            "recur.delete" => Self::RecurDelete,
+            "recur.occur" => Self::RecurOccur {
+                date: take(kind, &mut data, "date")?,
+                issue: take(kind, &mut data, "issue")?,
+            },
+            "project.set" => Self::ProjectSet {
+                fields: std::mem::take(&mut data),
+            },
+            _ => return Err(OpError::UnknownOp(kind.to_owned())),
+        };
+        if !data.is_empty() && !matches!(operation, Self::IssueCreate { .. } | Self::SprintCreate { .. }) {
+            return Err(invalid_data(kind, format!("unexpected keys: {:?}", data.keys())));
+        }
+        Ok(operation)
+    }
+}
+
+fn insert<T: Serialize>(data: &mut BTreeMap<String, Value>, key: &str, value: T) {
+    data.insert(
+        key.to_owned(),
+        serde_json::to_value(value).expect("operation values are JSON serializable"),
+    );
+}
+
+fn take<T: DeserializeOwned>(kind: &str, data: &mut BTreeMap<String, Value>, key: &str) -> Result<T, OpError> {
+    let value = data.remove(key).ok_or_else(|| invalid_data(kind, format!("missing key {key}")))?;
+    serde_json::from_value(value).map_err(|error| invalid_data(kind, format!("invalid key {key}: {error}")))
+}
+
+fn invalid_data(kind: &str, message: String) -> OpError {
+    OpError::InvalidData {
+        op: kind.to_owned(),
+        message,
+    }
+}

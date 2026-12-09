@@ -42,6 +42,10 @@ mod sprint_membership;
 mod sprint_query;
 mod stats;
 mod support;
+mod sync_convergence;
+mod sync_hlc;
+mod sync_model;
+mod sync_op;
 mod transition;
 mod tree;
 #[cfg(unix)]
