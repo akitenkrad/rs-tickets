@@ -10,6 +10,7 @@ use crate::error::AppResult;
 pub mod issues;
 pub mod migrate;
 pub mod operations;
+mod oplog;
 pub mod paths;
 pub mod projects;
 pub mod query;
@@ -27,6 +28,7 @@ pub use sync_metadata::ensure_sync_metadata;
 pub struct Store {
     path: PathBuf,
     connection: Connection,
+    sink: Box<dyn crate::sync::OpSink>,
 }
 
 impl Store {
@@ -50,9 +52,14 @@ impl Store {
             )?;
         }
         migrate::migrate(&mut connection)?;
+        let sink: Box<dyn crate::sync::OpSink> = match std::env::var_os("RS_TICKETS_OPLOG") {
+            Some(path) => Box::new(crate::sync::FileSink::open(Path::new(&path))?),
+            None => Box::new(crate::sync::NoopSink),
+        };
         Ok(Self {
             path: path.to_owned(),
             connection,
+            sink,
         })
     }
 

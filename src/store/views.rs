@@ -1,14 +1,16 @@
 //! Persistent named views and their undo event snapshots.
 
-use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
+use rusqlite::{params, OptionalExtension as _, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
-use crate::views::{ViewDefinition, summary};
+use crate::sync::{EntityUid, Operation};
+use crate::views::{summary, ViewDefinition};
 
+use super::oplog::{append_apply_commit, OpGroup};
 use super::Store;
-use super::operations::insert_operation;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct StoredView {
@@ -99,9 +101,8 @@ impl Store {
         validate_name(name)?;
         definition.validate()?;
         let project = self.resolve_project_key(project)?;
-        let definition_json = serde_json::to_string(definition)?;
-        let now = clock::format_timestamp(clock::now()?);
-        let transaction = self.connection_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = clock::now()?;
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let existing = transaction
             .query_row(
                 "SELECT id, project_key, name, definition, created_at, updated_at
@@ -110,48 +111,33 @@ impl Store {
                 stored_view_from_row,
             )
             .optional()?;
-        let (kind, old_snapshot, id) = if let Some(existing) = existing {
+        let uid = if let Some(existing) = existing {
             if !overwrite {
                 return Err(AppError::Invalid(format!("view {name} already exists; add --yes to overwrite")));
             }
-            let id = existing.id;
-            let old = snapshot_json(&existing)?;
-            transaction.execute(
-                "UPDATE views SET definition = ?3, updated_at = ?4 WHERE project_key = ?1 AND name = ?2",
-                params![project, name, definition_json, now],
-            )?;
-            ("view_overwrite", Some(old), id)
+            view_uid(&transaction, existing.id)?
         } else {
-            transaction.execute(
-                "INSERT INTO views(project_key, name, definition, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
-                params![project, name, definition_json, now],
-            )?;
-            ("view_save", None, transaction.last_insert_rowid())
+            let mut generator = crate::sync::SystemUlidGenerator;
+            EntityUid::generate(&mut generator)
         };
-        let stored = transaction.query_row(
-            "SELECT id, project_key, name, definition, created_at, updated_at FROM views WHERE id = ?1",
-            [id],
-            stored_view_from_row,
-        )?;
-        let new_snapshot = snapshot_json(&stored)?;
-        record_view_operation(
-            &transaction,
-            &now,
-            actor,
-            kind,
-            &format!("{} {project} {name}", if kind == "view_save" { "view save" } else { "view overwrite" }),
-            id,
-            (old_snapshot.as_deref(), Some(&new_snapshot)),
-        )?;
-        transaction.commit()?;
-        parse_row(stored)
+        let project_uid = project_uid(&transaction, &project)?;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        group.push(
+            uid,
+            Operation::ViewPut {
+                definition: json!({"project":project_uid,"name":name,"definition":definition}),
+            },
+        );
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        self.view(&project, name)
     }
 
     pub fn rename_view(&mut self, project: &str, old: &str, new: &str, actor: &str) -> AppResult<StoredView> {
         validate_name(new)?;
         let project = self.resolve_project_key(project)?;
-        let now = clock::format_timestamp(clock::now()?);
-        let transaction = self.connection_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = clock::now()?;
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old_row = transaction
             .query_row(
                 "SELECT id, project_key, name, definition, created_at, updated_at FROM views WHERE project_key = ?1 AND name = ?2",
@@ -169,32 +155,25 @@ impl Store {
         {
             return Err(AppError::Invalid(format!("view {new} already exists")));
         }
-        transaction.execute(
-            "UPDATE views SET name = ?3, updated_at = ?4 WHERE project_key = ?1 AND name = ?2",
-            params![project, old, new, now],
-        )?;
-        let new_row = transaction.query_row(
-            "SELECT id, project_key, name, definition, created_at, updated_at FROM views WHERE id = ?1",
-            [old_row.id],
-            stored_view_from_row,
-        )?;
-        record_view_operation(
-            &transaction,
-            &now,
-            actor,
-            "view_rename",
-            &format!("view rename {project} {old} → {new}"),
-            old_row.id,
-            (Some(&snapshot_json(&old_row)?), Some(&snapshot_json(&new_row)?)),
-        )?;
-        transaction.commit()?;
-        parse_row(new_row)
+        let uid = view_uid(&transaction, old_row.id)?;
+        let definition = definition_value(&old_row.definition)?;
+        let project_uid = project_uid(&transaction, &project)?;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        group.push(
+            uid,
+            Operation::ViewPut {
+                definition: json!({"project":project_uid,"name":new,"definition":definition}),
+            },
+        );
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        self.view(&project, new)
     }
 
     pub fn delete_view(&mut self, project: &str, name: &str, actor: &str) -> AppResult<StoredView> {
         let project = self.resolve_project_key(project)?;
-        let now = clock::format_timestamp(clock::now()?);
-        let transaction = self.connection_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = clock::now()?;
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let row = transaction
             .query_row(
                 "SELECT id, project_key, name, definition, created_at, updated_at FROM views WHERE project_key = ?1 AND name = ?2",
@@ -203,17 +182,11 @@ impl Store {
             )
             .optional()?
             .ok_or_else(|| AppError::NotFound(format!("view {name}")))?;
-        transaction.execute("DELETE FROM views WHERE id = ?1", [row.id])?;
-        record_view_operation(
-            &transaction,
-            &now,
-            actor,
-            "view_delete",
-            &format!("view delete {project} {name}"),
-            row.id,
-            (Some(&snapshot_json(&row)?), None),
-        )?;
-        transaction.commit()?;
+        let uid = view_uid(&transaction, row.id)?;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        group.push(uid, Operation::ViewDelete);
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         parse_row(row)
     }
 }
@@ -253,7 +226,7 @@ fn parse_rows(rows: Vec<RawStoredView>) -> AppResult<Vec<StoredView>> {
 }
 
 fn parse_row(row: RawStoredView) -> AppResult<StoredView> {
-    let definition: ViewDefinition = serde_json::from_str(&row.definition)?;
+    let definition: ViewDefinition = serde_json::from_value(definition_value(&row.definition)?)?;
     definition.validate()?;
     Ok(StoredView {
         id: row.id,
@@ -265,34 +238,23 @@ fn parse_row(row: RawStoredView) -> AppResult<StoredView> {
     })
 }
 
-fn snapshot_json(row: &RawStoredView) -> AppResult<String> {
-    Ok(serde_json::to_string(&StoredViewSnapshot {
-        id: row.id,
-        project: row.project.clone(),
-        name: row.name.clone(),
-        definition: row.definition.clone(),
-        created: row.created.clone(),
-        updated: row.updated.clone(),
-    })?)
+fn definition_value(value: &str) -> AppResult<Value> {
+    let value: Value = serde_json::from_str(value)?;
+    Ok(value.get("definition").cloned().unwrap_or(value))
 }
 
-fn record_view_operation(
-    transaction: &rusqlite::Transaction<'_>,
-    now: &str,
-    actor: &str,
-    kind: &str,
-    summary: &str,
-    id: i64,
-    snapshots: (Option<&str>, Option<&str>),
-) -> AppResult<()> {
-    let (old, new) = snapshots;
-    let operation_id = insert_operation(transaction, now, actor, kind, summary)?;
-    transaction.execute(
-        "INSERT INTO events(at, actor, kind, field, old_value, new_value, operation_id)
-         VALUES (?1, ?2, 'view_snapshot', ?3, ?4, ?5, ?6)",
-        params![now, actor, id.to_string(), old, new, operation_id],
-    )?;
-    Ok(())
+fn project_uid(connection: &rusqlite::Connection, project: &str) -> AppResult<EntityUid> {
+    let value: String = connection.query_row("SELECT uid FROM projects WHERE key=?1", [project], |row| row.get(0))?;
+    value
+        .parse()
+        .map_err(|error| AppError::Internal(format!("invalid project uid {value}: {error}")))
+}
+
+fn view_uid(connection: &rusqlite::Connection, id: i64) -> AppResult<EntityUid> {
+    let value: String = connection.query_row("SELECT uid FROM views WHERE id=?1", [id], |row| row.get(0))?;
+    value
+        .parse()
+        .map_err(|error| AppError::Internal(format!("invalid view uid {value}: {error}")))
 }
 
 fn validate_name(name: &str) -> AppResult<()> {

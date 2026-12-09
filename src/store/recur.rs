@@ -3,17 +3,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike as _, Days, Duration, NaiveDate};
-use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params};
+use rusqlite::{params, OptionalExtension as _, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
 use crate::model;
+use crate::sync::{EntityUid, Operation};
 
-use super::Store;
-use super::issues::{RequiredValues, validate_hierarchy, validate_required};
-use super::operations::insert_operation;
+use super::issues::{validate_hierarchy, validate_required, RequiredValues};
+use super::oplog::{append_apply_commit, OpGroup};
 use super::projects::{ensure_project, resolve_issue_type};
+use super::Store;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RecurRule {
@@ -150,17 +152,17 @@ pub struct RecurRunView {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct StoredOccurrence {
-    rule_id: i64,
-    occurrence_date: String,
-    seq: i64,
-    issue_key: String,
-    created_at: String,
+    pub(crate) rule_id: i64,
+    pub(crate) occurrence_date: String,
+    pub(crate) seq: i64,
+    pub(crate) issue_key: String,
+    pub(crate) created_at: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct StoredRuleSnapshot {
-    rule: RecurRule,
-    occurrences: Vec<StoredOccurrence>,
+    pub(crate) rule: RecurRule,
+    pub(crate) occurrences: Vec<StoredOccurrence>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -187,9 +189,22 @@ impl Store {
         }
         let sample_due = add_days(first, duration - 1, "recurrence due date")?;
         model::validate_summary(&render_template(&input.summary_template, first, sample_due, 1, &input.frequency)?)?;
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_project(&transaction, &input.project)?;
+        if transaction
+            .query_row(
+                "SELECT 1 FROM recur_rules WHERE project_key=?1 AND name=?2",
+                params![input.project, input.name],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        {
+            return Err(AppError::Invalid(
+                "a recurrence rule with that name already exists in the project".to_owned(),
+            ));
+        }
         let (issue_type, hierarchy) = resolve_issue_type(&transaction, &input.project, &input.issue_type)?;
         validate_hierarchy(&transaction, &input.project, hierarchy, input.parent.as_deref())?;
         validate_required(
@@ -204,50 +219,35 @@ impl Store {
                 description: &input.description_template,
             },
         )?;
-        let labels = serde_json::to_string(&dedup_labels(input.labels))?;
-        transaction
-            .execute(
-                "INSERT INTO recur_rules(project_key, name, summary_template, issue_type, parent_key, priority, labels,
-             description_template, story_points, frequency, interval, weekday, month_day, duration_days, first_date,
-             until_date, horizon_days, paused, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 0, ?18, ?18)",
-                params![
-                    input.project,
-                    input.name,
-                    input.summary_template,
-                    issue_type,
-                    input.parent,
-                    input.priority,
-                    labels,
-                    input.description_template,
-                    input.story_points,
-                    input.frequency,
-                    input.interval,
-                    weekday,
-                    input.month_day,
-                    duration,
-                    input.first_date,
-                    input.until_date,
-                    input.horizon_days,
-                    now,
-                ],
-            )
-            .map_err(map_unique_rule)?;
-        let id = transaction.last_insert_rowid();
-        let snapshot = rule_snapshot(&transaction, id)?;
-        record_rule_operation(
-            &transaction,
-            &now,
-            actor,
-            "recur_add",
-            &format!("recur add {} {}", snapshot.rule.project, snapshot.rule.name),
-            None,
-            Some(&snapshot),
-        )?;
-        transaction.commit()?;
+        let labels = dedup_labels(input.labels);
+        let definition = recur_definition(
+            project_uid(&transaction, &input.project)?,
+            &input.name,
+            &input.summary_template,
+            &issue_type,
+            input.parent.as_deref().map(|key| issue_uid(&transaction, key)).transpose()?,
+            input.priority.as_deref(),
+            &labels,
+            &input.description_template,
+            input.story_points,
+            &input.frequency,
+            input.interval,
+            weekday,
+            input.month_day,
+            duration,
+            &input.first_date,
+            input.until_date.as_deref(),
+            input.horizon_days,
+            false,
+        );
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        let uid = group.new_entity();
+        group.push(uid, Operation::RecurPut { definition });
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(RecurRuleView {
             schema: "rs-tickets.recur-rule/v1",
-            rule: self.recur_rule_by_id(id)?,
+            rule: self.recur_rule(&input.project, &input.name)?,
         })
     }
 
@@ -343,9 +343,8 @@ impl Store {
         }
         let sample_due = add_days(first, duration - 1, "recurrence due date")?;
         model::validate_summary(&render_template(&candidate.summary_template, first, sample_due, 1, &candidate.frequency)?)?;
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let before = rule_snapshot(&transaction, old.id)?;
         let (issue_type, hierarchy) = resolve_issue_type(&transaction, &project, &candidate.issue_type)?;
         validate_hierarchy(&transaction, &project, hierarchy, candidate.parent.as_deref())?;
         validate_required(
@@ -360,41 +359,44 @@ impl Store {
                 description: &candidate.description_template,
             },
         )?;
-        transaction.execute(
-            "UPDATE recur_rules SET summary_template=?2, issue_type=?3, parent_key=?4, priority=?5, labels=?6,
-             description_template=?7, story_points=?8, frequency=?9, interval=?10, weekday=?11, month_day=?12,
-             duration_days=?13, first_date=?14, until_date=?15, horizon_days=?16, updated_at=?17 WHERE id=?1",
-            params![
-                old.id,
-                candidate.summary_template,
-                issue_type,
-                candidate.parent,
-                candidate.priority,
-                serde_json::to_string(&dedup_labels(candidate.labels))?,
-                candidate.description_template,
-                candidate.story_points,
-                candidate.frequency,
-                candidate.interval,
-                weekday,
-                candidate.month_day,
-                duration,
-                candidate.first_date,
-                candidate.until_date,
-                candidate.horizon_days,
-                now,
-            ],
-        )?;
-        let after = rule_snapshot(&transaction, old.id)?;
-        record_rule_operation(
-            &transaction,
-            &now,
-            actor,
-            "recur_edit",
-            &format!("recur edit {project} {name}"),
-            Some(&before),
-            Some(&after),
-        )?;
-        transaction.commit()?;
+        let labels = dedup_labels(candidate.labels);
+        let definition = recur_definition(
+            project_uid(&transaction, &project)?,
+            &candidate.name,
+            &candidate.summary_template,
+            &issue_type,
+            candidate.parent.as_deref().map(|key| issue_uid(&transaction, key)).transpose()?,
+            candidate.priority.as_deref(),
+            &labels,
+            &candidate.description_template,
+            candidate.story_points,
+            &candidate.frequency,
+            candidate.interval,
+            weekday,
+            candidate.month_day,
+            duration,
+            &candidate.first_date,
+            candidate.until_date.as_deref(),
+            candidate.horizon_days,
+            old.paused,
+        );
+        let stored_definition: Option<String> =
+            transaction.query_row("SELECT sync_definition FROM recur_rules WHERE id=?1", [old.id], |row| row.get(0))?;
+        if stored_definition
+            .as_deref()
+            .and_then(|value| serde_json::from_str::<Value>(value).ok())
+            .as_ref()
+            == Some(&definition)
+        {
+            return Ok(RecurRuleView {
+                schema: "rs-tickets.recur-rule/v1",
+                rule: old,
+            });
+        }
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        group.push(recur_uid(&transaction, old.id)?, Operation::RecurPut { definition });
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(RecurRuleView {
             schema: "rs-tickets.recur-rule/v1",
             rule: self.recur_rule_by_id(old.id)?,
@@ -410,25 +412,13 @@ impl Store {
                 rule,
             });
         }
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let before = rule_snapshot(&transaction, rule.id)?;
-        transaction.execute(
-            "UPDATE recur_rules SET paused=?2, updated_at=?3 WHERE id=?1",
-            params![rule.id, i64::from(paused), now],
-        )?;
-        let after = rule_snapshot(&transaction, rule.id)?;
-        let kind = if paused { "recur_pause" } else { "recur_resume" };
-        record_rule_operation(
-            &transaction,
-            &now,
-            actor,
-            kind,
-            &format!("{kind} {project} {name}"),
-            Some(&before),
-            Some(&after),
-        )?;
-        transaction.commit()?;
+        let definition = definition_for_rule(&transaction, &rule, paused)?;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        group.push(recur_uid(&transaction, rule.id)?, Operation::RecurPut { definition });
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(RecurRuleView {
             schema: "rs-tickets.recur-rule/v1",
             rule: self.recur_rule_by_id(rule.id)?,
@@ -446,20 +436,12 @@ impl Store {
                 removed: false,
             });
         }
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let before = rule_snapshot(&transaction, rule.id)?;
-        transaction.execute("DELETE FROM recur_rules WHERE id=?1", [rule.id])?;
-        record_rule_operation(
-            &transaction,
-            &now,
-            actor,
-            "recur_remove",
-            &format!("recur remove {project} {name}"),
-            Some(&before),
-            None,
-        )?;
-        transaction.commit()?;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        group.push(recur_uid(&transaction, rule.id)?, Operation::RecurDelete);
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(RecurRemovedView {
             schema: "rs-tickets.recur-removed/v1",
             project,
@@ -501,35 +483,64 @@ impl Store {
                 created,
             });
         }
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut created = Vec::new();
-        let mut operation_id = None;
+        let mut planned = Vec::new();
+        let mut next_by_project = BTreeMap::<String, i64>::new();
         for rule in &rules {
-            let planned = planned_occurrences(&transaction, rule, today)?;
-            for mut occurrence in planned {
-                let operation = match operation_id {
-                    Some(value) => value,
-                    None => {
-                        let value = insert_operation(&transaction, &now, actor, "recur_run", &format!("recur run {today}"))?;
-                        operation_id = Some(value);
-                        value
-                    }
-                };
-                occurrence.key = insert_occurrence_issue(&transaction, rule, &occurrence, &now, actor, operation)?;
-                transaction.execute(
-                    "INSERT INTO recur_occurrences(rule_id, occurrence_date, seq, issue_key, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![rule.id, occurrence.occurrence_date, occurrence.seq, occurrence.key, now],
-                )?;
-                transaction.execute(
-                    "INSERT INTO events(at, actor, issue_key, kind, field, old_value, new_value, operation_id)
-                     VALUES (?1, ?2, ?3, 'recur_occurrence_created', ?4, NULL, ?5, ?6)",
-                    params![now, actor, occurrence.key, rule.id.to_string(), occurrence.occurrence_date, operation],
-                )?;
-                created.push(occurrence);
+            let mut next = match next_by_project.get(&rule.project) {
+                Some(next) => *next,
+                None => transaction.query_row("SELECT next_seq FROM projects WHERE key=?1", [&rule.project], |row| row.get::<_, i64>(0))?,
+            };
+            for mut occurrence in planned_occurrences(&transaction, rule, today)? {
+                let (issue_type, description, status) = validate_occurrence_issue(&transaction, rule, &occurrence)?;
+                occurrence.key = format!("{}-{next}", rule.project);
+                planned.push((rule.clone(), occurrence, issue_type, description, status, next));
+                next += 1;
             }
+            next_by_project.insert(rule.project.clone(), next);
         }
-        transaction.commit()?;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        let mut created = Vec::with_capacity(planned.len());
+        for (rule, occurrence, issue_type, description, status, seq) in planned {
+            let issue = group.new_entity();
+            let mut fields = BTreeMap::<String, Value>::new();
+            fields.insert("issue_type".to_owned(), json!(issue_type));
+            fields.insert(
+                "parent".to_owned(),
+                json!(rule.parent.as_deref().map(|key| issue_uid(&transaction, key)).transpose()?),
+            );
+            fields.insert("summary".to_owned(), json!(occurrence.summary));
+            fields.insert("description".to_owned(), json!(description));
+            fields.insert("status".to_owned(), json!(status));
+            fields.insert("priority".to_owned(), json!(rule.priority));
+            fields.insert("start_date".to_owned(), json!(occurrence.start));
+            fields.insert("due_date".to_owned(), json!(occurrence.due));
+            fields.insert("story_points".to_owned(), json!(rule.story_points));
+            fields.insert("resolved_at".to_owned(), Value::Null);
+            fields.insert("archived_at".to_owned(), Value::Null);
+            group.push(
+                issue,
+                Operation::IssueCreate {
+                    project: project_uid(&transaction, &rule.project)?.to_string(),
+                    seq: u64::try_from(seq).map_err(|_| AppError::Internal("negative project sequence".to_owned()))?,
+                    fields,
+                },
+            );
+            for label in &rule.labels {
+                group.push(issue, Operation::LabelAdd { label: label.clone() });
+            }
+            group.push(
+                recur_uid(&transaction, rule.id)?,
+                Operation::RecurOccur {
+                    date: occurrence.occurrence_date.clone(),
+                    issue,
+                },
+            );
+            created.push(occurrence);
+        }
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(RecurRunView {
             schema: "rs-tickets.recur-run/v1",
             today: today.to_string(),
@@ -629,6 +640,117 @@ fn dedup_labels(labels: Vec<String>) -> Vec<String> {
     labels.into_iter().collect::<BTreeSet<_>>().into_iter().collect()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn recur_definition(
+    project: EntityUid,
+    name: &str,
+    summary_template: &str,
+    issue_type: &str,
+    parent: Option<EntityUid>,
+    priority: Option<&str>,
+    labels: &[String],
+    description_template: &str,
+    story_points: Option<f64>,
+    frequency: &str,
+    interval: i64,
+    weekday: Option<u32>,
+    month_day: Option<u32>,
+    duration_days: i64,
+    first_date: &str,
+    until_date: Option<&str>,
+    horizon_days: i64,
+    paused: bool,
+) -> Value {
+    json!({
+        "project": project,
+        "name": name,
+        "summary_template": summary_template,
+        "issue_type": issue_type,
+        "parent": parent,
+        "priority": priority,
+        "labels": labels,
+        "description_template": description_template,
+        "story_points": story_points,
+        "frequency": frequency,
+        "interval": interval,
+        "weekday": weekday,
+        "month_day": month_day,
+        "duration_days": duration_days,
+        "first_date": first_date,
+        "until_date": until_date,
+        "horizon_days": horizon_days,
+        "paused": paused,
+    })
+}
+
+fn definition_for_rule(connection: &rusqlite::Connection, rule: &RecurRule, paused: bool) -> AppResult<Value> {
+    Ok(recur_definition(
+        project_uid(connection, &rule.project)?,
+        &rule.name,
+        &rule.summary_template,
+        &rule.issue_type,
+        rule.parent.as_deref().map(|key| issue_uid(connection, key)).transpose()?,
+        rule.priority.as_deref(),
+        &rule.labels,
+        &rule.description_template,
+        rule.story_points,
+        &rule.frequency,
+        rule.interval,
+        rule.weekday,
+        rule.month_day,
+        rule.duration_days,
+        &rule.first_date,
+        rule.until_date.as_deref(),
+        rule.horizon_days,
+        paused,
+    ))
+}
+
+pub(crate) fn renamed_issue_type_definitions(
+    connection: &rusqlite::Connection,
+    project: &str,
+    old: &str,
+    new: &str,
+) -> AppResult<Vec<(EntityUid, Value)>> {
+    select_rules(connection, Some(project), None)?
+        .into_iter()
+        .filter(|rule| rule.issue_type == old)
+        .map(|rule| {
+            let uid = recur_uid(connection, rule.id)?;
+            let mut definition = definition_for_rule(connection, &rule, rule.paused)?;
+            definition["issue_type"] = Value::String(new.to_owned());
+            Ok((uid, definition))
+        })
+        .collect()
+}
+
+fn project_uid(connection: &rusqlite::Connection, project: &str) -> AppResult<EntityUid> {
+    parse_entity_uid(
+        connection.query_row("SELECT uid FROM projects WHERE key=?1", [project], |row| row.get(0))?,
+        "project",
+    )
+}
+
+fn issue_uid(connection: &rusqlite::Connection, key: &str) -> AppResult<EntityUid> {
+    parse_entity_uid(
+        connection.query_row("SELECT uid FROM issues WHERE key=?1", [key], |row| row.get(0))?,
+        "issue",
+    )
+}
+
+fn recur_uid(connection: &rusqlite::Connection, id: i64) -> AppResult<EntityUid> {
+    parse_entity_uid(
+        connection.query_row("SELECT uid FROM recur_rules WHERE id=?1", [id], |row| row.get(0))?,
+        "recurrence rule",
+    )
+}
+
+fn parse_entity_uid(value: String, kind: &str) -> AppResult<EntityUid> {
+    value
+        .parse()
+        .map_err(|error| AppError::Internal(format!("invalid {kind} uid {value}: {error}")))
+}
+
 fn select_rules(connection: &rusqlite::Connection, project: Option<&str>, name: Option<&str>) -> AppResult<Vec<RecurRule>> {
     let mut statement = connection.prepare(
         "SELECT id, project_key, name, summary_template, issue_type, parent_key, priority, labels,
@@ -682,14 +804,6 @@ fn rule_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RecurRule> {
         created: row.get(19)?,
         updated: row.get(20)?,
     })
-}
-
-fn map_unique_rule(error: rusqlite::Error) -> AppError {
-    if matches!(&error, rusqlite::Error::SqliteFailure(_, Some(message)) if message.contains("recur_rules.project_key, recur_rules.name")) {
-        AppError::Invalid("a recurrence rule with that name already exists in the project".to_owned())
-    } else {
-        AppError::Database(error)
-    }
 }
 
 fn scheduled_dates(rule: &RecurRule, from: NaiveDate, through: Option<NaiveDate>, limit: Option<usize>) -> AppResult<Vec<ScheduledDate>> {
@@ -849,54 +963,6 @@ fn preview(rule: &RecurRule, scheduled: ScheduledDate) -> AppResult<RecurPreview
     })
 }
 
-fn insert_occurrence_issue(
-    transaction: &Transaction<'_>,
-    rule: &RecurRule,
-    occurrence: &CreatedOccurrence,
-    now: &str,
-    actor: &str,
-    operation_id: i64,
-) -> AppResult<String> {
-    let (issue_type, description, status) = validate_occurrence_issue(transaction, rule, occurrence)?;
-    let issue_seq: i64 = transaction.query_row("SELECT next_seq FROM projects WHERE key=?1", [&rule.project], |row| row.get(0))?;
-    let key = format!("{}-{issue_seq}", rule.project);
-    transaction.execute("UPDATE projects SET next_seq=next_seq+1 WHERE key=?1", [&rule.project])?;
-    transaction.execute(
-        "INSERT INTO issues(key, project_key, seq, issue_type, parent_key, summary, description_md, status, priority,
-         start_date, due_date, story_points, created_at, updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13)",
-        params![
-            key,
-            rule.project,
-            issue_seq,
-            issue_type,
-            rule.parent,
-            occurrence.summary,
-            description,
-            status,
-            rule.priority,
-            occurrence.start,
-            occurrence.due,
-            rule.story_points,
-            now,
-        ],
-    )?;
-    for label in &rule.labels {
-        transaction.execute("INSERT INTO labels(issue_key,label) VALUES (?1,?2)", params![key, label])?;
-    }
-    transaction.execute(
-        "INSERT INTO events(at, actor, issue_key, kind, new_value, operation_id) VALUES (?1,?2,?3,'created',?4,?5)",
-        params![now, actor, key, occurrence.summary, operation_id],
-    )?;
-    if let Some(parent) = rule.parent.as_deref() {
-        transaction.execute(
-            "INSERT INTO events(at, actor, issue_key, kind, operation_id) VALUES (?1,?2,?3,'issue_touched',?4)",
-            params![now, actor, parent, operation_id],
-        )?;
-    }
-    Ok(key)
-}
-
 fn validate_occurrence_issue(
     connection: &rusqlite::Connection,
     rule: &RecurRule,
@@ -985,11 +1051,11 @@ fn validate_placeholder(value: &str) -> AppResult<()> {
     if matches!(value, "week" | "year" | "date" | "start" | "due" | "month" | "n") {
         return Ok(());
     }
-    if let Some(width) = value.strip_prefix("n:0")
-        && !width.is_empty()
-        && width.chars().all(|character| character.is_ascii_digit())
-        && width.parse::<usize>().is_ok_and(|value| value > 0 && value <= 100)
-    {
+    if value.strip_prefix("n:0").is_some_and(|width| {
+        !width.is_empty()
+            && width.chars().all(|character| character.is_ascii_digit())
+            && width.parse::<usize>().is_ok_and(|value| value > 0 && value <= 100)
+    }) {
         return Ok(());
     }
     Err(AppError::Invalid(format!("unknown template placeholder {{{value}}}")))
@@ -1046,54 +1112,6 @@ fn schedule_words(rule: &RecurRule) -> String {
         "monthly" => format!("every {} month(s) on day {}", rule.interval, rule.month_day.unwrap_or(1)),
         _ => rule.frequency.clone(),
     }
-}
-
-fn rule_snapshot(connection: &rusqlite::Connection, id: i64) -> AppResult<StoredRuleSnapshot> {
-    let rule = rule_by_id(connection, id)?.ok_or_else(|| AppError::NotFound(format!("recurrence rule {id}")))?;
-    let mut statement = connection
-        .prepare("SELECT rule_id, occurrence_date, seq, issue_key, created_at FROM recur_occurrences WHERE rule_id=?1 ORDER BY occurrence_date")?;
-    let occurrences = statement
-        .query_map([id], |row| {
-            Ok(StoredOccurrence {
-                rule_id: row.get(0)?,
-                occurrence_date: row.get(1)?,
-                seq: row.get(2)?,
-                issue_key: row.get(3)?,
-                created_at: row.get(4)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(StoredRuleSnapshot { rule, occurrences })
-}
-
-fn record_rule_operation(
-    transaction: &Transaction<'_>,
-    now: &str,
-    actor: &str,
-    kind: &str,
-    summary: &str,
-    old: Option<&StoredRuleSnapshot>,
-    new: Option<&StoredRuleSnapshot>,
-) -> AppResult<()> {
-    let operation_id = insert_operation(transaction, now, actor, kind, summary)?;
-    let id = old
-        .or(new)
-        .ok_or_else(|| AppError::Internal("recurrence snapshot event has no state".to_owned()))?
-        .rule
-        .id;
-    transaction.execute(
-        "INSERT INTO events(at, actor, kind, field, old_value, new_value, operation_id)
-         VALUES (?1,?2,'recur_rule_snapshot',?3,?4,?5,?6)",
-        params![
-            now,
-            actor,
-            id.to_string(),
-            old.map(serde_json::to_string).transpose()?,
-            new.map(serde_json::to_string).transpose()?,
-            operation_id,
-        ],
-    )?;
-    Ok(())
 }
 
 pub(crate) fn restore_rule_snapshot(transaction: &Transaction<'_>, value: Option<&str>, id: i64) -> AppResult<()> {

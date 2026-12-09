@@ -46,6 +46,7 @@ mod sync_convergence;
 mod sync_hlc;
 mod sync_model;
 mod sync_op;
+mod sync_oplog_rebuild;
 mod sync_sqlite_equivalence;
 mod transition;
 mod tree;

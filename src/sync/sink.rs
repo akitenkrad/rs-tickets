@@ -8,7 +8,7 @@ use crate::error::AppResult;
 
 use super::Op;
 
-pub trait OpSink {
+pub trait OpSink: Send {
     fn append_group(&mut self, operations: &[Op]) -> AppResult<()>;
 }
 

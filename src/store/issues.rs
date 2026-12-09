@@ -1,19 +1,21 @@
 //! Issue, comment, link, and workflow persistence.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
+use rusqlite::{params, Connection, OptionalExtension as _, Transaction, TransactionBehavior};
 use serde::Serialize;
+use serde_json::{json, Value};
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
 use crate::markdown::notes::extract_note_links;
 use crate::model::{self, LinkType, REQUIRED_FIELD_ORDER};
+use crate::sync::{EntityUid, OpId, Operation};
 
-use super::Store;
-use super::operations::{StoredLink, insert_operation};
+use super::oplog::{append_apply_commit, OpGroup};
 use super::projects::{ensure_project, resolve_issue_type, status};
-use super::sprints::{SprintReference, issue_sprints};
+use super::sprints::{issue_sprints, SprintReference};
+use super::Store;
 
 #[derive(Debug)]
 pub struct CreateIssueInput {
@@ -164,7 +166,7 @@ impl Store {
         for label in &input.labels {
             model::validate_label(label)?;
         }
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_project(&transaction, &input.project)?;
         let (issue_type, hierarchy) = resolve_issue_type(&transaction, &input.project, &input.issue_type)?;
@@ -191,43 +193,48 @@ impl Store {
             .ok_or_else(|| AppError::Workflow(format!("project {} has no new status", input.project)))?;
         let seq: i64 = transaction.query_row("SELECT next_seq FROM projects WHERE key = ?1", [&input.project], |row| row.get(0))?;
         let key = format!("{}-{seq}", input.project);
-        let operation_id = insert_operation(&transaction, &now, actor, "create", &format!("create {key}"))?;
-        transaction.execute("UPDATE projects SET next_seq = next_seq + 1 WHERE key = ?1", [&input.project])?;
-        transaction.execute(
-            "INSERT INTO issues(key, project_key, seq, issue_type, parent_key, summary, description_md, status, priority, start_date, due_date, story_points, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
-            params![
-                &key,
-                input.project,
-                seq,
-                issue_type,
-                input.parent,
-                input.summary,
-                input.description,
-                initial_status,
-                input.priority,
-                input.start,
-                input.due,
-                input.points,
-                now,
-            ],
-        )?;
+        let project_uid: EntityUid = transaction
+            .query_row("SELECT uid FROM projects WHERE key=?1", [&input.project], |row| row.get::<_, String>(0))?
+            .parse()
+            .map_err(|error| AppError::Internal(format!("invalid project uid: {error}")))?;
+        let parent_uid: Option<EntityUid> = input
+            .parent
+            .as_deref()
+            .map(|parent| {
+                transaction
+                    .query_row("SELECT uid FROM issues WHERE key=?1", [parent], |row| row.get::<_, String>(0))?
+                    .parse()
+                    .map_err(|error| AppError::Internal(format!("invalid parent uid: {error}")))
+            })
+            .transpose()?;
+        let mut fields = BTreeMap::<String, Value>::new();
+        fields.insert("issue_type".to_owned(), json!(issue_type));
+        fields.insert("parent".to_owned(), json!(parent_uid));
+        fields.insert("summary".to_owned(), json!(input.summary));
+        fields.insert("description".to_owned(), json!(input.description));
+        fields.insert("status".to_owned(), json!(initial_status));
+        fields.insert("priority".to_owned(), json!(input.priority));
+        fields.insert("start_date".to_owned(), json!(input.start));
+        fields.insert("due_date".to_owned(), json!(input.due));
+        fields.insert("story_points".to_owned(), json!(input.points));
+        fields.insert("resolved_at".to_owned(), Value::Null);
+        fields.insert("archived_at".to_owned(), Value::Null);
         let labels = input.labels.into_iter().collect::<BTreeSet<_>>();
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        let issue_uid = group.new_entity();
+        group.push(
+            issue_uid,
+            Operation::IssueCreate {
+                project: project_uid.to_string(),
+                seq: u64::try_from(seq).map_err(|_| AppError::Internal("negative project sequence".to_owned()))?,
+                fields,
+            },
+        );
         for label in labels {
-            transaction.execute("INSERT INTO labels(issue_key, label) VALUES (?1, ?2)", params![key, label])?;
+            group.push(issue_uid, Operation::LabelAdd { label });
         }
-        insert_event(
-            &transaction,
-            operation_id,
-            &now,
-            actor,
-            &key,
-            EventSpec::new("created").with_new(&input.summary),
-        )?;
-        if let Some(parent) = input.parent.as_deref() {
-            insert_event(&transaction, operation_id, &now, actor, parent, EventSpec::new("issue_touched"))?;
-        }
-        transaction.commit()?;
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.issue(&key, false, false)
     }
 
@@ -301,7 +308,7 @@ impl Store {
         for label in input.add_labels.iter().chain(&input.remove_labels) {
             model::validate_label(label)?;
         }
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old = raw_issue(&transaction, &key)?;
         check_version(&old, input.if_version)?;
@@ -366,50 +373,48 @@ impl Store {
             transaction.commit()?;
             return self.issue(&key, false, false);
         }
-        let operation_id = insert_operation(&transaction, &now, actor, "edit", &format!("edit {key}"))?;
-        transaction.execute(
-            "UPDATE issues SET issue_type = ?2, parent_key = ?3, summary = ?4, description_md = ?5, priority = ?6,
-             start_date = ?7, due_date = ?8, story_points = ?9, updated_at = ?10, version = version + 1 WHERE key = ?1",
-            params![key, issue_type, parent, summary, description, priority, start, due, points, now],
-        )?;
-        for (field, old_value, new_value) in &changes {
-            insert_event(
-                &transaction,
-                operation_id,
-                &now,
-                actor,
-                &key,
-                EventSpec::new("field_changed")
-                    .with_field(field)
-                    .with_values(old_value.as_deref(), new_value.as_deref()),
-            )?;
+        let target_uid = issue_uid(&transaction, &key)?;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        if !changes.is_empty() {
+            let mut fields = BTreeMap::new();
+            for (field, _, _) in &changes {
+                let value = match *field {
+                    "summary" => json!(summary),
+                    "description" => json!(description),
+                    "issue_type" => json!(issue_type),
+                    "parent" => json!(parent.as_deref().map(|value| issue_uid(&transaction, value)).transpose()?),
+                    "priority" => json!(priority),
+                    "start_date" => json!(start),
+                    "due_date" => json!(due),
+                    "story_points" => json!(points),
+                    _ => continue,
+                };
+                fields.insert((*field).to_owned(), value);
+            }
+            group.push(target_uid, Operation::IssueSet { fields });
+        } else {
+            // Labels are edited by the issue edit command and therefore retain its local version bump.
+            group.push(
+                target_uid,
+                Operation::IssueSet {
+                    fields: BTreeMap::from([("$version".to_owned(), Value::Bool(true))]),
+                },
+            );
         }
-        for label in &added {
-            transaction.execute("INSERT INTO labels(issue_key, label) VALUES (?1, ?2)", params![key, label])?;
-            insert_event(
-                &transaction,
-                operation_id,
-                &now,
-                actor,
-                &key,
-                EventSpec::new("label_added").with_field("labels").with_new(label),
-            )?;
+        for label in added {
+            group.push(target_uid, Operation::LabelAdd { label });
         }
-        for label in &removed {
-            transaction.execute("DELETE FROM labels WHERE issue_key = ?1 AND label = ?2", params![key, label])?;
-            insert_event(
-                &transaction,
-                operation_id,
-                &now,
-                actor,
-                &key,
-                EventSpec::new("label_removed").with_field("labels").with_old(label),
-            )?;
+        for label in removed {
+            group.push(
+                target_uid,
+                Operation::LabelRemove {
+                    tags: active_label_tags(&transaction, target_uid, &label)?,
+                    label,
+                },
+            );
         }
-        for parent_key in [old.parent.as_deref(), parent.as_deref()].into_iter().flatten().collect::<BTreeSet<_>>() {
-            insert_event(&transaction, operation_id, &now, actor, parent_key, EventSpec::new("issue_touched"))?;
-        }
-        transaction.commit()?;
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.issue(&key, false, false)
     }
 
@@ -455,16 +460,18 @@ impl Store {
     }
 
     pub fn transition_issue(&mut self, key: &str, requested_status: &str, if_version: Option<i64>, actor: &str) -> AppResult<IssueView> {
-        let now = clock::format_timestamp(clock::now()?);
+        let now_value = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let key = resolve_issue_key(&transaction, key)?;
         let plan = plan_transition(&transaction, &key, requested_status, if_version)?;
         if plan.new_status != plan.old.status {
-            let summary = format!("transition {} → {}", plan.old.key, plan.new_status);
-            let operation_id = insert_operation(&transaction, &now, actor, "transition", &summary)?;
-            apply_transition(&transaction, plan, operation_id, &now, actor)?;
+            let mut group = OpGroup::new(&transaction, actor, now_value)?;
+            push_transition(&transaction, &mut group, plan, now_value)?;
+            let operations = group.finish();
+            append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        } else {
+            transaction.commit()?;
         }
-        transaction.commit()?;
         self.issue(&key, false, false)
     }
 
@@ -475,7 +482,7 @@ impl Store {
         if_version: Option<i64>,
         actor: &str,
     ) -> AppResult<(IssueView, Vec<String>)> {
-        let now = clock::format_timestamp(clock::now()?);
+        let now_value = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let key = resolve_issue_key(&transaction, key)?;
         let parent_plan = plan_transition(&transaction, &key, requested_status, if_version)?;
@@ -488,26 +495,16 @@ impl Store {
             transaction.commit()?;
             return Ok((self.issue(&key, false, false)?, Vec::new()));
         }
-        let summary = if descendants.is_empty() {
-            format!("transition {} → {}", parent_plan.old.key, parent_plan.new_status)
-        } else {
-            format!(
-                "transition {} → {} (+{} children)",
-                parent_plan.old.key,
-                parent_plan.new_status,
-                descendants.len()
-            )
-        };
-        let operation_id = insert_operation(&transaction, &now, actor, "transition", &summary)?;
+        let mut group = OpGroup::new(&transaction, actor, now_value)?;
         let mut completed_keys = Vec::with_capacity(descendants.len());
         for (descendant_key, _) in descendants {
             let plan = plan_transition(&transaction, &descendant_key, requested_status, None)?;
-            if apply_transition(&transaction, plan, operation_id, &now, actor)? {
-                completed_keys.push(descendant_key);
-            }
+            push_transition(&transaction, &mut group, plan, now_value)?;
+            completed_keys.push(descendant_key);
         }
-        apply_transition(&transaction, parent_plan, operation_id, &now, actor)?;
-        transaction.commit()?;
+        push_transition(&transaction, &mut group, parent_plan, now_value)?;
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok((self.issue(&key, false, false)?, completed_keys))
     }
 
@@ -517,18 +514,22 @@ impl Store {
 
     pub fn add_comment_if_version(&mut self, key: &str, body: &str, if_version: Option<i64>, actor: &str) -> AppResult<IssueView> {
         let key = self.resolve_issue_key(key)?;
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let issue = raw_issue(&transaction, &key)?;
         check_version(&issue, if_version)?;
-        let operation_id = insert_operation(&transaction, &now, actor, "comment", &format!("comment {key}"))?;
-        transaction.execute(
-            "INSERT INTO comments(issue_key, body_md, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
-            params![key, body, now],
-        )?;
-        let id = transaction.last_insert_rowid().to_string();
-        insert_event(&transaction, operation_id, &now, actor, &key, EventSpec::new("commented").with_new(&id))?;
-        transaction.commit()?;
+        let issue_uid = issue_uid(&transaction, &key)?;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        let comment_uid = group.new_entity();
+        group.push(
+            comment_uid,
+            Operation::CommentAdd {
+                issue: issue_uid,
+                body: body.to_owned(),
+            },
+        );
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.issue(&key, true, false)
     }
 
@@ -538,7 +539,7 @@ impl Store {
         if key == other {
             return Err(AppError::Invalid("an issue cannot link to itself".to_owned()));
         }
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let left = raw_issue(&transaction, &key)?;
         let right = raw_issue(&transaction, &other)?;
@@ -547,72 +548,29 @@ impl Store {
         } else {
             (&key, &other)
         };
-        let existing_created = transaction
-            .query_row(
-                "SELECT created_at FROM links WHERE link_type = ?1 AND source_key = ?2 AND target_key = ?3",
-                params![link_type.database_name(), source, target],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        let changed = if add {
-            transaction.execute(
-                "INSERT OR IGNORE INTO links(link_type, source_key, target_key, created_at) VALUES (?1, ?2, ?3, ?4)",
-                params![link_type.database_name(), source, target, now],
-            )?
-        } else {
-            transaction.execute(
-                "DELETE FROM links WHERE link_type = ?1 AND source_key = ?2 AND target_key = ?3",
-                params![link_type.database_name(), source, target],
-            )?
-        };
-        if changed > 0 {
-            let stored = StoredLink {
-                link_type: link_type.database_name().to_owned(),
-                source_key: source.to_owned(),
-                target_key: target.to_owned(),
-                created_at: existing_created.unwrap_or_else(|| now.clone()),
+        let source_uid = issue_uid(&transaction, source)?;
+        let target_uid = issue_uid(&transaction, target)?;
+        let tags = active_link_tags(&transaction, source_uid, link_type.database_name(), target_uid)?;
+        if (add && tags.is_empty()) || (!add && !tags.is_empty()) {
+            let mut group = OpGroup::new(&transaction, actor, now)?;
+            let action = if add {
+                Operation::LinkAdd {
+                    link_type: link_type.database_name().to_owned(),
+                    link: target_uid,
+                }
+            } else {
+                Operation::LinkRemove {
+                    link_type: link_type.database_name().to_owned(),
+                    link: target_uid,
+                    tags,
+                }
             };
-            let stored = serde_json::to_string(&stored)?;
-            let description = format!("{} {other}", link_type.outward_verb());
-            let operation_id = insert_operation(
-                &transaction,
-                &now,
-                actor,
-                if add { "link" } else { "unlink" },
-                &format!("{} {key} {} {other}", if add { "link" } else { "unlink" }, link_type.outward_verb()),
-            )?;
-            insert_event(
-                &transaction,
-                operation_id,
-                &now,
-                actor,
-                &key,
-                EventSpec::new(if add { "linked" } else { "unlinked" })
-                    .with_field(link_type.database_name())
-                    .with_values(if add { None } else { Some(&description) }, if add { Some(&description) } else { None }),
-            )?;
-            insert_event(
-                &transaction,
-                operation_id,
-                &now,
-                actor,
-                &key,
-                EventSpec::new("link_snapshot")
-                    .with_field(link_type.database_name())
-                    .with_values(if add { None } else { Some(&stored) }, if add { Some(&stored) } else { None }),
-            )?;
-            insert_event(
-                &transaction,
-                operation_id,
-                &now,
-                actor,
-                &other,
-                EventSpec::new("link_snapshot")
-                    .with_field(link_type.database_name())
-                    .with_values(if add { None } else { Some(&stored) }, if add { Some(&stored) } else { None }),
-            )?;
+            group.push(source_uid, action);
+            let operations = group.finish();
+            append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        } else {
+            transaction.commit()?;
         }
-        transaction.commit()?;
         self.issue(&key, false, false)
     }
 
@@ -744,42 +702,54 @@ fn plan_transition(connection: &Connection, key: &str, requested_status: &str, i
     })
 }
 
-fn apply_transition(transaction: &Transaction<'_>, plan: TransitionPlan, operation_id: i64, now: &str, actor: &str) -> AppResult<bool> {
-    if plan.new_status == plan.old.status {
-        return Ok(false);
-    }
+fn push_transition(transaction: &Transaction<'_>, group: &mut OpGroup, plan: TransitionPlan, now: chrono::DateTime<chrono::Utc>) -> AppResult<()> {
     let resolved = match (plan.old.category.as_str(), plan.new_category.as_str()) {
-        (old_category, "done") if old_category != "done" => Some(now.to_owned()),
+        (old_category, "done") if old_category != "done" => Some(clock::format_timestamp(now)),
         ("done", new_category) if new_category != "done" => None,
         _ => plan.old.resolved.clone(),
     };
-    transaction.execute(
-        "UPDATE issues SET status = ?2, resolved_at = ?3, updated_at = ?4, version = version + 1 WHERE key = ?1",
-        params![plan.old.key, plan.new_status, resolved, now],
-    )?;
-    insert_event(
-        transaction,
-        operation_id,
-        now,
-        actor,
-        &plan.old.key,
-        EventSpec::new("transitioned")
-            .with_field("status")
-            .with_values(Some(&plan.old.status), Some(&plan.new_status)),
-    )?;
-    if plan.old.resolved.as_deref() != resolved.as_deref() {
-        insert_event(
-            transaction,
-            operation_id,
-            now,
-            actor,
-            &plan.old.key,
-            EventSpec::new("field_changed")
-                .with_field("resolved_at")
-                .with_values(plan.old.resolved.as_deref(), resolved.as_deref()),
-        )?;
+    let mut fields = BTreeMap::from([("status".to_owned(), json!(plan.new_status))]);
+    if plan.old.resolved != resolved {
+        fields.insert("resolved_at".to_owned(), json!(resolved));
     }
-    Ok(true)
+    group.push(issue_uid(transaction, &plan.old.key)?, Operation::IssueSet { fields });
+    Ok(())
+}
+
+fn issue_uid(connection: &Connection, key: &str) -> AppResult<EntityUid> {
+    let value: String = connection.query_row("SELECT uid FROM issues WHERE key=?1", [key], |row| row.get(0))?;
+    value
+        .parse()
+        .map_err(|error| AppError::Internal(format!("invalid issue uid {value}: {error}")))
+}
+
+fn active_label_tags(connection: &Connection, issue: EntityUid, label: &str) -> AppResult<BTreeSet<OpId>> {
+    let mut statement = connection.prepare("SELECT tag FROM label_tags WHERE issue_uid=?1 AND label=?2 AND removed IS NULL ORDER BY tag")?;
+    statement
+        .query_map(params![issue.to_string(), label], |row| row.get::<_, String>(0))?
+        .map(|value| {
+            let value = value?;
+            value
+                .parse()
+                .map_err(|error| AppError::Internal(format!("invalid label tag {value}: {error}")))
+        })
+        .collect()
+}
+
+fn active_link_tags(connection: &Connection, source: EntityUid, link_type: &str, target: EntityUid) -> AppResult<BTreeSet<OpId>> {
+    let mut statement = connection.prepare(
+        "SELECT tag FROM link_tags
+         WHERE source_uid=?1 AND link_type=?2 AND target_uid=?3 AND removed IS NULL ORDER BY tag",
+    )?;
+    statement
+        .query_map(params![source.to_string(), link_type, target.to_string()], |row| row.get::<_, String>(0))?
+        .map(|value| {
+            let value = value?;
+            value
+                .parse()
+                .map_err(|error| AppError::Internal(format!("invalid link tag {value}: {error}")))
+        })
+        .collect()
 }
 
 fn labels(connection: &Connection, key: &str) -> AppResult<Vec<String>> {
@@ -909,52 +879,4 @@ fn push_change(changes: &mut Vec<(&'static str, Option<String>, Option<String>)>
     if old != new {
         changes.push((field, old.map(str::to_owned), new.map(str::to_owned)));
     }
-}
-
-struct EventSpec<'a> {
-    kind: &'a str,
-    field: Option<&'a str>,
-    old: Option<&'a str>,
-    new: Option<&'a str>,
-}
-
-impl<'a> EventSpec<'a> {
-    fn new(kind: &'a str) -> Self {
-        Self {
-            kind,
-            field: None,
-            old: None,
-            new: None,
-        }
-    }
-
-    fn with_field(mut self, field: &'a str) -> Self {
-        self.field = Some(field);
-        self
-    }
-
-    fn with_old(mut self, old: &'a str) -> Self {
-        self.old = Some(old);
-        self
-    }
-
-    fn with_new(mut self, new: &'a str) -> Self {
-        self.new = Some(new);
-        self
-    }
-
-    fn with_values(mut self, old: Option<&'a str>, new: Option<&'a str>) -> Self {
-        self.old = old;
-        self.new = new;
-        self
-    }
-}
-
-fn insert_event(transaction: &Transaction<'_>, operation_id: i64, at: &str, actor: &str, issue_key: &str, event: EventSpec<'_>) -> AppResult<()> {
-    transaction.execute(
-        "INSERT INTO events(at, actor, issue_key, kind, field, old_value, new_value, operation_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![at, actor, issue_key, event.kind, event.field, event.old, event.new, operation_id],
-    )?;
-    Ok(())
 }

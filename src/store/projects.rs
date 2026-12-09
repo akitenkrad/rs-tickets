@@ -1,14 +1,18 @@
 //! Project and workflow configuration persistence.
 
-use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
+use std::collections::BTreeMap;
+
+use rusqlite::{params, OptionalExtension as _, TransactionBehavior};
 use serde::Serialize;
+use serde_json::{json, Value};
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
 use crate::model::REQUIRED_FIELD_ORDER;
+use crate::sync::Operation;
 
+use super::oplog::{append_apply_commit, OpGroup};
 use super::Store;
-use super::operations::insert_operation;
 
 #[derive(Debug, Serialize)]
 pub struct ProjectView {
@@ -96,7 +100,7 @@ impl Store {
         if name.trim().is_empty() {
             return Err(AppError::Invalid("project name must not be empty".to_owned()));
         }
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if transaction
             .query_row(
@@ -109,41 +113,38 @@ impl Store {
         {
             return Err(AppError::Invalid(format!("project {key} already exists")));
         }
-        transaction.execute("INSERT INTO projects(key, name, created_at) VALUES (?1, ?2, ?3)", params![key, name, now])?;
-        for (position, (type_name, hierarchy)) in [("Epic", 1), ("Task", 0), ("Bug", 0), ("Subtask", -1)].into_iter().enumerate() {
-            transaction.execute(
-                "INSERT INTO issue_types(project_key, name, hierarchy, position) VALUES (?1, ?2, ?3, ?4)",
-                params![key, type_name, hierarchy, position as i64],
-            )?;
-        }
-        for (alias, type_name) in [
-            ("エピック", "Epic"),
-            ("タスク", "Task"),
-            ("バグ", "Bug"),
-            ("サブタスク", "Subtask"),
-            ("Sub-task", "Subtask"),
-        ] {
-            transaction.execute(
-                "INSERT INTO issue_type_aliases(project_key, alias, type_name) VALUES (?1, ?2, ?3)",
-                params![key, alias, type_name],
-            )?;
-        }
-        for (position, (status, category)) in [("To Do", "new"), ("In Progress", "indeterminate"), ("Done", "done")]
-            .into_iter()
-            .enumerate()
-        {
-            transaction.execute(
-                "INSERT INTO statuses(project_key, name, category, position) VALUES (?1, ?2, ?3, ?4)",
-                params![key, status, category, position as i64],
-            )?;
-        }
-        let operation_id = insert_operation(&transaction, &now, actor, "project", &format!("project create {key}"))?;
-        transaction.execute(
-            "INSERT INTO events(at, actor, kind, field, new_value, operation_id)
-             VALUES (?1, ?2, 'project_created', 'project', ?3, ?4)",
-            params![now, actor, key, operation_id],
-        )?;
-        transaction.commit()?;
+        let mut fields = BTreeMap::<String, Value>::new();
+        fields.insert("key".to_owned(), json!(key));
+        fields.insert("name".to_owned(), json!(name));
+        fields.insert("aliases".to_owned(), json!([]));
+        fields.insert(
+            "issue_types".to_owned(),
+            json!([
+                {"name":"Epic","hierarchy":1,"position":0},
+                {"name":"Task","hierarchy":0,"position":1},
+                {"name":"Bug","hierarchy":0,"position":2},
+                {"name":"Subtask","hierarchy":-1,"position":3}
+            ]),
+        );
+        fields.insert(
+            "issue_type_aliases".to_owned(),
+            json!({"エピック":"Epic","タスク":"Task","バグ":"Bug","サブタスク":"Subtask","Sub-task":"Subtask"}),
+        );
+        fields.insert(
+            "statuses".to_owned(),
+            json!([
+                {"name":"To Do","category":"new","position":0,"pinned":false},
+                {"name":"In Progress","category":"indeterminate","position":1,"pinned":false},
+                {"name":"Done","category":"done","position":2,"pinned":false}
+            ]),
+        );
+        fields.insert("transitions".to_owned(), json!([]));
+        fields.insert("required_fields".to_owned(), json!([]));
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        let uid = group.new_entity();
+        group.push(uid, Operation::ProjectSet { fields });
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.project(key)
     }
 
@@ -248,46 +249,30 @@ impl Store {
             }
         }
         let key = self.resolve_project_key(key)?;
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_project(&transaction, &key)?;
         let canonical_type = resolve_issue_type(&transaction, &key, issue_type)?.0;
-        let mut operation_id = None;
+        let mut required_fields = required_fields_value(&transaction, &key)?;
         for field in fields {
-            let changed = if required {
-                transaction.execute(
-                    "INSERT OR IGNORE INTO required_fields(project_key, issue_type, field) VALUES (?1, ?2, ?3)",
-                    params![key, canonical_type, field],
-                )?
+            let value = json!({"issue_type":canonical_type,"field":field});
+            if required {
+                if !required_fields.contains(&value) {
+                    required_fields.push(value);
+                }
             } else {
-                transaction.execute(
-                    "DELETE FROM required_fields WHERE project_key = ?1 AND issue_type = ?2 AND field = ?3",
-                    params![key, canonical_type, field],
-                )?
-            };
-            if changed > 0 {
-                let operation_id = match operation_id {
-                    Some(value) => value,
-                    None => {
-                        let value = insert_operation(&transaction, &now, actor, "project_config", &format!("project configure {key}"))?;
-                        operation_id = Some(value);
-                        value
-                    }
-                };
-                transaction.execute(
-                    "INSERT INTO events(at, actor, kind, field, old_value, new_value, operation_id)
-                     VALUES (?1, ?2, 'project_configured', 'required_field', ?3, ?4, ?5)",
-                    params![
-                        now,
-                        actor,
-                        if required { None } else { Some(field) },
-                        if required { Some(field) } else { None },
-                        operation_id
-                    ],
-                )?;
+                required_fields.retain(|entry| entry != &value);
             }
         }
-        transaction.commit()?;
+        required_fields.sort_by_key(|value| value.to_string());
+        write_project_fields(
+            transaction,
+            self.sink.as_mut(),
+            actor,
+            now,
+            &key,
+            BTreeMap::from([("required_fields".to_owned(), Value::Array(required_fields))]),
+        )?;
         self.project(&key)
     }
 
@@ -296,7 +281,7 @@ impl Store {
             return Err(AppError::Invalid("invalid status name or category".to_owned()));
         }
         let key = self.resolve_project_key(key)?;
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_project(&transaction, &key)?;
         if status(&transaction, &key, name)?.is_some() {
@@ -310,44 +295,40 @@ impl Store {
                 |row| row.get(0),
             )?,
         };
-        transaction.execute(
-            "INSERT INTO statuses(project_key, name, category, position, pinned) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![key, name, category, position, i64::from(pinned)],
+        let mut statuses = statuses_value(&transaction, &key)?;
+        statuses.push(json!({"name":name,"category":category,"position":position,"pinned":pinned}));
+        write_project_fields(
+            transaction,
+            self.sink.as_mut(),
+            actor,
+            now,
+            &key,
+            BTreeMap::from([("statuses".to_owned(), Value::Array(statuses))]),
         )?;
-        let operation_id = insert_operation(&transaction, &now, actor, "project_config", &format!("project add status {key} {name}"))?;
-        transaction.execute(
-            "INSERT INTO events(at, actor, kind, field, new_value, operation_id)
-             VALUES (?1, ?2, 'project_configured', 'status', ?3, ?4)",
-            params![now, actor, name, operation_id],
-        )?;
-        transaction.commit()?;
         self.project(&key)
     }
 
     pub fn pin_status(&mut self, key: &str, name: &str, pinned: bool, actor: &str) -> AppResult<ProjectView> {
         let key = self.resolve_project_key(key)?;
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_status(&transaction, &key, name)?;
-        let changed = transaction.execute(
-            "UPDATE statuses SET pinned = ?3 WHERE project_key = ?1 AND name = ?2 AND pinned <> ?3",
-            params![key, name, i64::from(pinned)],
-        )?;
-        if changed > 0 {
-            let operation_id = insert_operation(&transaction, &now, actor, "project_config", &format!("project pin status {key} {name}"))?;
-            transaction.execute(
-                "INSERT INTO events(at, actor, kind, field, old_value, new_value, operation_id)
-                 VALUES (?1, ?2, 'project_configured', 'pinned', ?3, ?4, ?5)",
-                params![now, actor, (!pinned).to_string(), pinned.to_string(), operation_id],
-            )?;
+        let mut statuses = statuses_value(&transaction, &key)?;
+        let mut changed = false;
+        for status in &mut statuses {
+            if status.get("name").and_then(Value::as_str) == Some(name) && status.get("pinned").and_then(Value::as_bool) != Some(pinned) {
+                status["pinned"] = Value::Bool(pinned);
+                changed = true;
+            }
         }
-        transaction.commit()?;
+        let fields = changed.then(|| BTreeMap::from([("statuses".to_owned(), Value::Array(statuses))]));
+        write_optional_project_fields(transaction, self.sink.as_mut(), actor, now, &key, fields)?;
         self.project(&key)
     }
 
     pub fn allow_transition(&mut self, key: &str, from: Option<&str>, to: &str, name: Option<&str>, actor: &str) -> AppResult<ProjectView> {
         let key = self.resolve_project_key(key)?;
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_status(&transaction, &key, to)?;
         if let Some(from_status) = from {
@@ -362,42 +343,30 @@ impl Store {
             .optional()?
             .is_some();
         if !exists {
-            transaction.execute(
-                "INSERT INTO transitions(project_key, from_status, to_status, name) VALUES (?1, ?2, ?3, ?4)",
-                params![key, from, to, name],
-            )?;
-            let operation_id = insert_operation(
-                &transaction,
-                &now,
+            let mut transitions = transitions_value(&transaction, &key)?;
+            transitions.push(json!({"from_status":from,"to_status":to,"name":name}));
+            write_project_fields(
+                transaction,
+                self.sink.as_mut(),
                 actor,
-                "project_config",
-                &format!("project allow transition {key} → {to}"),
+                now,
+                &key,
+                BTreeMap::from([("transitions".to_owned(), Value::Array(transitions))]),
             )?;
-            transaction.execute(
-                "INSERT INTO events(at, actor, kind, field, new_value, operation_id)
-                 VALUES (?1, ?2, 'project_configured', 'transition', ?3, ?4)",
-                params![now, actor, to, operation_id],
-            )?;
+        } else {
+            transaction.commit()?;
         }
-        transaction.commit()?;
         self.project(&key)
     }
 
     pub fn clear_workflow(&mut self, key: &str, actor: &str) -> AppResult<ProjectView> {
         let key = self.resolve_project_key(key)?;
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_project(&transaction, &key)?;
-        let changed = transaction.execute("DELETE FROM transitions WHERE project_key = ?1", [&key])?;
-        if changed > 0 {
-            let operation_id = insert_operation(&transaction, &now, actor, "project_config", &format!("project clear workflow {key}"))?;
-            transaction.execute(
-                "INSERT INTO events(at, actor, kind, field, operation_id)
-                 VALUES (?1, ?2, 'project_configured', 'transition', ?3)",
-                params![now, actor, operation_id],
-            )?;
-        }
-        transaction.commit()?;
+        let fields =
+            (!transitions_value(&transaction, &key)?.is_empty()).then(|| BTreeMap::from([("transitions".to_owned(), Value::Array(Vec::new()))]));
+        write_optional_project_fields(transaction, self.sink.as_mut(), actor, now, &key, fields)?;
         self.project(&key)
     }
 
@@ -427,9 +396,8 @@ impl Store {
             return Err(AppError::Invalid(format!("project {new} already exists")));
         }
         let preview = project_rename_counts(&self.connection, &old)?;
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute_batch("PRAGMA defer_foreign_keys = ON")?;
         let occupied = transaction
             .query_row(
                 "SELECT 1 FROM projects WHERE key = ?1 UNION ALL SELECT 1 FROM project_aliases WHERE alias = ?1 LIMIT 1",
@@ -444,66 +412,37 @@ impl Store {
         let project_name: String = transaction.query_row("SELECT name FROM projects WHERE key = ?1", [&old], |row| row.get(0))?;
         let project_name = name.unwrap_or(&project_name).to_owned();
 
-        transaction.execute("UPDATE projects SET key = ?2, name = ?3 WHERE key = ?1", params![old, new, project_name])?;
-        for table in [
-            "issue_types",
-            "issue_type_aliases",
-            "statuses",
-            "transitions",
-            "required_fields",
-            "issues",
-            "sprints",
-            "recur_rules",
-        ] {
-            transaction.execute(&format!("UPDATE {table} SET project_key = ?2 WHERE project_key = ?1"), params![old, new])?;
+        let uid_text: String = transaction.query_row("SELECT uid FROM projects WHERE key=?1", [&old], |row| row.get(0))?;
+        let uid = uid_text
+            .parse()
+            .map_err(|error| AppError::Internal(format!("invalid project uid {uid_text}: {error}")))?;
+        let mut aliases = transaction
+            .query_row(
+                "SELECT value FROM project_values WHERE entity_uid=?1 AND field='aliases'",
+                [&uid_text],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|value| serde_json::from_str::<Vec<String>>(&value))
+            .transpose()?
+            .unwrap_or_default();
+        if !aliases.iter().any(|alias| alias == &old) {
+            aliases.push(old.clone());
         }
-        transaction.execute("UPDATE project_aliases SET project_key = ?2 WHERE project_key = ?1", params![old, new])?;
-
-        transaction.execute(
-            "UPDATE issues SET parent_key = ?2 || substr(parent_key, length(?1) + 1) WHERE parent_key LIKE ?1 || '-%'",
-            params![old, new],
-        )?;
-        transaction.execute(
-            "UPDATE recur_rules SET parent_key = ?2 || substr(parent_key, length(?1) + 1) WHERE parent_key LIKE ?1 || '-%'",
-            params![old, new],
-        )?;
-        for (table, column) in [
-            ("labels", "issue_key"),
-            ("comments", "issue_key"),
-            ("links", "source_key"),
-            ("links", "target_key"),
-            ("sprint_issues", "issue_key"),
-            ("events", "issue_key"),
-            ("issue_key_aliases", "issue_key"),
-            ("recur_occurrences", "issue_key"),
-        ] {
-            transaction.execute(
-                &format!("UPDATE {table} SET {column} = ?2 || substr({column}, length(?1) + 1) WHERE {column} LIKE ?1 || '-%'"),
-                params![old, new],
-            )?;
-        }
-        transaction.execute("UPDATE issues SET key = ?2 || '-' || seq WHERE project_key = ?2", params![old, new])?;
-
-        transaction.execute(
-            "INSERT INTO project_aliases(alias, project_key, created_at) VALUES (?1, ?2, ?3)",
-            params![old, new, now],
-        )?;
-        transaction.execute(
-            "INSERT INTO issue_key_aliases(alias, issue_key, created_at)
-             SELECT ?1 || '-' || seq, ?2 || '-' || seq, ?3 FROM issues WHERE project_key = ?2",
-            params![old, new, now],
-        )?;
-        let operation_id = insert_operation(&transaction, &now, actor, "project_rename", &format!("project rename {old} → {new}"))?;
-        transaction.execute(
-            "INSERT INTO events(at, actor, kind, field, old_value, new_value, operation_id)
-             VALUES (?1, ?2, 'project_renamed', 'project', ?3, ?4, ?5)",
-            params![now, actor, old, new, operation_id],
-        )?;
-        let violations: i64 = transaction.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
-        if violations != 0 {
-            return Err(AppError::Invalid(format!("project rename has {violations} foreign-key violations")));
-        }
-        transaction.commit()?;
+        aliases.sort();
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        group.push(
+            uid,
+            Operation::ProjectSet {
+                fields: BTreeMap::from([
+                    ("key".to_owned(), Value::String(new.to_owned())),
+                    ("name".to_owned(), Value::String(project_name.clone())),
+                    ("aliases".to_owned(), json!(aliases)),
+                ]),
+            },
+        );
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(ProjectRenamed {
             schema: "rs-tickets.project-renamed/v1",
             old,
@@ -523,7 +462,7 @@ impl Store {
             return Err(AppError::Invalid("invalid issue type name or hierarchy".to_owned()));
         }
         let project = self.resolve_project_key(project)?;
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let occupied: i64 = transaction.query_row(
             "SELECT EXISTS(
@@ -545,17 +484,16 @@ impl Store {
                 |row| row.get(0),
             )?,
         };
-        transaction.execute(
-            "INSERT INTO issue_types(project_key, name, hierarchy, position) VALUES (?1, ?2, ?3, ?4)",
-            params![project, name, hierarchy, position],
+        let mut issue_types = issue_types_value(&transaction, &project)?;
+        issue_types.push(json!({"name":name,"hierarchy":hierarchy,"position":position}));
+        write_project_fields(
+            transaction,
+            self.sink.as_mut(),
+            actor,
+            now,
+            &project,
+            BTreeMap::from([("issue_types".to_owned(), Value::Array(issue_types))]),
         )?;
-        let operation_id = insert_operation(&transaction, &now, actor, "issue_type", &format!("issue type add {project} {name}"))?;
-        transaction.execute(
-            "INSERT INTO events(at, actor, kind, field, new_value, operation_id)
-             VALUES (?1, ?2, 'issue_type_added', 'issue_type', ?3, ?4)",
-            params![now, actor, name, operation_id],
-        )?;
-        transaction.commit()?;
         self.project(&project)
     }
 
@@ -568,9 +506,8 @@ impl Store {
         if old == new {
             return Err(AppError::Invalid(format!("issue type {new} already exists")));
         }
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute_batch("PRAGMA defer_foreign_keys = ON")?;
         let occupied: i64 = transaction.query_row(
             "SELECT EXISTS(
                  SELECT 1 FROM issue_types WHERE project_key = ?1 AND name = ?2 COLLATE NOCASE AND name <> ?3
@@ -583,52 +520,64 @@ impl Store {
         if occupied != 0 {
             return Err(AppError::Invalid(format!("issue type or alias {new} already exists")));
         }
-        transaction.execute(
-            "DELETE FROM issue_type_aliases WHERE project_key = ?1 AND alias = ?2 COLLATE NOCASE AND type_name = ?3",
-            params![project, new, old],
-        )?;
-        transaction.execute(
-            "UPDATE issue_types SET name = ?3 WHERE project_key = ?1 AND name = ?2",
-            params![project, old, new],
-        )?;
-        transaction.execute(
-            "UPDATE issues SET issue_type = ?3 WHERE project_key = ?1 AND issue_type = ?2",
-            params![project, old, new],
-        )?;
-        transaction.execute(
-            "UPDATE recur_rules SET issue_type = ?3 WHERE project_key = ?1 AND issue_type = ?2",
-            params![project, old, new],
-        )?;
-        transaction.execute(
-            "UPDATE required_fields SET issue_type = ?3 WHERE project_key = ?1 AND issue_type = ?2",
-            params![project, old, new],
-        )?;
-        transaction.execute(
-            "UPDATE issue_type_aliases SET type_name = ?3 WHERE project_key = ?1 AND type_name = ?2",
-            params![project, old, new],
-        )?;
-        transaction.execute(
-            "INSERT INTO issue_type_aliases(project_key, alias, type_name) VALUES (?1, ?2, ?3)
-             ON CONFLICT(project_key, alias) DO UPDATE SET type_name = excluded.type_name",
-            params![project, old, new],
-        )?;
-        let operation_id = insert_operation(
-            &transaction,
-            &now,
-            actor,
-            "issue_type",
-            &format!("issue type rename {project} {old} → {new}"),
-        )?;
-        transaction.execute(
-            "INSERT INTO events(at, actor, kind, field, old_value, new_value, operation_id)
-             VALUES (?1, ?2, 'issue_type_renamed', 'issue_type', ?3, ?4, ?5)",
-            params![now, actor, old, new, operation_id],
-        )?;
-        let violations: i64 = transaction.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
-        if violations != 0 {
-            return Err(AppError::Invalid(format!("issue type rename has {violations} foreign-key violations")));
+        let mut issue_types = issue_types_value(&transaction, &project)?;
+        for value in &mut issue_types {
+            if value.get("name").and_then(Value::as_str) == Some(old.as_str()) {
+                value["name"] = Value::String(new.to_owned());
+            }
         }
-        transaction.commit()?;
+        let mut aliases = issue_type_aliases_value(&transaction, &project)?;
+        let alias_object = aliases
+            .as_object_mut()
+            .ok_or_else(|| AppError::Internal("issue type aliases are not an object".to_owned()))?;
+        alias_object.retain(|alias, _| !alias.eq_ignore_ascii_case(new));
+        for value in alias_object.values_mut() {
+            if value.as_str() == Some(old.as_str()) {
+                *value = Value::String(new.to_owned());
+            }
+        }
+        alias_object.insert(old.clone(), Value::String(new.to_owned()));
+        let mut required_fields = required_fields_value(&transaction, &project)?;
+        for value in &mut required_fields {
+            if value.get("issue_type").and_then(Value::as_str) == Some(old.as_str()) {
+                value["issue_type"] = Value::String(new.to_owned());
+            }
+        }
+        let project_uid_text: String = transaction.query_row("SELECT uid FROM projects WHERE key=?1", [&project], |row| row.get(0))?;
+        let project_uid = project_uid_text
+            .parse()
+            .map_err(|error| AppError::Internal(format!("invalid project uid {project_uid_text}: {error}")))?;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        group.push(
+            project_uid,
+            Operation::ProjectSet {
+                fields: BTreeMap::from([
+                    ("issue_types".to_owned(), Value::Array(issue_types)),
+                    ("issue_type_aliases".to_owned(), aliases),
+                    ("required_fields".to_owned(), Value::Array(required_fields)),
+                ]),
+            },
+        );
+        let issue_uids = transaction
+            .prepare("SELECT uid FROM issues WHERE project_key=?1 AND issue_type=?2 ORDER BY seq")?
+            .query_map(params![project, old], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for uid in issue_uids {
+            let uid = uid
+                .parse()
+                .map_err(|error| AppError::Internal(format!("invalid issue uid {uid}: {error}")))?;
+            group.push(
+                uid,
+                Operation::IssueSet {
+                    fields: BTreeMap::from([("issue_type".to_owned(), Value::String(new.to_owned()))]),
+                },
+            );
+        }
+        for (uid, definition) in super::recur::renamed_issue_type_definitions(&transaction, &project, &old, new)? {
+            group.push(uid, Operation::RecurPut { definition });
+        }
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.project(&project)
     }
 }
@@ -668,6 +617,124 @@ fn project_rename_counts(connection: &rusqlite::Connection, project: &str) -> Ap
         links: to_usize(links)?,
         events: to_usize(events)?,
     })
+}
+
+fn write_optional_project_fields(
+    transaction: rusqlite::Transaction<'_>,
+    sink: &mut dyn crate::sync::OpSink,
+    actor: &str,
+    now: chrono::DateTime<chrono::Utc>,
+    project: &str,
+    fields: Option<BTreeMap<String, Value>>,
+) -> AppResult<()> {
+    match fields {
+        Some(fields) => write_project_fields(transaction, sink, actor, now, project, fields),
+        None => {
+            transaction.commit()?;
+            Ok(())
+        }
+    }
+}
+
+fn write_project_fields(
+    transaction: rusqlite::Transaction<'_>,
+    sink: &mut dyn crate::sync::OpSink,
+    actor: &str,
+    now: chrono::DateTime<chrono::Utc>,
+    project: &str,
+    fields: BTreeMap<String, Value>,
+) -> AppResult<()> {
+    let uid_text: String = transaction.query_row("SELECT uid FROM projects WHERE key=?1", [project], |row| row.get(0))?;
+    let uid = uid_text
+        .parse()
+        .map_err(|error| AppError::Internal(format!("invalid project uid {uid_text}: {error}")))?;
+    let mut changed = BTreeMap::new();
+    for (field, value) in fields {
+        let current = transaction
+            .query_row(
+                "SELECT value FROM project_values WHERE entity_uid=?1 AND field=?2",
+                params![uid_text, field],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|value| serde_json::from_str::<Value>(&value))
+            .transpose()?;
+        if current.as_ref() != Some(&value) {
+            changed.insert(field, value);
+        }
+    }
+    if changed.is_empty() {
+        transaction.commit()?;
+        return Ok(());
+    }
+    let mut group = OpGroup::new(&transaction, actor, now)?;
+    group.push(uid, Operation::ProjectSet { fields: changed });
+    let operations = group.finish();
+    append_apply_commit(transaction, sink, &operations)
+}
+
+fn statuses_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
+    let mut statement = connection.prepare("SELECT name,category,position,pinned FROM statuses WHERE project_key=?1 ORDER BY position,name")?;
+    Ok(statement
+        .query_map([project], |row| {
+            Ok(json!({
+                "name":row.get::<_, String>(0)?,
+                "category":row.get::<_, String>(1)?,
+                "position":row.get::<_, i64>(2)?,
+                "pinned":row.get::<_, i64>(3)? != 0
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+fn transitions_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
+    let mut statement = connection.prepare("SELECT from_status,to_status,name FROM transitions WHERE project_key=?1 ORDER BY id")?;
+    Ok(statement
+        .query_map([project], |row| {
+            Ok(json!({
+                "from_status":row.get::<_, Option<String>>(0)?,
+                "to_status":row.get::<_, String>(1)?,
+                "name":row.get::<_, Option<String>>(2)?
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+fn required_fields_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
+    let mut statement = connection.prepare("SELECT issue_type,field FROM required_fields WHERE project_key=?1 ORDER BY issue_type,field")?;
+    Ok(statement
+        .query_map([project], |row| {
+            Ok(json!({
+                "issue_type":row.get::<_, String>(0)?,
+                "field":row.get::<_, String>(1)?
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+fn issue_types_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
+    let mut statement = connection.prepare("SELECT name,hierarchy,position FROM issue_types WHERE project_key=?1 ORDER BY position,name")?;
+    Ok(statement
+        .query_map([project], |row| {
+            Ok(json!({
+                "name":row.get::<_, String>(0)?,
+                "hierarchy":row.get::<_, i64>(1)?,
+                "position":row.get::<_, i64>(2)?
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+fn issue_type_aliases_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Value> {
+    let mut statement = connection.prepare("SELECT alias,type_name FROM issue_type_aliases WHERE project_key=?1 ORDER BY alias")?;
+    let rows = statement
+        .query_map([project], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut aliases = serde_json::Map::new();
+    for (alias, name) in rows {
+        aliases.insert(alias, Value::String(name));
+    }
+    Ok(Value::Object(aliases))
 }
 
 pub(crate) fn resolve_project_key(connection: &rusqlite::Connection, key: &str) -> AppResult<String> {

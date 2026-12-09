@@ -1,19 +1,20 @@
 //! Sprint lifecycle, membership, and burndown persistence.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Datelike as _, Duration, Local, NaiveDate};
-use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params, params_from_iter};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension as _, TransactionBehavior};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
+use crate::sync::{EntityUid, OpId, Operation};
 
-use super::Store;
 use super::issues::IssueView;
-use super::operations::{StoredSprint, StoredSprintMembership, insert_operation};
+use super::oplog::{append_apply_commit, OpGroup};
 use super::projects::ensure_project;
+use super::Store;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct SprintReference {
@@ -121,6 +122,7 @@ pub struct EditSprintInput {
 #[derive(Clone, Debug)]
 struct RawSprint {
     id: i64,
+    seq: i64,
     project: String,
     name: String,
     state: String,
@@ -144,7 +146,6 @@ impl Store {
         input.project = self.resolve_project_key(&input.project)?;
         let now_value = clock::now()?;
         let today = now_value.with_timezone(&Local).date_naive();
-        let now = clock::format_timestamp(now_value);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_project(&transaction, &input.project)?;
 
@@ -165,30 +166,32 @@ impl Store {
             return Err(AppError::Invalid("sprint name must not be empty".to_owned()));
         }
         let goal = input.goal.unwrap_or_default();
-        transaction.execute(
-            "INSERT INTO sprints(project_key, name, state, start_date, end_date, goal, created_at) VALUES (?1, ?2, 'future', ?3, ?4, ?5, ?6)",
-            params![input.project, name, start.to_string(), end.to_string(), goal, now],
-        )?;
-        let id = transaction.last_insert_rowid();
-        let operation_id = insert_operation(&transaction, &now, actor, "sprint_create", &format!("sprint create {name}"))?;
-        insert_sprint_event(
-            &transaction,
-            operation_id,
-            &now,
-            actor,
-            None,
-            id,
-            "sprint_created",
-            None,
-            None,
-            Some(&id.to_string()),
-        )?;
-        transaction.commit()?;
-        self.sprint(id, false)
+        let seq = next_sprint_seq(&transaction)?;
+        let project_uid = project_uid(&transaction, &input.project)?;
+        let mut group = OpGroup::new(&transaction, actor, now_value)?;
+        let uid = group.new_entity();
+        group.push(
+            uid,
+            Operation::SprintCreate {
+                project: project_uid.to_string(),
+                seq: u64::try_from(seq).map_err(|_| AppError::Internal("negative sprint sequence".to_owned()))?,
+                fields: BTreeMap::from([
+                    ("name".to_owned(), json!(name)),
+                    ("state".to_owned(), json!("future")),
+                    ("start_date".to_owned(), json!(start.to_string())),
+                    ("end_date".to_owned(), json!(end.to_string())),
+                    ("goal".to_owned(), json!(goal)),
+                    ("completed_at".to_owned(), Value::Null),
+                ]),
+            },
+        );
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        self.sprint(seq, false)
     }
 
     pub fn edit_sprint(&mut self, id: i64, input: EditSprintInput, actor: &str) -> AppResult<SprintView> {
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old = raw_sprint(&transaction, id)?;
         if old.state == "closed" {
@@ -215,26 +218,20 @@ impl Store {
             transaction.commit()?;
             return self.sprint(id, false);
         }
-        let operation_id = insert_operation(&transaction, &now, actor, "sprint_edit", &format!("sprint edit {}", old.name))?;
-        transaction.execute(
-            "UPDATE sprints SET name = ?2, start_date = ?3, end_date = ?4, goal = ?5 WHERE id = ?1",
-            params![id, name, start, end, goal],
-        )?;
-        for (field, before, after) in changes {
-            insert_sprint_event(
-                &transaction,
-                operation_id,
-                &now,
-                actor,
-                None,
-                id,
-                "sprint_changed",
-                Some(field),
-                before,
-                after,
-            )?;
+        let mut fields = BTreeMap::new();
+        for (field, _, _) in changes {
+            match field {
+                "name" => fields.insert("name".to_owned(), json!(name)),
+                "start" => fields.insert("start_date".to_owned(), json!(start)),
+                "end" => fields.insert("end_date".to_owned(), json!(end)),
+                "goal" => fields.insert("goal".to_owned(), json!(goal)),
+                _ => None,
+            };
         }
-        transaction.commit()?;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        group.push(sprint_uid(&transaction, old.id)?, Operation::SprintSet { fields });
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.sprint(id, false)
     }
 
@@ -242,7 +239,6 @@ impl Store {
         let now_value = clock::now()?;
         let today_date = now_value.with_timezone(&Local).date_naive();
         let today = today_date.to_string();
-        let now = clock::format_timestamp(now_value);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sprint = raw_sprint(&transaction, id)?;
         if sprint.state != "future" {
@@ -264,38 +260,14 @@ impl Store {
         let effective_start = sprint.start.as_deref().map(parse_date).transpose()?.unwrap_or(today_date);
         let end = sprint.end.as_deref().map(parse_date).transpose()?;
         validate_date_order(Some(effective_start), end)?;
-        let operation_id = insert_operation(&transaction, &now, actor, "sprint_start", &format!("sprint start {}", sprint.name))?;
-        transaction.execute(
-            "UPDATE sprints SET state = 'active', start_date = COALESCE(start_date, ?2) WHERE id = ?1",
-            params![id, today],
-        )?;
-        insert_sprint_event(
-            &transaction,
-            operation_id,
-            &now,
-            actor,
-            None,
-            id,
-            "sprint_started",
-            None,
-            Some("future"),
-            Some("active"),
-        )?;
+        let mut fields = BTreeMap::from([("state".to_owned(), json!("active"))]);
         if sprint.start.is_none() {
-            insert_sprint_event(
-                &transaction,
-                operation_id,
-                &now,
-                actor,
-                None,
-                id,
-                "sprint_changed",
-                Some("start"),
-                None,
-                Some(&today),
-            )?;
+            fields.insert("start_date".to_owned(), json!(today));
         }
-        transaction.commit()?;
+        let mut group = OpGroup::new(&transaction, actor, now_value)?;
+        group.push(sprint_uid(&transaction, sprint.id)?, Operation::SprintSet { fields });
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.sprint(id, false)
     }
 
@@ -305,45 +277,39 @@ impl Store {
     pub fn complete_sprint_into_new(&mut self, id: i64, actor: &str) -> AppResult<(SprintView, SprintView)> {
         let now_value = clock::now()?;
         let today = now_value.with_timezone(&Local).date_naive();
-        let now = clock::format_timestamp(now_value);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sprint = raw_sprint(&transaction, id)?;
         if sprint.state != "active" {
             return Err(AppError::Workflow("only active sprints can be completed".to_owned()));
         }
         let (name, start, end) = next_sprint_fields(sprint.end.as_deref().map(parse_date).transpose()?, today);
-        transaction.execute(
-            "INSERT INTO sprints(project_key, name, state, start_date, end_date, goal, created_at) VALUES (?1, ?2, 'future', ?3, ?4, '', ?5)",
-            params![sprint.project, name, start.to_string(), end.to_string(), now],
-        )?;
-        let new_id = transaction.last_insert_rowid();
-        let operation_id = insert_operation(
-            &transaction,
-            &now,
-            actor,
-            "sprint_complete",
-            &format!("sprint complete {} → {name}", sprint.name),
-        )?;
-        insert_sprint_event(
-            &transaction,
-            operation_id,
-            &now,
-            actor,
-            None,
-            new_id,
-            "sprint_created",
-            None,
-            None,
-            Some(&new_id.to_string()),
-        )?;
-        let target = raw_sprint(&transaction, new_id)?;
-        close_sprint(&transaction, &sprint, Some(&target), operation_id, &now, actor)?;
-        transaction.commit()?;
-        Ok((self.sprint(id, false)?, self.sprint(new_id, false)?))
+        let new_seq = next_sprint_seq(&transaction)?;
+        let project_uid = project_uid(&transaction, &sprint.project)?;
+        let mut group = OpGroup::new(&transaction, actor, now_value)?;
+        let new_uid = group.new_entity();
+        group.push(
+            new_uid,
+            Operation::SprintCreate {
+                project: project_uid.to_string(),
+                seq: u64::try_from(new_seq).map_err(|_| AppError::Internal("negative sprint sequence".to_owned()))?,
+                fields: BTreeMap::from([
+                    ("name".to_owned(), json!(name)),
+                    ("state".to_owned(), json!("future")),
+                    ("start_date".to_owned(), json!(start.to_string())),
+                    ("end_date".to_owned(), json!(end.to_string())),
+                    ("goal".to_owned(), json!("")),
+                    ("completed_at".to_owned(), Value::Null),
+                ]),
+            },
+        );
+        push_close_sprint(&transaction, &mut group, &sprint, Some(new_uid), now_value)?;
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        Ok((self.sprint(id, false)?, self.sprint(new_seq, false)?))
     }
 
     pub fn complete_sprint(&mut self, id: i64, carry_over: &str, actor: &str) -> AppResult<SprintView> {
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sprint = raw_sprint(&transaction, id)?;
         if sprint.state != "active" {
@@ -367,31 +333,26 @@ impl Store {
             }
             Some(target)
         };
-        let target_name = target.as_ref().map_or("backlog", |value| value.name.as_str());
-        let operation_id = insert_operation(
-            &transaction,
-            &now,
-            actor,
-            "sprint_complete",
-            &format!("sprint complete {} → {target_name}", sprint.name),
-        )?;
-        close_sprint(&transaction, &sprint, target.as_ref(), operation_id, &now, actor)?;
-        transaction.commit()?;
+        let target_uid = target.as_ref().map(|target| sprint_uid(&transaction, target.id)).transpose()?;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        push_close_sprint(&transaction, &mut group, &sprint, target_uid, now)?;
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.sprint(id, false)
     }
 
     pub fn sprint_issue_count(&self, id: i64) -> AppResult<usize> {
-        raw_sprint(&self.connection, id)?;
+        let sprint = raw_sprint(&self.connection, id)?;
         let count = self.connection.query_row(
             "SELECT COUNT(*) FROM sprint_issues WHERE sprint_id = ?1 AND removed_at IS NULL",
-            [id],
+            [sprint.id],
             |row| row.get::<_, i64>(0),
         )?;
         usize::try_from(count).map_err(|_| AppError::Internal(format!("invalid issue count for sprint {id}")))
     }
 
     pub fn delete_sprint(&mut self, id: i64, actor: &str) -> AppResult<DeletedSprint> {
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sprint = raw_sprint(&transaction, id)?;
         if sprint.state == "closed" {
@@ -403,77 +364,17 @@ impl Store {
              WHERE si.sprint_id = ?1 AND si.removed_at IS NULL
              ORDER BY i.seq",
         )?;
-        let returned_to_backlog = statement.query_map([id], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
-        drop(statement);
-        let old_id = id.to_string();
-        let memberships = transaction
-            .prepare("SELECT id, issue_key, added_at, removed_at FROM sprint_issues WHERE sprint_id = ?1 ORDER BY id")?
-            .query_map([id], |row| {
-                Ok(StoredSprintMembership {
-                    id: row.get(0)?,
-                    issue_key: row.get(1)?,
-                    added_at: row.get(2)?,
-                    removed_at: row.get(3)?,
-                })
-            })?
+        let returned_to_backlog = statement
+            .query_map([sprint.id], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        let stored = serde_json::to_string(&StoredSprint {
-            id: sprint.id,
-            project: sprint.project.clone(),
-            name: sprint.name.clone(),
-            state: sprint.state.clone(),
-            start: sprint.start.clone(),
-            end: sprint.end.clone(),
-            goal: sprint.goal.clone(),
-            created: sprint.created.clone(),
-            completed: sprint.completed.clone(),
-            memberships,
-        })?;
-        let operation_id = insert_operation(&transaction, &now, actor, "sprint_delete", &format!("sprint delete {}", sprint.name))?;
-        for issue_key in &returned_to_backlog {
-            insert_sprint_event(
-                &transaction,
-                operation_id,
-                &now,
-                actor,
-                Some(issue_key),
-                id,
-                "sprint_moved",
-                None,
-                Some(&old_id),
-                Some("backlog"),
-            )?;
-        }
-        insert_sprint_event(
-            &transaction,
-            operation_id,
-            &now,
-            actor,
-            None,
-            id,
-            "sprint_snapshot",
-            None,
-            Some(&stored),
-            None,
-        )?;
-        insert_sprint_event(
-            &transaction,
-            operation_id,
-            &now,
-            actor,
-            None,
-            id,
-            "sprint_deleted",
-            None,
-            Some(&sprint.name),
-            None,
-        )?;
-        transaction.execute("DELETE FROM sprint_issues WHERE sprint_id = ?1", [id])?;
-        transaction.execute("DELETE FROM sprints WHERE id = ?1", [id])?;
-        transaction.commit()?;
+        drop(statement);
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        group.push(sprint_uid(&transaction, sprint.id)?, Operation::SprintDelete);
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(DeletedSprint {
             schema: "rs-tickets.sprint-deleted/v1",
-            id: sprint.id,
+            id: sprint.seq,
             project: sprint.project,
             name: sprint.name,
             state: sprint.state,
@@ -483,7 +384,7 @@ impl Store {
 
     pub fn add_to_sprint(&mut self, id: i64, issue_keys: &[String], actor: &str) -> AppResult<SprintView> {
         let issue_keys = issue_keys.iter().map(|key| self.resolve_issue_key(key)).collect::<AppResult<Vec<_>>>()?;
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sprint = raw_sprint(&transaction, id)?;
         if !matches!(sprint.state.as_str(), "future" | "active") {
@@ -492,114 +393,83 @@ impl Store {
         for issue_key in &issue_keys {
             validate_movable_issue(&transaction, issue_key, &sprint.project)?;
         }
-        let mut operation_id = None;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        let target_uid = sprint_uid(&transaction, sprint.id)?;
+        let mut timestamped = false;
         for issue_key in &issue_keys {
             let current = open_sprint_for_issue(&transaction, issue_key)?;
             if current == Some(id) {
                 continue;
             }
-            if let Some(old_id) = current {
-                transaction.execute(
-                    "UPDATE sprint_issues SET removed_at = ?3 WHERE sprint_id = ?1 AND issue_key = ?2 AND removed_at IS NULL",
-                    params![old_id, issue_key, now],
-                )?;
+            if !timestamped {
+                group.push(target_uid, Operation::SprintSet { fields: BTreeMap::new() });
+                timestamped = true;
             }
-            transaction.execute(
-                "INSERT INTO sprint_issues(sprint_id, issue_key, added_at) VALUES (?1, ?2, ?3)",
-                params![id, issue_key, now],
-            )?;
-            let operation_id = match operation_id {
-                Some(value) => value,
-                None => {
-                    let value = insert_operation(
-                        &transaction,
-                        &now,
-                        actor,
-                        "sprint_add",
-                        &format!("sprint add {} issue(s) to {}", issue_keys.len(), sprint.name),
-                    )?;
-                    operation_id = Some(value);
-                    value
-                }
-            };
-            let old_value = current.map_or_else(|| "backlog".to_owned(), |old| old.to_string());
-            insert_sprint_event(
-                &transaction,
-                operation_id,
-                &now,
-                actor,
-                Some(issue_key),
-                id,
-                "sprint_moved",
-                None,
-                Some(&old_value),
-                Some(&id.to_string()),
-            )?;
-            if let Some(old_id) = current {
-                insert_sprint_event(&transaction, operation_id, &now, actor, None, old_id, "sprint_touched", None, None, None)?;
+            let issue_uid = issue_uid(&transaction, issue_key)?;
+            group.push(target_uid, Operation::SprintMemberAdd { issue: issue_uid });
+            if let Some(old_seq) = current {
+                let old = raw_sprint(&transaction, old_seq)?;
+                let old_uid = sprint_uid(&transaction, old.id)?;
+                group.push(
+                    old_uid,
+                    Operation::SprintMemberRemove {
+                        issue: issue_uid,
+                        tags: active_sprint_tags(&transaction, old_uid, issue_uid)?,
+                    },
+                );
             }
         }
-        transaction.commit()?;
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.sprint(id, true)
     }
 
     pub fn remove_from_sprints(&mut self, issue_keys: &[String], actor: &str) -> AppResult<Vec<String>> {
         let issue_keys = issue_keys.iter().map(|key| self.resolve_issue_key(key)).collect::<AppResult<Vec<_>>>()?;
-        let now = clock::format_timestamp(clock::now()?);
+        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for issue_key in &issue_keys {
             validate_level_zero(&transaction, issue_key)?;
         }
         let mut removed = Vec::new();
-        let mut operation_id = None;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        let mut timestamped = false;
         for issue_key in &issue_keys {
-            let Some(old_id) = open_sprint_for_issue(&transaction, issue_key)? else {
+            let Some(old_seq) = open_sprint_for_issue(&transaction, issue_key)? else {
                 continue;
             };
-            transaction.execute(
-                "UPDATE sprint_issues SET removed_at = ?3 WHERE sprint_id = ?1 AND issue_key = ?2 AND removed_at IS NULL",
-                params![old_id, issue_key, now],
-            )?;
-            let operation_id = match operation_id {
-                Some(value) => value,
-                None => {
-                    let value = insert_operation(
-                        &transaction,
-                        &now,
-                        actor,
-                        "sprint_remove",
-                        &format!("sprint remove {} issue(s)", issue_keys.len()),
-                    )?;
-                    operation_id = Some(value);
-                    value
-                }
-            };
-            insert_sprint_event(
-                &transaction,
-                operation_id,
-                &now,
-                actor,
-                Some(issue_key),
-                old_id,
-                "sprint_moved",
-                None,
-                Some(&old_id.to_string()),
-                Some("backlog"),
-            )?;
+            let old = raw_sprint(&transaction, old_seq)?;
+            let old_uid = sprint_uid(&transaction, old.id)?;
+            let issue_uid = issue_uid(&transaction, issue_key)?;
+            if !timestamped {
+                group.push(old_uid, Operation::SprintSet { fields: BTreeMap::new() });
+                timestamped = true;
+            }
+            group.push(
+                old_uid,
+                Operation::SprintMemberRemove {
+                    issue: issue_uid,
+                    tags: active_sprint_tags(&transaction, old_uid, issue_uid)?,
+                },
+            );
             removed.push(issue_key.clone());
         }
-        transaction.commit()?;
+        let operations = group.finish();
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(removed)
     }
 
     pub fn sprint(&self, id: i64, include_issues: bool) -> AppResult<SprintView> {
+        let raw = raw_sprint(&self.connection, id)?;
         let sprint = sprint_data(&self.connection, id, clock::today()?)?;
         let issues = if include_issues {
             let mut statement = self.connection.prepare(
                 "SELECT si.issue_key FROM sprint_issues si JOIN issues i ON i.key = si.issue_key
                  WHERE si.sprint_id = ?1 AND si.removed_at IS NULL ORDER BY i.seq",
             )?;
-            let keys = statement.query_map([id], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+            let keys = statement
+                .query_map([raw.id], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
             Some(
                 keys.into_iter()
                     .map(|key| self.issue(&key, false, false))
@@ -624,12 +494,12 @@ impl Store {
             }
         }
         let mut statement = self.connection.prepare(
-            "SELECT id FROM sprints WHERE project_key = ?1
+            "SELECT seq FROM sprints WHERE project_key = ?1
              ORDER BY CASE state WHEN 'active' THEN 0 WHEN 'future' THEN 1 ELSE 2 END,
                       CASE WHEN state = 'future' THEN start_date END IS NULL,
                       CASE WHEN state = 'future' THEN start_date END,
                       CASE WHEN state = 'closed' THEN end_date END DESC,
-                      id",
+                      seq",
         )?;
         let ids = statement
             .query_map([&project], |row| row.get::<_, i64>(0))?
@@ -658,7 +528,7 @@ impl Store {
             .transpose()?
             .ok_or_else(|| AppError::Invalid("sprint has no start date".to_owned()))?;
         let end = sprint.end.as_deref().map(parse_date).transpose()?.unwrap_or(today).min(today);
-        let memberships = sprint_memberships(&self.connection, id)?;
+        let memberships = sprint_memberships(&self.connection, raw_sprint(&self.connection, id)?.id)?;
         let status_categories = status_categories(&self.connection, &sprint.project)?;
         let mut days = Vec::new();
         let mut day = start;
@@ -705,7 +575,7 @@ impl Store {
     pub fn velocity(&self, project: &str, last: usize) -> AppResult<VelocityView> {
         let project = self.resolve_project_key(project)?;
         let mut statement = self.connection.prepare(
-            "SELECT sp.id, sp.name, sp.start_date, sp.end_date, sp.completed_at,
+            "SELECT sp.seq, sp.name, sp.start_date, sp.end_date, sp.completed_at,
                     COALESCE(SUM(CASE WHEN i.resolved_at IS NOT NULL AND i.resolved_at <= sp.completed_at
                                       THEN COALESCE(i.story_points, 0) ELSE 0 END), 0),
                     SUM(CASE WHEN i.resolved_at IS NOT NULL AND i.resolved_at <= sp.completed_at THEN 1 ELSE 0 END)
@@ -760,7 +630,7 @@ pub(crate) fn issue_sprints<'a>(
     for keys in membership_keys.chunks(900) {
         let placeholders = std::iter::repeat_n("?", keys.len()).collect::<Vec<_>>().join(",");
         let sql = format!(
-            "SELECT si.issue_key, sp.id, sp.name, sp.state
+            "SELECT si.issue_key, sp.seq, sp.name, sp.state
              FROM sprint_issues si JOIN sprints sp ON sp.id = si.sprint_id
              WHERE si.removed_at IS NULL AND si.issue_key IN ({placeholders})
              ORDER BY si.issue_key, CASE sp.state WHEN 'active' THEN 0 WHEN 'future' THEN 1 ELSE 2 END, sp.id"
@@ -795,27 +665,28 @@ pub(crate) fn issue_sprints<'a>(
         .collect())
 }
 
-fn raw_sprint(connection: &Connection, id: i64) -> AppResult<RawSprint> {
+fn raw_sprint(connection: &Connection, seq: i64) -> AppResult<RawSprint> {
     connection
         .query_row(
-            "SELECT id, project_key, name, state, start_date, end_date, goal, created_at, completed_at FROM sprints WHERE id = ?1",
-            [id],
+            "SELECT id, seq, project_key, name, state, start_date, end_date, goal, created_at, completed_at FROM sprints WHERE seq = ?1",
+            [seq],
             |row| {
                 Ok(RawSprint {
                     id: row.get(0)?,
-                    project: row.get(1)?,
-                    name: row.get(2)?,
-                    state: row.get(3)?,
-                    start: row.get(4)?,
-                    end: row.get(5)?,
-                    goal: row.get(6)?,
-                    created: row.get(7)?,
-                    completed: row.get(8)?,
+                    seq: row.get(1)?,
+                    project: row.get(2)?,
+                    name: row.get(3)?,
+                    state: row.get(4)?,
+                    start: row.get(5)?,
+                    end: row.get(6)?,
+                    goal: row.get(7)?,
+                    created: row.get(8)?,
+                    completed: row.get(9)?,
                 })
             },
         )
         .optional()?
-        .ok_or_else(|| AppError::NotFound(format!("sprint {id}")))
+        .ok_or_else(|| AppError::NotFound(format!("sprint {seq}")))
 }
 
 fn sprint_data(connection: &Connection, id: i64, today: NaiveDate) -> AppResult<SprintData> {
@@ -826,7 +697,7 @@ fn sprint_data(connection: &Connection, id: i64, today: NaiveDate) -> AppResult<
         None
     };
     Ok(SprintData {
-        id: raw.id,
+        id: raw.seq,
         project: raw.project,
         name: raw.name,
         state: raw.state,
@@ -870,7 +741,7 @@ fn validate_level_zero(connection: &Connection, key: &str) -> AppResult<String> 
 fn open_sprint_for_issue(connection: &Connection, key: &str) -> AppResult<Option<i64>> {
     connection
         .query_row(
-            "SELECT sp.id FROM sprint_issues si JOIN sprints sp ON sp.id = si.sprint_id
+            "SELECT sp.seq FROM sprint_issues si JOIN sprints sp ON sp.id = si.sprint_id
              WHERE si.issue_key = ?1 AND si.removed_at IS NULL AND sp.state IN ('future', 'active')
              ORDER BY CASE sp.state WHEN 'active' THEN 0 ELSE 1 END, sp.id LIMIT 1",
             [key],
@@ -880,25 +751,59 @@ fn open_sprint_for_issue(connection: &Connection, key: &str) -> AppResult<Option
         .map_err(AppError::from)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn insert_sprint_event(
-    transaction: &Transaction<'_>,
-    operation_id: i64,
-    at: &str,
-    actor: &str,
-    issue_key: Option<&str>,
-    sprint_id: i64,
-    kind: &str,
-    field: Option<&str>,
-    old: Option<&str>,
-    new: Option<&str>,
-) -> AppResult<()> {
-    transaction.execute(
-        "INSERT INTO events(at, actor, issue_key, sprint_id, kind, field, old_value, new_value, operation_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![at, actor, issue_key, sprint_id, kind, field, old, new, operation_id],
+fn next_sprint_seq(connection: &Connection) -> AppResult<i64> {
+    connection
+        .query_row(
+            "SELECT MAX(
+                COALESCE((SELECT MAX(seq) FROM sprints),0),
+                COALESCE((SELECT seq FROM sqlite_sequence WHERE name='sprints'),0)
+             ) + 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(AppError::from)
+}
+
+fn project_uid(connection: &Connection, project: &str) -> AppResult<EntityUid> {
+    let value: String = connection.query_row("SELECT uid FROM projects WHERE key=?1", [project], |row| row.get(0))?;
+    value
+        .parse()
+        .map_err(|error| AppError::Internal(format!("invalid project uid {value}: {error}")))
+}
+
+fn sprint_uid(connection: &Connection, id: i64) -> AppResult<EntityUid> {
+    let value: String = connection.query_row("SELECT uid FROM sprints WHERE id=?1", [id], |row| row.get(0))?;
+    value
+        .parse()
+        .map_err(|error| AppError::Internal(format!("invalid sprint uid {value}: {error}")))
+}
+
+fn issue_uid(connection: &Connection, key: &str) -> AppResult<EntityUid> {
+    let value: String = connection.query_row("SELECT uid FROM issues WHERE key=?1", [key], |row| row.get(0))?;
+    value
+        .parse()
+        .map_err(|error| AppError::Internal(format!("invalid issue uid {value}: {error}")))
+}
+
+fn active_sprint_tags(connection: &Connection, sprint: EntityUid, issue: EntityUid) -> AppResult<BTreeSet<OpId>> {
+    let mut statement = connection.prepare(
+        "SELECT t.tag FROM sprint_member_tags t
+         WHERE t.sprint_uid=?1 AND t.issue_uid=?2 AND t.removed IS NULL
+           AND NOT EXISTS(
+             SELECT 1 FROM events e JOIN operations o ON o.id=e.operation_id
+             WHERE e.op_id=t.tag AND o.undone_by IS NOT NULL
+           )
+         ORDER BY t.tag",
     )?;
-    Ok(())
+    statement
+        .query_map(params![sprint.to_string(), issue.to_string()], |row| row.get::<_, String>(0))?
+        .map(|value| {
+            let value = value?;
+            value
+                .parse()
+                .map_err(|error| AppError::Internal(format!("invalid sprint member tag {value}: {error}")))
+        })
+        .collect()
 }
 
 fn parse_date(value: &str) -> AppResult<NaiveDate> {
@@ -1058,21 +963,16 @@ fn json_id(value: &Value) -> Option<String> {
         .or_else(|| value.as_i64().map(|value| value.to_string()))
 }
 
-/// Moves the sprint's open issues to `target` (or the backlog) and closes it, inside `transaction`.
-fn close_sprint(
-    transaction: &rusqlite::Transaction<'_>,
+/// Adds operations that move open issues to `target` (or the backlog) and close the sprint.
+fn push_close_sprint(
+    transaction: &Connection,
+    group: &mut OpGroup,
     sprint: &RawSprint,
-    target: Option<&RawSprint>,
-    operation_id: i64,
-    now: &str,
-    actor: &str,
+    target: Option<EntityUid>,
+    now: chrono::DateTime<chrono::Utc>,
 ) -> AppResult<()> {
-    let id = sprint.id;
-    if let Some(target) = target {
-        insert_sprint_event(transaction, operation_id, now, actor, None, target.id, "sprint_touched", None, None, None)?;
-    }
     let mut statement = transaction.prepare(
-        "SELECT si.issue_key
+        "SELECT i.uid
          FROM sprint_issues si
          JOIN issues i ON i.key = si.issue_key
          JOIN statuses st ON st.project_key = i.project_key AND st.name = i.status
@@ -1083,46 +983,32 @@ fn close_sprint(
         .query_map([sprint.id], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     drop(statement);
-    for issue_key in incomplete {
-        transaction.execute(
-            "UPDATE sprint_issues SET removed_at = ?3 WHERE sprint_id = ?1 AND issue_key = ?2 AND removed_at IS NULL",
-            params![id, issue_key, now],
-        )?;
-        let new_value = if let Some(target) = target {
-            transaction.execute(
-                "INSERT INTO sprint_issues(sprint_id, issue_key, added_at) VALUES (?1, ?2, ?3)",
-                params![target.id, issue_key, now],
-            )?;
-            target.id.to_string()
-        } else {
-            "backlog".to_owned()
-        };
-        insert_sprint_event(
-            transaction,
-            operation_id,
-            now,
-            actor,
-            Some(&issue_key),
-            id,
-            "sprint_moved",
-            None,
-            Some(&id.to_string()),
-            Some(&new_value),
-        )?;
+    let source_uid = sprint_uid(transaction, sprint.id)?;
+    group.push(source_uid, Operation::SprintSet { fields: BTreeMap::new() });
+    for issue in incomplete {
+        let issue: EntityUid = issue
+            .parse()
+            .map_err(|error| AppError::Internal(format!("invalid issue uid {issue}: {error}")))?;
+        if let Some(target) = target {
+            group.push(target, Operation::SprintMemberAdd { issue });
+        }
+        group.push(
+            source_uid,
+            Operation::SprintMemberRemove {
+                issue,
+                tags: active_sprint_tags(transaction, source_uid, issue)?,
+            },
+        );
     }
-    transaction.execute("UPDATE sprints SET state = 'closed', completed_at = ?2 WHERE id = ?1", params![id, now])?;
-    insert_sprint_event(
-        transaction,
-        operation_id,
-        now,
-        actor,
-        None,
-        id,
-        "sprint_completed",
-        None,
-        Some("active"),
-        Some("closed"),
-    )?;
+    group.push(
+        source_uid,
+        Operation::SprintSet {
+            fields: BTreeMap::from([
+                ("state".to_owned(), json!("closed")),
+                ("completed_at".to_owned(), json!(clock::format_timestamp(now))),
+            ]),
+        },
+    );
     Ok(())
 }
 
