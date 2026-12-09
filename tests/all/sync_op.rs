@@ -98,6 +98,7 @@ fn every_operation_round_trips_byte_for_byte() {
         Operation::RecurOccur {
             date: "2026-12-09".to_owned(),
             issue: uid(4),
+            seq: None,
         },
         Operation::ProjectSet {
             fields: fields(&[("name", json!("Tasks"))]),

@@ -1,6 +1,21 @@
 PRAGMA defer_foreign_keys = ON;
 
-ALTER TABLE projects ADD COLUMN uid TEXT;
+-- A project key may carry a `~XXXX` suffix (the last four characters of the project uid) when two
+-- replicas created projects with the same key: the later claim is stored as `KEY~XXXX`.
+CREATE TABLE projects_v6 (
+  key        TEXT PRIMARY KEY CHECK (
+               (key GLOB '[A-Z]*' AND key NOT GLOB '*[^A-Z0-9]*')
+               OR (key GLOB '[A-Z]*~[0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]'
+                   AND substr(key, 1, length(key) - 5) NOT GLOB '*[^A-Z0-9]*')
+             ),
+  name       TEXT NOT NULL,
+  next_seq   INTEGER NOT NULL DEFAULT 1 CHECK (next_seq >= 1),
+  created_at TEXT NOT NULL,
+  uid        TEXT
+);
+INSERT INTO projects_v6(key,name,next_seq,created_at) SELECT key,name,next_seq,created_at FROM projects;
+DROP TABLE projects;
+ALTER TABLE projects_v6 RENAME TO projects;
 CREATE UNIQUE INDEX projects_uid ON projects(uid) WHERE uid IS NOT NULL;
 
 CREATE TABLE issues_v6 (
@@ -122,6 +137,7 @@ CREATE TABLE link_tags (
   target_uid TEXT NOT NULL REFERENCES issues(uid) ON UPDATE CASCADE ON DELETE CASCADE,
   tag        TEXT NOT NULL UNIQUE,
   removed    TEXT,
+  added      TEXT,  -- HLC of the link.add that created the tag; NULL for tags from before the log
   PRIMARY KEY(source_uid, link_type, target_uid, tag)
 );
 CREATE INDEX link_tags_element ON link_tags(source_uid, link_type, target_uid, removed);
@@ -144,6 +160,7 @@ CREATE TABLE occurrence_claims (
   date      TEXT NOT NULL,
   issue_uid TEXT NOT NULL,
   hlc       TEXT NOT NULL,
+  seq       INTEGER,  -- ordinal of the occurrence in the rule's schedule, from the earliest claim
   PRIMARY KEY(rule_uid, date, issue_uid)
 );
 
@@ -166,9 +183,21 @@ CREATE TABLE local_replica (
   last_hlc   TEXT
 );
 
+-- `waits_on` is the uid of the entity whose arrival the operation waits for; NULL means unknown
+-- (retried after every group).
 CREATE TABLE pending_ops (
+  op_id    TEXT PRIMARY KEY,
+  op_json  TEXT NOT NULL,
+  waits_on TEXT
+);
+CREATE INDEX pending_ops_waits_on ON pending_ops(waits_on);
+
+-- Pending operations that failed with an error when retried. They are kept aside so that the
+-- error does not block every later write; `doctor` reports them.
+CREATE TABLE quarantined_ops (
   op_id   TEXT PRIMARY KEY,
-  op_json TEXT NOT NULL
+  op_json TEXT NOT NULL,
+  error   TEXT NOT NULL
 );
 
 CREATE TABLE project_values (

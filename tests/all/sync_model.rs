@@ -377,6 +377,7 @@ fn recurrence_chooses_earliest_and_reports_duplicates() {
         Operation::RecurOccur {
             date: "2026-12-09".to_owned(),
             issue: early_issue,
+            seq: None,
         },
     );
     let late = op(
@@ -387,6 +388,7 @@ fn recurrence_chooses_earliest_and_reports_duplicates() {
         Operation::RecurOccur {
             date: "2026-12-09".to_owned(),
             issue: late_issue,
+            seq: None,
         },
     );
     let mut state = State::default();

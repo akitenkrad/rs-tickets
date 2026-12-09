@@ -7,7 +7,10 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehav
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
-use crate::sync::{EntityUid, Hlc, Op, Operation};
+use crate::sync::{
+    DEFAULT_ISSUE_TYPE, DEFAULT_STATUS, EntityUid, Hlc, NameKind, NameRow, Op, Operation, list_definitions, name_rows, required_rows,
+    resolve_project_keys, transition_rows, type_alias_rows,
+};
 
 use super::operations::{StoredLink, StoredSprint, StoredSprintMembership};
 use super::recur::{RecurRule, StoredOccurrence, StoredRuleSnapshot};
@@ -65,7 +68,7 @@ fn apply_group_with(transaction: &Transaction<'_>, operations: &[Op], local: boo
     transaction.execute_batch("PRAGMA defer_foreign_keys=ON")?;
     for operation in operations {
         if operation.cmd.is_some() {
-            record_command(transaction, operation)?;
+            record_command(transaction, operation, operations)?;
         }
     }
     for operation in operations {
@@ -73,7 +76,12 @@ fn apply_group_with(transaction: &Transaction<'_>, operations: &[Op], local: boo
             transaction.execute("DELETE FROM pending_ops WHERE op_id=?1", [operation.id.to_string()])?;
             continue;
         }
-        match apply_one(transaction, operation)? {
+        let outcome = if local && !local_names_exist(transaction, operation)? {
+            ApplyOutcome::Pending
+        } else {
+            apply_one(transaction, operation, operations)?
+        };
+        match outcome {
             ApplyOutcome::Applied => record_applied(transaction, operation)?,
             ApplyOutcome::Pending if local => {
                 return Err(AppError::Workflow(format!(
@@ -84,21 +92,60 @@ fn apply_group_with(transaction: &Transaction<'_>, operations: &[Op], local: boo
             }
             ApplyOutcome::Pending => {
                 transaction.execute(
-                    "INSERT INTO pending_ops(op_id,op_json) VALUES (?1,?2)
-                     ON CONFLICT(op_id) DO UPDATE SET op_json=excluded.op_json",
-                    params![operation.id.to_string(), operation.to_json_line().trim_end()],
+                    "INSERT INTO pending_ops(op_id,op_json,waits_on) VALUES (?1,?2,?3)
+                     ON CONFLICT(op_id) DO UPDATE SET op_json=excluded.op_json,waits_on=excluded.waits_on",
+                    params![
+                        operation.id.to_string(),
+                        operation.to_json_line().trim_end(),
+                        missing_dependency(transaction, operation)?
+                    ],
                 )?;
             }
         }
     }
     retry_pending(transaction)?;
-    rematerialize_project_configurations(transaction)?;
     Ok(())
+}
+
+/// A local command may only use status and type names its project has. Operations received from
+/// the log are not held to this (07 §3.1): their names get rows (§3.2). Rejecting here keeps a
+/// command such as an undo from bringing back a name that was removed.
+fn local_names_exist(transaction: &Transaction<'_>, operation: &Op) -> AppResult<bool> {
+    let (project_key, fields) = match &operation.action {
+        Operation::IssueCreate { project, fields, .. } => (project_key(transaction, project)?, fields),
+        Operation::IssueSet { fields } => (
+            transaction
+                .query_row("SELECT project_key FROM issues WHERE uid=?1", [operation.target.to_string()], |row| {
+                    row.get(0)
+                })
+                .optional()?,
+            fields,
+        ),
+        _ => return Ok(true),
+    };
+    let Some(project_key) = project_key else { return Ok(true) };
+    for (field, table) in [("issue_type", "issue_types"), ("status", "statuses")] {
+        let Some(value) = fields.get(field).and_then(Value::as_str) else {
+            continue;
+        };
+        let exists = transaction
+            .query_row(
+                &format!("SELECT 1 FROM {table} WHERE project_key=?1 AND name=?2"),
+                params![project_key, value],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !exists {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Writes the `operations` row of a group from its command header: kind, summary, and the undo
 /// links. The row exists before any event of the group is inserted.
-fn record_command(transaction: &Transaction<'_>, operation: &Op) -> AppResult<()> {
+fn record_command(transaction: &Transaction<'_>, operation: &Op, group: &[Op]) -> AppResult<()> {
     let Some(header) = &operation.cmd else { return Ok(()) };
     // Look up before inserting: a conflicting INSERT still advances the AUTOINCREMENT counter,
     // which would leave gaps in the operation ids shown by `undo --list`.
@@ -117,7 +164,7 @@ fn record_command(transaction: &Transaction<'_>, operation: &Op) -> AppResult<()
         transaction.execute(
             "INSERT INTO operations(at,actor,kind,summary,replica,group_id) VALUES (?1,?2,?3,?4,?5,?6)",
             params![
-                operation_timestamp(transaction, operation)?,
+                group_timestamp(operation, group)?,
                 operation.actor,
                 header.kind,
                 header.summary,
@@ -142,45 +189,140 @@ fn record_command(transaction: &Transaction<'_>, operation: &Op) -> AppResult<()
     Ok(())
 }
 
-fn rematerialize_project_configurations(transaction: &Transaction<'_>) -> AppResult<()> {
-    let rows = transaction
-        .prepare("SELECT uid,key FROM projects WHERE uid IS NOT NULL ORDER BY uid")?
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
-        .collect::<Result<Vec<_>, _>>()?;
-    for (uid, key) in rows {
-        let uid = uid
-            .parse()
-            .map_err(|error| AppError::Internal(format!("invalid project uid {uid}: {error}")))?;
-        materialize_project_configuration(transaction, uid, &key, 0)?;
-    }
-    Ok(())
-}
-
+/// Retries the pending operations whose missing entity now exists (07 §3.3 意見 11). An operation
+/// that fails with an error is moved to `quarantined_ops`, so that it does not block later writes
+/// (意見 2).
 fn retry_pending(transaction: &Transaction<'_>) -> AppResult<()> {
     loop {
         let rows = {
-            let mut statement = transaction.prepare("SELECT op_json FROM pending_ops ORDER BY op_id")?;
-            statement.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?
+            let mut statement = transaction.prepare(
+                "SELECT op_id,op_json,waits_on FROM pending_ops p
+                 WHERE waits_on IS NULL
+                    OR EXISTS(SELECT 1 FROM projects WHERE uid=p.waits_on)
+                    OR EXISTS(SELECT 1 FROM issues WHERE uid=p.waits_on)
+                    OR EXISTS(SELECT 1 FROM sprints WHERE uid=p.waits_on)
+                    OR EXISTS(SELECT 1 FROM comments WHERE uid=p.waits_on)
+                    OR EXISTS(SELECT 1 FROM tombstones WHERE entity_uid=p.waits_on)
+                 ORDER BY op_id",
+            )?;
+            statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
         };
         let mut progress = false;
-        for json in rows {
-            let operation = Op::from_json_line(&json).map_err(|error| AppError::Invalid(format!("invalid pending operation: {error}")))?;
+        for (op_id, json, waits_on) in rows {
+            let operation = match Op::from_json_line(&json) {
+                Ok(operation) => operation,
+                Err(error) => {
+                    quarantine(transaction, &op_id, &json, &format!("invalid pending operation: {error}"))?;
+                    progress = true;
+                    continue;
+                }
+            };
             if is_applied(transaction, &operation)? {
-                transaction.execute("DELETE FROM pending_ops WHERE op_id=?1", [operation.id.to_string()])?;
+                transaction.execute("DELETE FROM pending_ops WHERE op_id=?1", [&op_id])?;
                 progress = true;
-            } else if apply_one(transaction, &operation)
-                .map_err(|error| AppError::Internal(format!("failed to retry pending {:?}: {error}", operation.action)))?
-                == ApplyOutcome::Applied
-            {
-                record_applied(transaction, &operation)
-                    .map_err(|error| AppError::Internal(format!("failed to record pending {:?}: {error}", operation.action)))?;
-                progress = true;
+                continue;
+            }
+            transaction.execute_batch("SAVEPOINT retry_pending")?;
+            let outcome = apply_one(transaction, &operation, &[]).and_then(|outcome| {
+                if outcome == ApplyOutcome::Applied {
+                    record_applied(transaction, &operation)?;
+                }
+                Ok(outcome)
+            });
+            match outcome {
+                Ok(ApplyOutcome::Applied) => {
+                    transaction.execute_batch("RELEASE retry_pending")?;
+                    progress = true;
+                }
+                Ok(ApplyOutcome::Pending) => {
+                    transaction.execute_batch("RELEASE retry_pending")?;
+                    let now_waits_on = missing_dependency(transaction, &operation)?;
+                    if now_waits_on != waits_on {
+                        transaction.execute("UPDATE pending_ops SET waits_on=?2 WHERE op_id=?1", params![op_id, now_waits_on])?;
+                        // Waiting on an entity that exists means the operation can never
+                        // progress through this entity: stop selecting it for this one.
+                        progress |= now_waits_on.is_some();
+                    }
+                }
+                Err(error) => {
+                    transaction.execute_batch("ROLLBACK TO retry_pending; RELEASE retry_pending")?;
+                    quarantine(transaction, &op_id, &json, &error.to_string())?;
+                    progress = true;
+                }
             }
         }
         if !progress {
             return Ok(());
         }
     }
+}
+
+fn quarantine(transaction: &Transaction<'_>, op_id: &str, json: &str, error: &str) -> AppResult<()> {
+    transaction.execute(
+        "INSERT INTO quarantined_ops(op_id,op_json,error) VALUES (?1,?2,?3)
+         ON CONFLICT(op_id) DO UPDATE SET op_json=excluded.op_json,error=excluded.error",
+        params![op_id, json, error],
+    )?;
+    transaction.execute("DELETE FROM pending_ops WHERE op_id=?1", [op_id])?;
+    Ok(())
+}
+
+/// The uid of the first entity a pending operation waits for (07 §3.1: a project, an issue, a
+/// sprint, the issue of a comment, the other end of a link, the parent of a rule), or `None`
+/// when every such entity exists.
+fn missing_dependency(transaction: &Transaction<'_>, operation: &Op) -> AppResult<Option<String>> {
+    let issue = |uid: String| (uid, "issues");
+    let mut needed: Vec<(String, &str)> = Vec::new();
+    let parent_of = |fields: &BTreeMap<String, Value>| fields.get("parent").and_then(Value::as_str).map(str::to_owned);
+    match &operation.action {
+        Operation::IssueCreate { project, fields, .. } => {
+            needed.push((project.clone(), "projects"));
+            needed.extend(parent_of(fields).map(issue));
+        }
+        Operation::IssueSet { fields } => {
+            needed.push(issue(operation.target.to_string()));
+            needed.extend(parent_of(fields).map(issue));
+        }
+        Operation::IssueRekey { .. } | Operation::LabelAdd { .. } | Operation::LabelRemove { .. } => {
+            needed.push(issue(operation.target.to_string()));
+        }
+        Operation::CommentAdd { issue: target, .. } => needed.push(issue(target.to_string())),
+        Operation::CommentEdit { .. } => needed.push((operation.target.to_string(), "comments")),
+        Operation::LinkAdd { link, .. } | Operation::LinkRemove { link, .. } => {
+            needed.push(issue(operation.target.to_string()));
+            needed.push(issue(link.to_string()));
+        }
+        Operation::SprintCreate { project, .. } => needed.push((project.clone(), "projects")),
+        Operation::SprintSet { .. } => needed.push((operation.target.to_string(), "sprints")),
+        Operation::SprintMemberAdd { issue: member } | Operation::SprintMemberRemove { issue: member, .. } => {
+            needed.push((operation.target.to_string(), "sprints"));
+            needed.push(issue(member.to_string()));
+        }
+        Operation::ViewPut { definition } | Operation::RecurPut { definition } => {
+            if let Some(project) = definition.get("project").and_then(Value::as_str) {
+                needed.push((project.to_owned(), "projects"));
+            }
+            if let Some(parent) = definition.get("parent").and_then(Value::as_str) {
+                needed.push(issue(parent.to_owned()));
+            }
+        }
+        _ => {}
+    }
+    for (uid, table) in needed {
+        let deleted = matches!(table, "sprints" | "comments")
+            && transaction
+                .query_row("SELECT 1 FROM tombstones WHERE entity_uid=?1", [&uid], |_| Ok(()))
+                .optional()?
+                .is_some();
+        if !deleted && !row_exists(transaction, table, &uid)? {
+            return Ok(Some(uid));
+        }
+    }
+    Ok(None)
 }
 
 fn is_applied(transaction: &Transaction<'_>, operation: &Op) -> AppResult<bool> {
@@ -232,7 +374,7 @@ fn record_applied(transaction: &Transaction<'_>, operation: &Op) -> AppResult<()
     Ok(())
 }
 
-fn apply_one(transaction: &Transaction<'_>, operation: &Op) -> AppResult<ApplyOutcome> {
+fn apply_one(transaction: &Transaction<'_>, operation: &Op, group: &[Op]) -> AppResult<ApplyOutcome> {
     match &operation.action {
         Operation::IssueCreate { project, seq, fields } => apply_issue_create(transaction, operation, project, *seq, fields),
         Operation::IssueSet { fields } => apply_issue_set(transaction, operation, fields),
@@ -247,13 +389,13 @@ fn apply_one(transaction: &Transaction<'_>, operation: &Op) -> AppResult<ApplyOu
         Operation::SprintCreate { project, seq, fields } => apply_sprint_create(transaction, operation, project, *seq, fields),
         Operation::SprintSet { fields } => apply_sprint_set(transaction, operation, fields),
         Operation::SprintDelete => apply_sprint_delete(transaction, operation),
-        Operation::SprintMemberAdd { issue } => apply_sprint_member_add(transaction, operation, *issue),
+        Operation::SprintMemberAdd { issue } => apply_sprint_member_add(transaction, operation, *issue, group),
         Operation::SprintMemberRemove { issue, tags, retract } => apply_sprint_member_remove(transaction, operation, *issue, tags, *retract),
         Operation::ViewPut { definition } => apply_view_put(transaction, operation, definition),
         Operation::ViewDelete => apply_definition_delete(transaction, operation, "view", "views"),
         Operation::RecurPut { definition } => apply_recur_put(transaction, operation, definition),
         Operation::RecurDelete => apply_recur_delete(transaction, operation),
-        Operation::RecurOccur { date, issue } => apply_recur_occur(transaction, operation, date, *issue),
+        Operation::RecurOccur { date, issue, seq } => apply_recur_occur(transaction, operation, date, *issue, *seq),
         Operation::ProjectSet { fields } => apply_project_set(transaction, operation, fields),
     }
 }
@@ -263,36 +405,66 @@ fn apply_project_set(transaction: &Transaction<'_>, operation: &Op, fields: &BTr
     let old_key = project_key(transaction, &operation.target.to_string())?;
     let mut old_values = BTreeMap::new();
     let mut applied = BTreeSet::new();
-    for (field, value) in fields {
+    for (field, value) in fields.iter().filter(|(field, _)| !field.starts_with('$')) {
         if set_clock_if_newer(transaction, operation.target, field, operation.hlc)? {
             old_values.insert(field.clone(), project_value(transaction, operation.target, field)?);
             applied.insert(field.clone());
-            transaction.execute(
-                "INSERT INTO project_values(entity_uid,field,value) VALUES (?1,?2,?3)
-                 ON CONFLICT(entity_uid,field) DO UPDATE SET value=excluded.value",
-                params![operation.target.to_string(), field, serde_json::to_string(value)?],
-            )?;
+            put_project_value(transaction, operation.target, field, value)?;
         }
     }
-    materialize_project(transaction, operation.target, operation.hlc.wall_ms)?;
-    recompute_issue_keys(transaction)?;
+    // Per-name history of the status and type definitions (07 §3.2): every list a project.set
+    // carries records its entries, whether or not the list itself wins.
+    for kind in [NameKind::Status, NameKind::IssueType] {
+        let Some(list) = fields.get(kind.field()) else { continue };
+        for (name, definition) in list_definitions(list) {
+            let field = format!("{}{name}", kind.history_prefix());
+            if set_clock_if_newer(transaction, operation.target, &field, operation.hlc)? {
+                put_project_value(transaction, operation.target, &field, &definition)?;
+            }
+        }
+    }
+    if let Some(Value::Array(aliases)) = fields.get("aliases") {
+        for alias in aliases.iter().filter_map(Value::as_str) {
+            set_clock_if_earlier(transaction, operation.target, &format!("$alias:{alias}"), operation.hlc)?;
+        }
+    }
+    if fields.get("key").and_then(Value::as_str).is_some()
+        && set_clock_if_earlier(transaction, operation.target, "$create", operation.hlc)?
+        && existed
+    {
+        transaction.execute(
+            "UPDATE projects SET created_at=?2 WHERE uid=?1",
+            params![operation.target.to_string(), operation_timestamp(transaction, operation)?],
+        )?;
+    }
+    materialize_project(transaction, operation.target, operation)?;
     if !existed {
         let key = project_key(transaction, &operation.target.to_string())?;
-        let key_value = key.map(Value::String);
-        insert_event(
-            transaction,
-            operation,
-            None,
-            None,
-            "project_created",
-            Some("project"),
-            None,
-            key_value.as_ref(),
-        )?;
+        if let Some(key) = key {
+            insert_event(
+                transaction,
+                operation,
+                None,
+                None,
+                "project_created",
+                Some("project"),
+                None,
+                Some(&Value::String(key)),
+            )?;
+        }
     } else {
         insert_project_change_events(transaction, operation, old_key.as_deref(), &old_values, &applied, fields)?;
     }
     Ok(ApplyOutcome::Applied)
+}
+
+fn put_project_value(transaction: &Transaction<'_>, uid: EntityUid, field: &str, value: &Value) -> AppResult<()> {
+    transaction.execute(
+        "INSERT INTO project_values(entity_uid,field,value) VALUES (?1,?2,?3)
+         ON CONFLICT(entity_uid,field) DO UPDATE SET value=excluded.value",
+        params![uid.to_string(), field, serde_json::to_string(value)?],
+    )?;
+    Ok(())
 }
 
 fn insert_project_change_events(
@@ -464,214 +636,394 @@ fn named_values(value: Option<&Value>) -> BTreeMap<String, Value> {
         .collect()
 }
 
-fn materialize_project(transaction: &Transaction<'_>, uid: EntityUid, wall_ms: u64) -> AppResult<()> {
+fn materialize_project(transaction: &Transaction<'_>, uid: EntityUid, operation: &Op) -> AppResult<()> {
     let key = project_value(transaction, uid, "key")?.and_then(|value| value.as_str().map(str::to_owned));
     let Some(key) = key else { return Ok(()) };
     let name = project_value(transaction, uid, "name")?
         .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_else(|| key.clone());
-    let existing: Option<String> = transaction
-        .query_row("SELECT key FROM projects WHERE uid=?1", [uid.to_string()], |row| row.get(0))
-        .optional()?;
-    match existing {
-        None => {
-            transaction.execute(
-                "INSERT INTO projects(key,name,next_seq,created_at,uid) VALUES (?1,?2,1,?3,?4)",
-                params![key, name, timestamp(wall_ms)?, uid.to_string()],
-            )?;
-        }
-        Some(old_key) if old_key != key => rename_project_key(transaction, &old_key, &key, &name)?,
-        Some(_) => {
-            transaction.execute("UPDATE projects SET name=?2 WHERE uid=?1", params![uid.to_string(), name])?;
-        }
-    }
-    if project_value(transaction, uid, "issue_types")?.is_none() {
+        .unwrap_or(key);
+    if row_exists(transaction, "projects", &uid.to_string())? {
+        transaction.execute("UPDATE projects SET name=?2 WHERE uid=?1 AND name<>?2", params![uid.to_string(), name])?;
+    } else {
+        // A new project enters under a temporary key; the key is resolved below together with
+        // every other claim of the same key (M1).
         transaction.execute(
-            "INSERT OR IGNORE INTO issue_types(project_key,name,hierarchy,position) VALUES (?1,'Task',0,0)",
-            [&key],
+            "INSERT INTO projects(key,name,next_seq,created_at,uid) VALUES (?1,?2,1,?3,?4)",
+            params![
+                temporary_project_key(uid),
+                name,
+                operation_timestamp(transaction, operation)?,
+                uid.to_string()
+            ],
         )?;
     }
-    if project_value(transaction, uid, "statuses")?.is_none() {
-        transaction.execute(
-            "INSERT OR IGNORE INTO statuses(project_key,name,category,position) VALUES (?1,'Open','new',0)",
-            [&key],
-        )?;
-    }
-    materialize_project_configuration(transaction, uid, &key, wall_ms)?;
-    materialize_issue_key_aliases(transaction, &key, wall_ms)?;
+    recompute_project_keys(transaction)?;
+    materialize_project_settings(transaction, uid)?;
+    materialize_aliases(transaction)?;
     Ok(())
 }
 
-fn materialize_issue_key_aliases(transaction: &Transaction<'_>, project: &str, wall_ms: u64) -> AppResult<()> {
-    transaction.execute(
-        "DELETE FROM issue_key_aliases WHERE issue_key IN (SELECT key FROM issues WHERE project_key=?1)",
-        [project],
-    )?;
-    let aliases = transaction
-        .prepare("SELECT alias FROM project_aliases WHERE project_key=?1 ORDER BY alias")?
-        .query_map([project], |row| row.get::<_, String>(0))?
+fn temporary_project_key(uid: EntityUid) -> String {
+    format!("TMP{uid}")
+}
+
+/// Stores every project under the key it is entitled to: the earliest claim of a key (by the HLC
+/// of the operation that set it) keeps it, later claims are stored as `KEY~xxxx` (M1).
+fn recompute_project_keys(transaction: &Transaction<'_>) -> AppResult<()> {
+    let rows = transaction
+        .prepare(
+            "SELECT p.uid,p.key,v.value,COALESCE(c.hlc,'') FROM projects p
+             LEFT JOIN project_values v ON v.entity_uid=p.uid AND v.field='key'
+             LEFT JOIN field_clock c ON c.entity_uid=p.uid AND c.field='key'
+             WHERE p.uid IS NOT NULL ORDER BY p.uid",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
-    let issues = transaction
-        .prepare("SELECT seq,key FROM issues WHERE project_key=?1 ORDER BY seq")?
-        .query_map([project], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
-        .collect::<Result<Vec<_>, _>>()?;
-    let at = timestamp(wall_ms)?;
-    for alias in aliases {
-        for (seq, key) in &issues {
-            transaction.execute(
-                "INSERT INTO issue_key_aliases(alias,issue_key,created_at) VALUES (?1,?2,?3)
-                 ON CONFLICT(alias) DO UPDATE SET issue_key=excluded.issue_key",
-                params![format!("{alias}-{seq}"), key, at],
-            )?;
+    let mut current = BTreeMap::new();
+    let mut claims = Vec::new();
+    for (uid, key, logical, clock) in rows {
+        let uid: EntityUid = uid
+            .parse()
+            .map_err(|error| AppError::Internal(format!("invalid project uid {uid}: {error}")))?;
+        let logical = match logical {
+            Some(value) => serde_json::from_str::<Value>(&value)?.as_str().map_or_else(|| key.clone(), str::to_owned),
+            None => key.clone(),
+        };
+        claims.push((uid, logical, clock));
+        current.insert(uid, key);
+    }
+    let desired = resolve_project_keys(&claims);
+    let changes = desired
+        .iter()
+        .filter(|(uid, key)| current.get(uid) != Some(key))
+        .map(|(uid, key)| (*uid, current[uid].clone(), key.clone()))
+        .collect::<Vec<_>>();
+    if changes.is_empty() {
+        return Ok(());
+    }
+    for (uid, old, _) in &changes {
+        let temporary = temporary_project_key(*uid);
+        if *old != temporary {
+            rename_project_key(transaction, old, &temporary)?;
         }
     }
+    for (uid, _, new) in &changes {
+        rename_project_key(transaction, &temporary_project_key(*uid), new)?;
+    }
+    recompute_issue_keys(transaction)?;
     Ok(())
 }
 
-fn materialize_project_configuration(transaction: &Transaction<'_>, uid: EntityUid, project: &str, wall_ms: u64) -> AppResult<()> {
-    if let Some(Value::Array(aliases)) = project_value(transaction, uid, "aliases")? {
-        transaction.execute("DELETE FROM project_aliases WHERE project_key=?1", [project])?;
-        for alias in aliases.iter().filter_map(Value::as_str) {
+/// Rows of `statuses`, `issue_types`, `transitions`, `required_fields` and `issue_type_aliases`
+/// of a project (07 §3.2). Only rows that change are written (M12). A project that never received
+/// a key through the log (created before the operation log) keeps its rows; only the names its
+/// issues use are added.
+fn materialize_project_settings(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<()> {
+    let Some(key) = project_key(transaction, &uid.to_string())? else {
+        return Ok(());
+    };
+    let managed = project_value(transaction, uid, "key")?.is_some();
+    let statuses = desired_name_rows(transaction, uid, &key, NameKind::Status, managed)?;
+    let types = desired_name_rows(transaction, uid, &key, NameKind::IssueType, managed)?;
+    let existing_types = name_table(transaction, &key, NameKind::IssueType)?;
+    let type_rows = if managed {
+        types.clone()
+    } else {
+        let mut rows = existing_types.clone();
+        rows.extend(types.clone());
+        rows
+    };
+    let required = project_value(transaction, uid, "required_fields")?.map(|value| required_rows(Some(&value), &type_rows));
+    let aliases = project_value(transaction, uid, "issue_type_aliases")?.map(|value| type_alias_rows(Some(&value), &type_rows));
+
+    // Drop the rows that refer to types about to disappear before the types themselves.
+    let current_required = transaction
+        .prepare("SELECT issue_type,field FROM required_fields WHERE project_key=?1")?
+        .query_map([&key], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let current_aliases = transaction
+        .prepare("SELECT alias,type_name FROM issue_type_aliases WHERE project_key=?1")?
+        .query_map([&key], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    for (issue_type, field) in &current_required {
+        let keep = match &required {
+            Some(required) => required.contains(&(issue_type.clone(), field.clone())),
+            None => type_rows.contains_key(issue_type),
+        };
+        if !keep {
             transaction.execute(
-                "INSERT INTO project_aliases(alias,project_key,created_at) VALUES (?1,?2,?3)
-                 ON CONFLICT(alias) DO UPDATE SET project_key=excluded.project_key",
-                params![alias, project, timestamp(wall_ms)?],
+                "DELETE FROM required_fields WHERE project_key=?1 AND issue_type=?2 AND field=?3",
+                params![key, issue_type, field],
             )?;
         }
     }
-    if let Some(Value::Array(issue_types)) = project_value(transaction, uid, "issue_types")? {
-        let desired = issue_types
-            .iter()
-            .filter_map(|value| value.get("name").and_then(Value::as_str))
-            .collect::<BTreeSet<_>>();
-        for (position, value) in issue_types.iter().enumerate() {
-            let Some(name) = value.get("name").and_then(Value::as_str) else {
-                continue;
-            };
-            let hierarchy = value.get("hierarchy").and_then(Value::as_i64).unwrap_or(0);
-            let position = value.get("position").and_then(Value::as_i64).unwrap_or(position as i64);
+    for (alias, type_name) in &current_aliases {
+        let keep = match &aliases {
+            Some(aliases) => aliases.get(alias) == Some(type_name),
+            None => type_rows.contains_key(type_name),
+        };
+        if !keep {
+            transaction.execute("DELETE FROM issue_type_aliases WHERE project_key=?1 AND alias=?2", params![key, alias])?;
+        }
+    }
+    write_name_table(transaction, &key, NameKind::Status, &statuses, managed)?;
+    write_name_table(transaction, &key, NameKind::IssueType, &types, managed)?;
+    for (issue_type, field) in required.iter().flatten() {
+        if !current_required.contains(&(issue_type.clone(), field.clone())) {
             transaction.execute(
-                "INSERT INTO issue_types(project_key,name,hierarchy,position) VALUES (?1,?2,?3,?4)
-                 ON CONFLICT(project_key,name) DO UPDATE SET hierarchy=excluded.hierarchy,position=excluded.position",
-                params![project, name, hierarchy, position],
+                "INSERT INTO required_fields(project_key,issue_type,field) VALUES (?1,?2,?3)",
+                params![key, issue_type, field],
             )?;
         }
-        let existing = transaction
-            .prepare("SELECT name FROM issue_types WHERE project_key=?1")?
-            .query_map([project], |row| row.get::<_, String>(0))?
+    }
+    for (alias, type_name) in aliases.iter().flatten() {
+        if current_aliases.get(alias) != Some(type_name) {
+            transaction.execute(
+                "INSERT INTO issue_type_aliases(project_key,alias,type_name) VALUES (?1,?2,?3)",
+                params![key, alias, type_name],
+            )?;
+        }
+    }
+    if let Some(transitions) = project_value(transaction, uid, "transitions")? {
+        let desired = transition_rows(Some(&transitions));
+        let rows = transaction
+            .prepare("SELECT id,from_status,to_status,name FROM transitions WHERE project_key=?1 ORDER BY id")?
+            .query_map([&key], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    (
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ),
+                ))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
-        for name in existing {
-            if !desired.contains(name.as_str()) {
-                transaction.execute(
-                    "DELETE FROM issue_types WHERE project_key=?1 AND name=?2
-                     AND NOT EXISTS(SELECT 1 FROM issues WHERE project_key=?1 AND issue_type=?2)
-                     AND NOT EXISTS(SELECT 1 FROM recur_rules WHERE project_key=?1 AND issue_type=?2)",
-                    params![project, name],
-                )?;
-            }
-        }
-    }
-    if let Some(aliases) = project_value(transaction, uid, "issue_type_aliases")? {
-        transaction.execute("DELETE FROM issue_type_aliases WHERE project_key=?1", [project])?;
-        match aliases {
-            Value::Object(entries) => {
-                for (alias, name) in entries {
-                    if let Some(name) = name.as_str() {
-                        transaction.execute(
-                            "INSERT INTO issue_type_aliases(project_key,alias,type_name) VALUES (?1,?2,?3)",
-                            params![project, alias, name],
-                        )?;
-                    }
-                }
-            }
-            Value::Array(entries) => {
-                for entry in entries {
-                    let alias = entry.get("alias").and_then(Value::as_str);
-                    let name = entry.get("type_name").or_else(|| entry.get("name")).and_then(Value::as_str);
-                    if let (Some(alias), Some(name)) = (alias, name) {
-                        transaction.execute(
-                            "INSERT INTO issue_type_aliases(project_key,alias,type_name) VALUES (?1,?2,?3)",
-                            params![project, alias, name],
-                        )?;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(Value::Array(statuses)) = project_value(transaction, uid, "statuses")? {
-        let desired = statuses
-            .iter()
-            .filter_map(|value| value.get("name").and_then(Value::as_str))
-            .collect::<BTreeSet<_>>();
-        for (position, value) in statuses.iter().enumerate() {
-            let Some(name) = value.get("name").and_then(Value::as_str) else {
+        let mut kept = BTreeSet::new();
+        for (id, row) in rows {
+            if desired.contains(&row) && kept.insert(row) {
                 continue;
-            };
-            let category = value.get("category").and_then(Value::as_str).unwrap_or("new");
-            let position = value.get("position").and_then(Value::as_i64).unwrap_or(position as i64);
-            let pinned = value.get("pinned").and_then(Value::as_bool).map_or(0, i64::from);
-            transaction.execute(
-                "INSERT INTO statuses(project_key,name,category,position,pinned) VALUES (?1,?2,?3,?4,?5)
-                 ON CONFLICT(project_key,name) DO UPDATE SET category=excluded.category,position=excluded.position,pinned=excluded.pinned",
-                params![project, name, category, position, pinned],
-            )?;
-        }
-        let existing = transaction
-            .prepare("SELECT name FROM statuses WHERE project_key=?1")?
-            .query_map([project], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        for name in existing {
-            if !desired.contains(name.as_str()) {
-                transaction.execute(
-                    "DELETE FROM statuses WHERE project_key=?1 AND name=?2
-                     AND NOT EXISTS(SELECT 1 FROM issues WHERE project_key=?1 AND status=?2)",
-                    params![project, name],
-                )?;
             }
+            transaction.execute("DELETE FROM transitions WHERE id=?1", [id])?;
         }
-    }
-    if let Some(Value::Array(transitions)) = project_value(transaction, uid, "transitions")? {
-        transaction.execute("DELETE FROM transitions WHERE project_key=?1", [project])?;
-        for value in transitions {
-            let Some(to_status) = value.get("to_status").or_else(|| value.get("to")).and_then(Value::as_str) else {
-                continue;
-            };
+        for (from, to, name) in desired.difference(&kept) {
             transaction.execute(
                 "INSERT INTO transitions(project_key,from_status,to_status,name) VALUES (?1,?2,?3,?4)",
-                params![
-                    project,
-                    value.get("from_status").or_else(|| value.get("from")).and_then(Value::as_str),
-                    to_status,
-                    value.get("name").and_then(Value::as_str)
-                ],
+                params![key, from, to, name],
             )?;
-        }
-    }
-    if let Some(Value::Array(required)) = project_value(transaction, uid, "required_fields")? {
-        transaction.execute("DELETE FROM required_fields WHERE project_key=?1", [project])?;
-        for value in required {
-            let pair = value.as_array();
-            let issue_type = value
-                .get("issue_type")
-                .and_then(Value::as_str)
-                .or_else(|| pair.and_then(|pair| pair.first()).and_then(Value::as_str));
-            let field = value
-                .get("field")
-                .and_then(Value::as_str)
-                .or_else(|| pair.and_then(|pair| pair.get(1)).and_then(Value::as_str));
-            if let (Some(issue_type), Some(field)) = (issue_type, field) {
-                transaction.execute(
-                    "INSERT INTO required_fields(project_key,issue_type,field) VALUES (?1,?2,?3)",
-                    params![project, issue_type, field],
-                )?;
-            }
         }
     }
     Ok(())
 }
 
-fn rename_project_key(transaction: &Transaction<'_>, old: &str, new: &str, name: &str) -> AppResult<()> {
+/// The rows a name table must hold: [`name_rows`] for a project managed through the log; for a
+/// project from before the log, only the used names that have no row yet.
+fn desired_name_rows(
+    transaction: &Transaction<'_>,
+    uid: EntityUid,
+    key: &str,
+    kind: NameKind,
+    managed: bool,
+) -> AppResult<BTreeMap<String, NameRow>> {
+    let column = kind.issue_field();
+    let used = transaction
+        .prepare(&format!("SELECT DISTINCT {column} FROM issues WHERE project_key=?1"))?
+        .query_map([key], |row| row.get::<_, String>(0))?
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    if !managed {
+        let existing = name_table(transaction, key, kind)?;
+        let missing = used.into_iter().filter(|name| !existing.contains_key(name)).collect::<BTreeSet<_>>();
+        let base = existing.values().map(|row| row.position).max().map_or(0, |position| position + 1);
+        return Ok(missing
+            .into_iter()
+            .enumerate()
+            .map(|(offset, name)| (name, kind.undefined_row(base + i64::try_from(offset).unwrap_or(0))))
+            .collect());
+    }
+    let list = project_value(transaction, uid, kind.field())?;
+    let mut history = BTreeMap::new();
+    for name in &used {
+        if let Some(definition) = project_value(transaction, uid, &format!("{}{name}", kind.history_prefix()))? {
+            history.insert(name.clone(), definition);
+        }
+    }
+    Ok(name_rows(kind, list.as_ref(), &used, |name| history.get(name).cloned()))
+}
+
+fn name_table(transaction: &Transaction<'_>, key: &str, kind: NameKind) -> AppResult<BTreeMap<String, NameRow>> {
+    let sql = match kind {
+        NameKind::Status => "SELECT name,category,NULL,position,pinned FROM statuses WHERE project_key=?1",
+        NameKind::IssueType => "SELECT name,NULL,hierarchy,position,0 FROM issue_types WHERE project_key=?1",
+    };
+    Ok(transaction
+        .prepare(sql)?
+        .query_map([key], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                NameRow {
+                    category: row.get(1)?,
+                    hierarchy: row.get(2)?,
+                    position: row.get(3)?,
+                    pinned: row.get::<_, i64>(4)? != 0,
+                },
+            ))
+        })?
+        .collect::<Result<BTreeMap<_, _>, _>>()?)
+}
+
+fn write_name_table(transaction: &Transaction<'_>, key: &str, kind: NameKind, rows: &BTreeMap<String, NameRow>, managed: bool) -> AppResult<()> {
+    let existing = name_table(transaction, key, kind)?;
+    for (name, row) in rows {
+        if existing.get(name) == Some(row) {
+            continue;
+        }
+        match kind {
+            NameKind::Status => transaction.execute(
+                "INSERT INTO statuses(project_key,name,category,position,pinned) VALUES (?1,?2,?3,?4,?5)
+                 ON CONFLICT(project_key,name) DO UPDATE SET category=excluded.category,position=excluded.position,pinned=excluded.pinned",
+                params![key, name, row.category, row.position, i64::from(row.pinned)],
+            )?,
+            NameKind::IssueType => transaction.execute(
+                "INSERT INTO issue_types(project_key,name,hierarchy,position) VALUES (?1,?2,?3,?4)
+                 ON CONFLICT(project_key,name) DO UPDATE SET hierarchy=excluded.hierarchy,position=excluded.position",
+                params![key, name, row.hierarchy, row.position],
+            )?,
+        };
+    }
+    if managed {
+        let table = match kind {
+            NameKind::Status => "statuses",
+            NameKind::IssueType => "issue_types",
+        };
+        for name in existing.keys().filter(|name| !rows.contains_key(*name)) {
+            transaction.execute(&format!("DELETE FROM {table} WHERE project_key=?1 AND name=?2"), params![key, name])?;
+        }
+    }
+    Ok(())
+}
+
+/// `project_aliases` and `issue_key_aliases` (M8). An alias belongs to the project whose claim of
+/// it is earliest among the projects that list it; its issue key aliases are the alias times every
+/// issue of that project. Only aliases of projects that received an alias list through the log are
+/// managed; rows from before the log are kept.
+fn materialize_aliases(transaction: &Transaction<'_>) -> AppResult<()> {
+    let rows = transaction
+        .prepare(
+            "SELECT p.uid,p.key,v.value FROM projects p
+             JOIN project_values v ON v.entity_uid=p.uid AND v.field='aliases'
+             ORDER BY p.uid",
+        )?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    // alias -> (claim clock, project uid, project key)
+    let mut owners: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    for (uid, key, value) in &rows {
+        let aliases: Value = serde_json::from_str(value)?;
+        for alias in aliases.as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let clock: String = transaction
+                .query_row(
+                    "SELECT hlc FROM field_clock WHERE entity_uid=?1 AND field=?2",
+                    params![uid, format!("$alias:{alias}")],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or_default();
+            let candidate = (clock, uid.clone(), key.clone());
+            match owners.get(alias) {
+                Some(current) if (&current.0, &current.1) <= (&candidate.0, &candidate.1) => {}
+                _ => {
+                    owners.insert(alias.to_owned(), candidate);
+                }
+            }
+        }
+    }
+    let managed_projects = rows.iter().map(|(_, key, _)| key.clone()).collect::<BTreeSet<_>>();
+    let existing = transaction
+        .prepare("SELECT alias,project_key,created_at FROM project_aliases")?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, (row.get::<_, String>(1)?, row.get::<_, String>(2)?)))
+        })?
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    let mut created = BTreeMap::new();
+    for (alias, (clock, _, key)) in &owners {
+        let at = match clock.parse::<Hlc>() {
+            Ok(clock) => timestamp(clock.wall_ms)?,
+            Err(_) => existing.get(alias).map(|(_, at)| at.clone()).map_or_else(|| timestamp(0), Ok)?,
+        };
+        created.insert(alias.clone(), at.clone());
+        if existing.get(alias) != Some(&(key.clone(), at.clone())) {
+            transaction.execute(
+                "INSERT INTO project_aliases(alias,project_key,created_at) VALUES (?1,?2,?3)
+                 ON CONFLICT(alias) DO UPDATE SET project_key=excluded.project_key,created_at=excluded.created_at",
+                params![alias, key, at],
+            )?;
+        }
+    }
+    for (alias, (key, _)) in &existing {
+        if managed_projects.contains(key) && !owners.contains_key(alias) {
+            transaction.execute("DELETE FROM project_aliases WHERE alias=?1", [alias])?;
+        }
+    }
+
+    let mut desired = BTreeMap::new();
+    for (alias, (_, _, key)) in &owners {
+        let issues = transaction
+            .prepare("SELECT seq,key FROM issues WHERE project_key=?1 AND key=?1||'-'||seq")?
+            .query_map([key], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (seq, issue_key) in issues {
+            desired.insert(format!("{alias}-{seq}"), (issue_key, created[alias].clone()));
+        }
+    }
+    let current = transaction
+        .prepare(
+            "SELECT a.alias,a.issue_key,a.created_at,i.project_key FROM issue_key_aliases a
+             LEFT JOIN issues i ON i.key=a.issue_key",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (row.get::<_, String>(1)?, row.get::<_, String>(2)?),
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let claimed = owners.keys().cloned().collect::<BTreeSet<_>>();
+    let mut existing_aliases = BTreeMap::new();
+    for (alias, row, project) in current {
+        let prefix = alias.rsplit_once('-').map_or(alias.as_str(), |(prefix, _)| prefix);
+        let managed = project.is_some_and(|project| managed_projects.contains(&project)) || claimed.contains(prefix);
+        if managed && !desired.contains_key(&alias) {
+            transaction.execute("DELETE FROM issue_key_aliases WHERE alias=?1", [&alias])?;
+        } else {
+            existing_aliases.insert(alias, row);
+        }
+    }
+    for (alias, row) in desired {
+        if existing_aliases.get(&alias) != Some(&row) {
+            transaction.execute(
+                "INSERT INTO issue_key_aliases(alias,issue_key,created_at) VALUES (?1,?2,?3)
+                 ON CONFLICT(alias) DO UPDATE SET issue_key=excluded.issue_key,created_at=excluded.created_at",
+                params![alias, row.0, row.1],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn rename_project_key(transaction: &Transaction<'_>, old: &str, new: &str) -> AppResult<()> {
     for table in [
         "issue_types",
         "issue_type_aliases",
@@ -686,7 +1038,7 @@ fn rename_project_key(transaction: &Transaction<'_>, old: &str, new: &str, name:
     ] {
         transaction.execute(&format!("UPDATE {table} SET project_key=?2 WHERE project_key=?1"), params![old, new])?;
     }
-    transaction.execute("UPDATE projects SET key=?2,name=?3 WHERE key=?1", params![old, new, name])?;
+    transaction.execute("UPDATE projects SET key=?2 WHERE key=?1", params![old, new])?;
     Ok(())
 }
 
@@ -717,20 +1069,21 @@ fn apply_issue_create(
     let Some(project_key) = project_key(transaction, project)? else {
         return Ok(ApplyOutcome::Pending);
     };
-    if !issue_references_exist(transaction, &project_key, fields)? {
+    if !parent_exists(transaction, fields)? {
         return Ok(ApplyOutcome::Pending);
     }
     let uid = operation.target.to_string();
     let exists = row_exists(transaction, "issues", &uid)?;
     let create_wins = set_clock_if_earlier(transaction, operation.target, "$create", operation.hlc)?;
+    let at = operation_timestamp(transaction, operation)?;
+    let mut projects = BTreeSet::from([project.to_owned()]);
     if !exists {
         let summary = fields.get("summary").and_then(Value::as_str).unwrap_or("(untitled)");
-        let issue_type = fields.get("issue_type").and_then(Value::as_str).unwrap_or("Task");
-        let status = fields.get("status").and_then(Value::as_str).unwrap_or("Open");
-        let at = operation_timestamp(transaction, operation)?;
+        let issue_type = fields.get("issue_type").and_then(Value::as_str).unwrap_or(DEFAULT_ISSUE_TYPE);
+        let status = fields.get("status").and_then(Value::as_str).unwrap_or(DEFAULT_STATUS);
         transaction.execute(
             "INSERT INTO issues(key,project_key,seq,issue_type,summary,status,created_at,updated_at,version,uid)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?7,1,?8)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,1,?9)",
             params![
                 format!("__sync__{uid}"),
                 project_key,
@@ -739,12 +1092,9 @@ fn apply_issue_create(
                 summary,
                 status,
                 at,
+                touch_timestamp(operation)?,
                 uid
             ],
-        )?;
-        transaction.execute(
-            "UPDATE projects SET next_seq=MAX(next_seq,?2) WHERE key=?1",
-            params![project_key, u64_to_i64(seq.saturating_add(1))?],
         )?;
         set_clock(transaction, operation.target, "$seq", operation.hlc)?;
         for (field, value) in fields {
@@ -760,13 +1110,24 @@ fn apply_issue_create(
             None,
             fields.get("summary"),
         )?;
+        if let Some(parent) = fields.get("parent").filter(|parent| !parent.is_null()) {
+            touch_parent_events(transaction, operation, None, Some(parent))?;
+        }
     } else {
         if create_wins {
-            transaction.execute("UPDATE issues SET project_key=?2 WHERE uid=?1", params![uid, project_key])?;
+            let old_project: Option<String> = transaction.query_row(
+                "SELECT p.uid FROM issues i JOIN projects p ON p.key=i.project_key WHERE i.uid=?1",
+                [&uid],
+                |row| row.get(0),
+            )?;
+            projects.extend(old_project);
+            transaction.execute(
+                "UPDATE issues SET project_key=?2,created_at=?3 WHERE uid=?1",
+                params![uid, project_key, at],
+            )?;
         }
         if set_clock_if_newer(transaction, operation.target, "$seq", operation.hlc)? {
             transaction.execute("UPDATE issues SET seq=?2 WHERE uid=?1", params![uid, u64_to_i64(seq)?])?;
-            touch_issue(transaction, operation.target, &operation_timestamp(transaction, operation)?)?;
         }
         let mut changed = false;
         for (field, value) in fields {
@@ -776,20 +1137,56 @@ fn apply_issue_create(
             increment_version(transaction, operation.target)?;
         }
     }
+    claim_sequence(transaction, operation.target, seq)?;
+    touch_issue(transaction, operation)?;
     recompute_issue_keys(transaction)?;
+    for project in projects {
+        if let Ok(project) = project.parse() {
+            materialize_project_settings(transaction, project)?;
+        }
+    }
+    materialize_aliases(transaction)?;
+    materialize_occurrences_of_issue(transaction, operation.target)?;
     Ok(ApplyOutcome::Applied)
 }
 
+/// Re-materializes the occurrences of every rule that claims `issue`: the issue may have just
+/// arrived (M2) or changed its sequence number, which an occurrence without a claimed `seq` uses.
+fn materialize_occurrences_of_issue(transaction: &Transaction<'_>, issue: EntityUid) -> AppResult<()> {
+    let rules = transaction
+        .prepare("SELECT DISTINCT rule_uid FROM occurrence_claims WHERE issue_uid=?1 ORDER BY rule_uid")?
+        .query_map([issue.to_string()], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for rule in rules {
+        if let Ok(rule) = rule.parse() {
+            materialize_occurrences_for_rule(transaction, rule)?;
+        }
+    }
+    Ok(())
+}
+
+/// Raises the project's `next_seq` above a sequence number an issue claimed (by `issue.create` or
+/// `issue.rekey`), so that a number once used is not handed out again.
+fn claim_sequence(transaction: &Transaction<'_>, issue: EntityUid, seq: u64) -> AppResult<()> {
+    transaction.execute(
+        "UPDATE projects SET next_seq=MAX(next_seq,?2) WHERE key=(SELECT project_key FROM issues WHERE uid=?1)",
+        params![issue.to_string(), u64_to_i64(seq.saturating_add(1))?],
+    )?;
+    Ok(())
+}
+
 fn apply_issue_set(transaction: &Transaction<'_>, operation: &Op, fields: &BTreeMap<String, Value>) -> AppResult<ApplyOutcome> {
-    let project_key = transaction
-        .query_row("SELECT project_key FROM issues WHERE uid=?1", [operation.target.to_string()], |row| {
-            row.get::<_, String>(0)
-        })
+    let project = transaction
+        .query_row(
+            "SELECT p.uid FROM issues i JOIN projects p ON p.key=i.project_key WHERE i.uid=?1",
+            [operation.target.to_string()],
+            |row| row.get::<_, Option<String>>(0),
+        )
         .optional()?;
-    let Some(project_key) = project_key else {
+    let Some(project) = project else {
         return Ok(ApplyOutcome::Pending);
     };
-    if !issue_references_exist(transaction, &project_key, fields)? {
+    if !parent_exists(transaction, fields)? {
         return Ok(ApplyOutcome::Pending);
     }
     let mut changed = false;
@@ -802,7 +1199,12 @@ fn apply_issue_set(transaction: &Transaction<'_>, operation: &Op, fields: &BTree
     if changed || fields.contains_key("$version") {
         increment_version(transaction, operation.target)?;
     }
-    recompute_issue_keys(transaction)?;
+    touch_issue(transaction, operation)?;
+    if (fields.contains_key("status") || fields.contains_key("issue_type"))
+        && let Some(project) = project.and_then(|project| project.parse().ok())
+    {
+        materialize_project_settings(transaction, project)?;
+    }
     Ok(ApplyOutcome::Applied)
 }
 
@@ -814,7 +1216,6 @@ fn apply_issue_rekey(transaction: &Transaction<'_>, operation: &Op, seq: u64) ->
         let old: i64 = transaction.query_row("SELECT seq FROM issues WHERE uid=?1", [operation.target.to_string()], |row| row.get(0))?;
         let new = u64_to_i64(seq)?;
         transaction.execute("UPDATE issues SET seq=?2 WHERE uid=?1", params![operation.target.to_string(), new])?;
-        touch_issue(transaction, operation.target, &operation_timestamp(transaction, operation)?)?;
         if old != new {
             increment_version(transaction, operation.target)?;
             let key = issue_key(transaction, operation.target)?;
@@ -830,27 +1231,17 @@ fn apply_issue_rekey(transaction: &Transaction<'_>, operation: &Op, seq: u64) ->
             )?;
         }
     }
+    claim_sequence(transaction, operation.target, seq)?;
+    touch_issue(transaction, operation)?;
     recompute_issue_keys(transaction)?;
+    materialize_aliases(transaction)?;
+    materialize_occurrences_of_issue(transaction, operation.target)?;
     Ok(ApplyOutcome::Applied)
 }
 
-fn issue_references_exist(transaction: &Transaction<'_>, project_key: &str, fields: &BTreeMap<String, Value>) -> AppResult<bool> {
-    for (field, table) in [("issue_type", "issue_types"), ("status", "statuses")] {
-        let Some(value) = fields.get(field).and_then(Value::as_str) else {
-            continue;
-        };
-        if transaction
-            .query_row(
-                &format!("SELECT 1 FROM {table} WHERE project_key=?1 AND name=?2"),
-                params![project_key, value],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_none()
-        {
-            return Ok(false);
-        }
-    }
+/// Whether the parent an issue operation sets exists. A missing parent is the only reference that
+/// keeps an issue operation pending (07 §3.1): status and type names get rows instead (§3.2).
+fn parent_exists(transaction: &Transaction<'_>, fields: &BTreeMap<String, Value>) -> AppResult<bool> {
     let Some(parent) = fields.get("parent") else { return Ok(true) };
     let Some(parent) = parent.as_str() else { return Ok(parent.is_null()) };
     row_exists(transaction, "issues", parent)
@@ -869,9 +1260,6 @@ fn apply_issue_field(transaction: &Transaction<'_>, operation: &Op, field: &str,
     )?;
     let changed = old.as_ref() != Some(value);
     let propagated_type_rename = field == "issue_type" && group_has_event(transaction, operation, "issue_type_renamed")?;
-    if !propagated_type_rename {
-        touch_issue(transaction, operation.target, &operation_timestamp(transaction, operation)?)?;
-    }
     if !initial && changed && !propagated_type_rename {
         let key = issue_key(transaction, operation.target)?;
         let kind = if field == "status" { "transitioned" } else { "field_changed" };
@@ -901,6 +1289,17 @@ fn group_has_event(transaction: &Transaction<'_>, operation: &Op, kind: &str) ->
            WHERE o.group_id=?1 AND e.kind=?2
          )",
         params![operation.group.to_string(), kind],
+        |row| row.get(0),
+    )?)
+}
+
+fn group_has_issue_event(transaction: &Transaction<'_>, operation: &Op, kind: &str, issue_key: &str) -> AppResult<bool> {
+    Ok(transaction.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM events e JOIN operations o ON o.id=e.operation_id
+           WHERE o.group_id=?1 AND e.kind=?2 AND e.issue_key=?3
+         )",
+        params![operation.group.to_string(), kind, issue_key],
         |row| row.get(0),
     )?)
 }
@@ -988,6 +1387,7 @@ fn apply_label_add(transaction: &Transaction<'_>, operation: &Op, label: &str) -
         params![operation.target.to_string(), label, operation.id.to_string()],
     )?;
     materialize_label(transaction, operation.target, label, operation)?;
+    touch_issue(transaction, operation)?;
     Ok(ApplyOutcome::Applied)
 }
 
@@ -998,11 +1398,12 @@ fn apply_label_remove(transaction: &Transaction<'_>, operation: &Op, label: &str
     for tag in tags {
         transaction.execute(
             "INSERT INTO label_tags(issue_uid,label,tag,removed) VALUES (?1,?2,?3,?4)
-             ON CONFLICT(tag) DO UPDATE SET removed=COALESCE(label_tags.removed,excluded.removed)",
+             ON CONFLICT(tag) DO UPDATE SET removed=CASE WHEN label_tags.removed IS NULL OR excluded.removed<label_tags.removed THEN excluded.removed ELSE label_tags.removed END",
             params![operation.target.to_string(), label, tag.to_string(), operation.hlc.to_string()],
         )?;
     }
     materialize_label(transaction, operation.target, label, operation)?;
+    touch_issue(transaction, operation)?;
     Ok(ApplyOutcome::Applied)
 }
 
@@ -1023,7 +1424,8 @@ fn materialize_label(transaction: &Transaction<'_>, issue: EntityUid, label: &st
     } else {
         transaction.execute("DELETE FROM labels WHERE issue_key=?1 AND label=?2", params![key, label])?;
     }
-    if active != existed {
+    // The labels of a new issue are part of its `created` event, as in the previous version (L1).
+    if active != existed && !(active && group_has_issue_event(transaction, operation, "created", &key)?) {
         insert_event(
             transaction,
             operation,
@@ -1068,8 +1470,8 @@ fn apply_comment_add(transaction: &Transaction<'_>, operation: &Op, issue: Entit
     } else {
         if create_wins {
             transaction.execute(
-                "UPDATE comments SET issue_key=?2 WHERE uid=?1",
-                params![operation.target.to_string(), issue_key],
+                "UPDATE comments SET issue_key=?2,created_at=?3 WHERE uid=?1",
+                params![operation.target.to_string(), issue_key, operation_timestamp(transaction, operation)?],
             )?;
         }
         if set_clock_if_newer(transaction, operation.target, "body", operation.hlc)? {
@@ -1099,10 +1501,7 @@ fn apply_comment_edit(transaction: &Transaction<'_>, operation: &Op, body: &str)
 }
 
 fn apply_delete(transaction: &Transaction<'_>, operation: &Op, kind: &str, table: &str) -> AppResult<ApplyOutcome> {
-    transaction.execute(
-        "INSERT OR IGNORE INTO tombstones(entity_uid,hlc,kind) VALUES (?1,?2,?3)",
-        params![operation.target.to_string(), operation.hlc.to_string(), kind],
-    )?;
+    bury(transaction, operation, kind)?;
     if kind == "comment" {
         transaction.execute(&format!("DELETE FROM {table} WHERE uid=?1"), [operation.target.to_string()])?;
     }
@@ -1114,9 +1513,15 @@ fn apply_link_add(transaction: &Transaction<'_>, operation: &Op, link_type: &str
         return Ok(ApplyOutcome::Pending);
     }
     transaction.execute(
-        "INSERT INTO link_tags(source_uid,link_type,target_uid,tag,removed) VALUES (?1,?2,?3,?4,NULL)
-         ON CONFLICT(tag) DO NOTHING",
-        params![operation.target.to_string(), link_type, link.to_string(), operation.id.to_string()],
+        "INSERT INTO link_tags(source_uid,link_type,target_uid,tag,removed,added) VALUES (?1,?2,?3,?4,NULL,?5)
+         ON CONFLICT(tag) DO UPDATE SET added=excluded.added",
+        params![
+            operation.target.to_string(),
+            link_type,
+            link.to_string(),
+            operation.id.to_string(),
+            operation.hlc.to_string()
+        ],
     )?;
     materialize_link(transaction, operation.target, link_type, link, operation)?;
     Ok(ApplyOutcome::Applied)
@@ -1135,7 +1540,7 @@ fn apply_link_remove(
     for tag in tags {
         transaction.execute(
             "INSERT INTO link_tags(source_uid,link_type,target_uid,tag,removed) VALUES (?1,?2,?3,?4,?5)
-             ON CONFLICT(tag) DO UPDATE SET removed=COALESCE(link_tags.removed,excluded.removed)",
+             ON CONFLICT(tag) DO UPDATE SET removed=CASE WHEN link_tags.removed IS NULL OR excluded.removed<link_tags.removed THEN excluded.removed ELSE link_tags.removed END",
             params![
                 operation.target.to_string(),
                 link_type,
@@ -1149,46 +1554,70 @@ fn apply_link_remove(
     Ok(ApplyOutcome::Applied)
 }
 
+/// The `links` row of `(source, type, target)`: present while any add of a log link type that maps
+/// to the same database type is not removed. Its uid and `created_at` come from the earliest add
+/// (by HLC), so they do not depend on the delivery order.
 fn materialize_link(transaction: &Transaction<'_>, source: EntityUid, link_type: &str, target: EntityUid, operation: &Op) -> AppResult<()> {
     let source_key = issue_key(transaction, source)?.unwrap_or_default();
     let target_key = issue_key(transaction, target)?.unwrap_or_default();
     let db_type = database_link_type(link_type);
-    let active: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM link_tags WHERE source_uid=?1 AND link_type=?2 AND target_uid=?3 AND removed IS NULL)",
-        params![source.to_string(), link_type, target.to_string()],
-        |row| row.get(0),
-    )?;
-    let existed: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM links WHERE link_type=?1 AND source_key=?2 AND target_key=?3)",
-        params![db_type, source_key, target_key],
-        |row| row.get(0),
-    )?;
-    let existing_created: Option<String> = transaction
+    let tags = transaction
+        .prepare("SELECT link_type,tag,removed,added FROM link_tags WHERE source_uid=?1 AND target_uid=?2")?
+        .query_map(params![source.to_string(), target.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|(kind, ..)| database_link_type(kind) == db_type)
+        .collect::<Vec<_>>();
+    let active = tags.iter().any(|(_, _, removed, _)| removed.is_none());
+    let earliest = tags
+        .iter()
+        .filter_map(|(_, tag, _, added)| Some((added.as_ref()?, tag)))
+        .min()
+        .map(|(added, tag)| -> AppResult<(String, String)> { Ok((tag.clone(), hlc_wall_timestamp(added)?)) })
+        .transpose()?;
+    let existing: Option<(String, Option<String>)> = transaction
         .query_row(
-            "SELECT created_at FROM links WHERE link_type=?1 AND source_key=?2 AND target_key=?3",
+            "SELECT created_at,uid FROM links WHERE link_type=?1 AND source_key=?2 AND target_key=?3",
             params![db_type, source_key, target_key],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    if active {
-        transaction.execute(
-            "INSERT OR IGNORE INTO links(link_type,source_key,target_key,created_at,uid) VALUES (?1,?2,?3,?4,?5)",
-            params![
-                db_type,
-                source_key,
-                target_key,
-                operation_timestamp(transaction, operation)?,
-                EntityUid::from_ulid(ulid::Ulid::new()).to_string()
-            ],
-        )?;
-    } else {
+    let existed = existing.is_some();
+    if active && source_key != target_key {
+        let (uid, created_at) = match (&earliest, &existing) {
+            (Some((tag, at)), _) => (tag.clone(), at.clone()),
+            (None, Some((at, uid))) => (uid.clone().unwrap_or_default(), at.clone()),
+            (None, None) => (operation.id.to_string(), operation_timestamp(transaction, operation)?),
+        };
+        if existing.as_ref() != Some(&(created_at.clone(), Some(uid.clone()))) {
+            transaction.execute(
+                "INSERT INTO links(link_type,source_key,target_key,created_at,uid) VALUES (?1,?2,?3,?4,?5)
+                 ON CONFLICT(link_type,source_key,target_key) DO UPDATE SET created_at=excluded.created_at,uid=excluded.uid",
+                params![db_type, source_key, target_key, created_at, uid],
+            )?;
+        }
+    } else if existed {
         transaction.execute(
             "DELETE FROM links WHERE link_type=?1 AND source_key=?2 AND target_key=?3",
             params![db_type, source_key, target_key],
         )?;
     }
-    if active != existed {
-        let created_at = existing_created.unwrap_or(operation_timestamp(transaction, operation)?);
+    let now_active = active && source_key != target_key;
+    if now_active != existed {
+        let created_at = match &existing {
+            Some((at, _)) => at.clone(),
+            None => earliest
+                .as_ref()
+                .map_or_else(|| operation_timestamp(transaction, operation), |(_, at)| Ok(at.clone()))?,
+        };
+        let active = now_active;
         let stored = serde_json::to_value(StoredLink {
             link_type: db_type.to_owned(),
             source_key: source_key.clone(),
@@ -1231,12 +1660,7 @@ fn materialize_link(transaction: &Transaction<'_>, source: EntityUid, link_type:
 }
 
 fn database_link_type(value: &str) -> &'static str {
-    match value.to_ascii_lowercase().as_str() {
-        "blocks" => "Blocks",
-        "duplicate" => "Duplicate",
-        "cloners" => "Cloners",
-        _ => "Relates",
-    }
+    crate::sync::database_link_type(value)
 }
 
 fn outward_link_verb(value: &str) -> &'static str {
@@ -1290,8 +1714,13 @@ fn apply_sprint_create(
         )?;
     } else if create_wins {
         transaction.execute(
-            "UPDATE sprints SET project_key=?2,seq=?3 WHERE uid=?1",
-            params![operation.target.to_string(), project_key, u64_to_i64(seq)?],
+            "UPDATE sprints SET project_key=?2,seq=?3,created_at=?4 WHERE uid=?1",
+            params![
+                operation.target.to_string(),
+                project_key,
+                u64_to_i64(seq)?,
+                operation_timestamp(transaction, operation)?
+            ],
         )?;
     }
     for (field, value) in fields {
@@ -1385,7 +1814,7 @@ fn apply_sprint_field(transaction: &Transaction<'_>, operation: &Op, field: &str
     Ok(())
 }
 
-fn apply_sprint_member_add(transaction: &Transaction<'_>, operation: &Op, issue: EntityUid) -> AppResult<ApplyOutcome> {
+fn apply_sprint_member_add(transaction: &Transaction<'_>, operation: &Op, issue: EntityUid, group: &[Op]) -> AppResult<ApplyOutcome> {
     if has_tombstone(transaction, operation.target)? {
         transaction.execute(
             "INSERT INTO sprint_member_tags(sprint_uid,issue_uid,tag,removed) VALUES (?1,?2,?3,NULL)
@@ -1417,24 +1846,70 @@ fn apply_sprint_member_add(transaction: &Transaction<'_>, operation: &Op, issue:
     materialize_sprint_members(transaction, operation.target)?;
     transaction.execute(
         "UPDATE sprint_issues SET added_at=?2 WHERE tag=?1",
-        params![operation.id.to_string(), operation_timestamp(transaction, operation)?],
+        params![operation.id.to_string(), command_timestamp(transaction, operation)?],
     )?;
     if !existed {
-        insert_event(
-            transaction,
-            operation,
-            Some(&issue_key),
-            Some(sprint_id),
-            "sprint_moved",
-            None,
-            Some(&Value::String(previous.map_or_else(|| "backlog".to_owned(), |value| value.1.to_string()))),
-            Some(&Value::from(sprint_seq)),
-        )?;
-        if let Some((old_id, _)) = previous {
-            insert_event(transaction, operation, None, Some(old_id), "sprint_touched", None, None, None)?;
+        let carried_over = match previous {
+            Some((old_id, _)) => closes_sprint_in_group(transaction, group, old_id)?,
+            None => false,
+        };
+        if let (true, Some((old_id, old_seq))) = (carried_over, previous) {
+            // Completing a sprint with carry-over records, as the previous version did, one
+            // `sprint_touched` on the target and the moves on the completed sprint (L1).
+            if !group_has_sprint_event(transaction, operation, "sprint_touched", sprint_id)? {
+                insert_event(transaction, operation, None, Some(sprint_id), "sprint_touched", None, None, None)?;
+            }
+            insert_event(
+                transaction,
+                operation,
+                Some(&issue_key),
+                Some(old_id),
+                "sprint_moved",
+                None,
+                Some(&Value::from(old_seq)),
+                Some(&Value::from(sprint_seq)),
+            )?;
+        } else {
+            insert_event(
+                transaction,
+                operation,
+                Some(&issue_key),
+                Some(sprint_id),
+                "sprint_moved",
+                None,
+                Some(&Value::String(previous.map_or_else(|| "backlog".to_owned(), |value| value.1.to_string()))),
+                Some(&Value::from(sprint_seq)),
+            )?;
+            if let Some((old_id, _)) = previous {
+                insert_event(transaction, operation, None, Some(old_id), "sprint_touched", None, None, None)?;
+            }
         }
     }
     Ok(ApplyOutcome::Applied)
+}
+
+/// Whether `group` completes the sprint with local id `sprint_id` (a `sprint.set` to `closed`).
+fn closes_sprint_in_group(transaction: &Transaction<'_>, group: &[Op], sprint_id: i64) -> AppResult<bool> {
+    for operation in group {
+        if let Operation::SprintSet { fields } = &operation.action
+            && fields.get("state").and_then(Value::as_str) == Some("closed")
+            && sprint_identity(transaction, operation.target)?.is_some_and(|(id, _)| id == sprint_id)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn group_has_sprint_event(transaction: &Transaction<'_>, operation: &Op, kind: &str, sprint_id: i64) -> AppResult<bool> {
+    Ok(transaction.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM events e JOIN operations o ON o.id=e.operation_id
+           WHERE o.group_id=?1 AND e.kind=?2 AND e.sprint_id=?3
+         )",
+        params![operation.group.to_string(), kind, sprint_id],
+        |row| row.get(0),
+    )?)
 }
 
 fn apply_sprint_member_remove(
@@ -1451,7 +1926,7 @@ fn apply_sprint_member_remove(
             }
             transaction.execute(
                 "INSERT INTO sprint_member_tags(sprint_uid,issue_uid,tag,removed) VALUES (?1,?2,?3,?4)
-                 ON CONFLICT(tag) DO UPDATE SET removed=COALESCE(sprint_member_tags.removed,excluded.removed)",
+                 ON CONFLICT(tag) DO UPDATE SET removed=CASE WHEN sprint_member_tags.removed IS NULL OR excluded.removed<sprint_member_tags.removed THEN excluded.removed ELSE sprint_member_tags.removed END",
                 params![
                     operation.target.to_string(),
                     issue.to_string(),
@@ -1480,9 +1955,17 @@ fn apply_sprint_member_remove(
         if retract {
             mark_sprint_member_retracted(transaction, tag, operation)?;
         }
+        // The membership ends at the earliest removal of the tag, whichever arrives first.
+        let earliest_removal = transaction
+            .query_row("SELECT removed FROM sprint_member_tags WHERE tag=?1", [tag.to_string()], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten()
+            .is_none_or(|removed| operation.hlc.to_string() < removed);
         transaction.execute(
             "INSERT INTO sprint_member_tags(sprint_uid,issue_uid,tag,removed) VALUES (?1,?2,?3,?4)
-             ON CONFLICT(tag) DO UPDATE SET removed=COALESCE(sprint_member_tags.removed,excluded.removed)",
+             ON CONFLICT(tag) DO UPDATE SET removed=CASE WHEN sprint_member_tags.removed IS NULL OR excluded.removed<sprint_member_tags.removed THEN excluded.removed ELSE sprint_member_tags.removed END",
             params![
                 operation.target.to_string(),
                 issue.to_string(),
@@ -1493,10 +1976,10 @@ fn apply_sprint_member_remove(
         if sprint_member_is_retracted(transaction, &tag.to_string())? {
             transaction.execute("DELETE FROM sprint_issues WHERE tag=?1", [tag.to_string()])?;
         } else {
-            let removed_at = operation_timestamp(transaction, operation)?;
+            let removed_at = command_timestamp(transaction, operation)?;
             let changed = transaction.execute(
-                "UPDATE sprint_issues SET removed_at=?2 WHERE tag=?1 AND removed_at IS NULL",
-                params![tag.to_string(), removed_at],
+                "UPDATE sprint_issues SET removed_at=?2 WHERE tag=?1 AND (removed_at IS NULL OR ?3)",
+                params![tag.to_string(), removed_at, earliest_removal],
             )?;
             if changed == 0 {
                 transaction.execute(
@@ -1567,13 +2050,11 @@ fn open_sprint_for_issue_uid(transaction: &Transaction<'_>, issue: EntityUid, ex
 
 fn apply_sprint_delete(transaction: &Transaction<'_>, operation: &Op) -> AppResult<ApplyOutcome> {
     if has_tombstone(transaction, operation.target)? {
+        bury(transaction, operation, "sprint")?;
         return Ok(ApplyOutcome::Applied);
     }
     let Some((id, seq)) = sprint_identity(transaction, operation.target)? else {
-        transaction.execute(
-            "INSERT OR IGNORE INTO tombstones(entity_uid,hlc,kind) VALUES (?1,?2,'sprint')",
-            params![operation.target.to_string(), operation.hlc.to_string()],
-        )?;
+        bury(transaction, operation, "sprint")?;
         return Ok(ApplyOutcome::Applied);
     };
     let sprint = transaction.query_row(
@@ -1638,11 +2119,21 @@ fn apply_sprint_delete(transaction: &Transaction<'_>, operation: &Op) -> AppResu
     )?;
     transaction.execute("DELETE FROM sprint_issues WHERE sprint_id=?1", [id])?;
     transaction.execute("DELETE FROM sprints WHERE id=?1", [id])?;
-    transaction.execute(
-        "INSERT OR IGNORE INTO tombstones(entity_uid,hlc,kind) VALUES (?1,?2,'sprint')",
-        params![operation.target.to_string(), operation.hlc.to_string()],
-    )?;
+    bury(transaction, operation, "sprint")?;
     Ok(ApplyOutcome::Applied)
+}
+
+/// Records the deletion of a comment or sprint. The tombstone keeps the earliest delete, and the
+/// entity's field clocks are dropped: a deleted entity's state must not depend on which of its
+/// writes arrived before the delete.
+fn bury(transaction: &Transaction<'_>, operation: &Op, kind: &str) -> AppResult<()> {
+    transaction.execute(
+        "INSERT INTO tombstones(entity_uid,hlc,kind) VALUES (?1,?2,?3)
+         ON CONFLICT(entity_uid) DO UPDATE SET hlc=MIN(tombstones.hlc,excluded.hlc)",
+        params![operation.target.to_string(), operation.hlc.to_string(), kind],
+    )?;
+    transaction.execute("DELETE FROM field_clock WHERE entity_uid=?1", [operation.target.to_string()])?;
+    Ok(())
 }
 
 fn materialize_sprint_members(transaction: &Transaction<'_>, sprint: EntityUid) -> AppResult<()> {
@@ -1694,10 +2185,16 @@ fn apply_view_put(transaction: &Transaction<'_>, operation: &Op, definition: &Va
     let Some(project) = definition_project_key(transaction, definition)? else {
         return Ok(ApplyOutcome::Pending);
     };
+    let created = put_created_at(transaction, operation, "views")?;
     if !set_clock_if_newer(transaction, operation.target, "definition", operation.hlc)? {
         return Ok(ApplyOutcome::Applied);
     }
     let before = view_snapshot(transaction, operation.target)?;
+    let Some(project) = project else {
+        // A definition without a project has no row.
+        delete_view_row(transaction, operation, before)?;
+        return Ok(ApplyOutcome::Applied);
+    };
     let name = definition
         .get("name")
         .and_then(Value::as_str)
@@ -1705,9 +2202,10 @@ fn apply_view_put(transaction: &Transaction<'_>, operation: &Op, definition: &Va
     let text = serde_json::to_string(definition)?;
     let at = operation_timestamp(transaction, operation)?;
     transaction.execute(
-        "INSERT INTO views(project_key,name,definition,created_at,updated_at,uid) VALUES (?1,?2,?3,?4,?4,?5)
-         ON CONFLICT(uid) DO UPDATE SET project_key=excluded.project_key,name=excluded.name,definition=excluded.definition,updated_at=excluded.updated_at",
-        params![project, name, text, at, operation.target.to_string()],
+        "INSERT INTO views(project_key,name,definition,created_at,updated_at,uid) VALUES (?1,?2,?3,?4,?5,?6)
+         ON CONFLICT(uid) DO UPDATE SET project_key=excluded.project_key,name=excluded.name,definition=excluded.definition,
+           created_at=excluded.created_at,updated_at=excluded.updated_at",
+        params![project, name, text, created, at, operation.target.to_string()],
     )?;
     let after = view_snapshot(transaction, operation.target)?.ok_or_else(|| AppError::Internal("view vanished after put".to_owned()))?;
     insert_event(
@@ -1723,6 +2221,44 @@ fn apply_view_put(transaction: &Transaction<'_>, operation: &Op, definition: &Va
     Ok(ApplyOutcome::Applied)
 }
 
+/// `created_at` of a view or rule row: the time of the earliest `put` of the definition, whether
+/// or not that put wins. Updates an existing row when `operation` is the earliest so far.
+fn put_created_at(transaction: &Transaction<'_>, operation: &Op, table: &str) -> AppResult<String> {
+    if set_clock_if_earlier(transaction, operation.target, "$create", operation.hlc)? {
+        let at = operation_timestamp(transaction, operation)?;
+        transaction.execute(
+            &format!("UPDATE {table} SET created_at=?2 WHERE uid=?1"),
+            params![operation.target.to_string(), at],
+        )?;
+        return Ok(at);
+    }
+    let clock: String = transaction.query_row(
+        "SELECT hlc FROM field_clock WHERE entity_uid=?1 AND field='$create'",
+        [operation.target.to_string()],
+        |row| row.get(0),
+    )?;
+    hlc_wall_timestamp(&clock)
+}
+
+fn delete_view_row(transaction: &Transaction<'_>, operation: &Op, before: Option<(i64, Value)>) -> AppResult<()> {
+    transaction.execute("DELETE FROM views WHERE uid=?1", [operation.target.to_string()])?;
+    if let Some((id, snapshot)) = before {
+        insert_event(
+            transaction,
+            operation,
+            None,
+            None,
+            "view_snapshot",
+            Some(&id.to_string()),
+            Some(&snapshot),
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+/// The `view_snapshot` of a view row. Its `definition` is the view definition itself, serialized
+/// as the previous version stored it (L1); the row keeps the sync form (project, name, definition).
 fn view_snapshot(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<Option<(i64, Value)>> {
     let row = transaction
         .query_row(
@@ -1740,17 +2276,64 @@ fn view_snapshot(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<Opt
             },
         )
         .optional()?;
-    row.map(|row| Ok((row.id, Value::String(serde_json::to_string(&row)?)))).transpose()
+    row.map(|mut row| {
+        row.definition = view_definition_text(&row.definition);
+        Ok((row.id, Value::String(serde_json::to_string(&row)?)))
+    })
+    .transpose()
+}
+
+/// The view definition inside a stored sync definition, re-serialized through
+/// [`crate::views::ViewDefinition`] when it parses as one.
+fn view_definition_text(stored: &str) -> String {
+    let Ok(value) = serde_json::from_str::<Value>(stored) else {
+        return stored.to_owned();
+    };
+    let inner = value.get("definition").cloned().unwrap_or(value);
+    match serde_json::from_value::<crate::views::ViewDefinition>(inner.clone()) {
+        Ok(definition) => serde_json::to_string(&definition).unwrap_or_else(|_| inner.to_string()),
+        Err(_) => inner.to_string(),
+    }
 }
 
 fn apply_recur_put(transaction: &Transaction<'_>, operation: &Op, definition: &Value) -> AppResult<ApplyOutcome> {
     let Some(project) = definition_project_key(transaction, definition)? else {
         return Ok(ApplyOutcome::Pending);
     };
+    // Decide whether to stay pending before advancing any clock (H4).
+    let parent = match definition.get("parent").and_then(Value::as_str) {
+        Some(uid) => {
+            let uid = uid
+                .parse()
+                .map_err(|error| AppError::Invalid(format!("invalid recurrence parent uid {uid}: {error}")))?;
+            let Some(key) = issue_key(transaction, uid)? else {
+                return Ok(ApplyOutcome::Pending);
+            };
+            Some(key)
+        }
+        None => None,
+    };
+    let created = put_created_at(transaction, operation, "recur_rules")?;
     if !set_clock_if_newer(transaction, operation.target, "definition", operation.hlc)? {
         return Ok(ApplyOutcome::Applied);
     }
     let before = recur_snapshot(transaction, operation.target)?;
+    let Some(project) = project else {
+        transaction.execute("DELETE FROM recur_rules WHERE uid=?1", [operation.target.to_string()])?;
+        if let Some((id, snapshot)) = before {
+            insert_event(
+                transaction,
+                operation,
+                None,
+                None,
+                "recur_rule_snapshot",
+                Some(&id.to_string()),
+                Some(&snapshot),
+                None,
+            )?;
+        }
+        return Ok(ApplyOutcome::Applied);
+    };
     let complete = [
         "name",
         "summary_template",
@@ -1767,14 +2350,29 @@ fn apply_recur_put(transaction: &Transaction<'_>, operation: &Op, definition: &V
             .and_then(Value::as_str)
             .map_or_else(|| operation.target.to_string(), str::to_owned);
         let at = operation_timestamp(transaction, operation)?;
+        // Every column is reset, so the row does not depend on the definitions applied before.
         transaction.execute(
             "INSERT INTO recur_rules(
-               project_key,name,summary_template,issue_type,labels,frequency,interval,duration_days,first_date,
+               project_key,name,summary_template,issue_type,parent_key,priority,labels,description_template,
+               story_points,frequency,interval,weekday,month_day,duration_days,first_date,until_date,
                horizon_days,paused,created_at,updated_at,uid,sync_definition
-             ) VALUES (?1,?2,?2,'Task','[]','daily',1,1,'1970-01-01',14,0,?3,?3,?4,?5)
+             ) VALUES (?1,?2,?2,'Task',NULL,NULL,'[]','',NULL,'daily',1,NULL,NULL,1,'1970-01-01',NULL,14,0,?3,?4,?5,?6)
              ON CONFLICT(uid) DO UPDATE SET project_key=excluded.project_key,name=excluded.name,
-               updated_at=excluded.updated_at,sync_definition=excluded.sync_definition",
-            params![project, name, at, operation.target.to_string(), serde_json::to_string(definition)?],
+               summary_template=excluded.summary_template,issue_type=excluded.issue_type,parent_key=excluded.parent_key,
+               priority=excluded.priority,labels=excluded.labels,description_template=excluded.description_template,
+               story_points=excluded.story_points,frequency=excluded.frequency,interval=excluded.interval,
+               weekday=excluded.weekday,month_day=excluded.month_day,duration_days=excluded.duration_days,
+               first_date=excluded.first_date,until_date=excluded.until_date,horizon_days=excluded.horizon_days,
+               paused=excluded.paused,created_at=excluded.created_at,updated_at=excluded.updated_at,
+               sync_definition=excluded.sync_definition",
+            params![
+                project,
+                name,
+                created,
+                at,
+                operation.target.to_string(),
+                serde_json::to_string(definition)?
+            ],
         )?;
         materialize_occurrences_for_rule(transaction, operation.target)?;
         if !group_has_event(transaction, operation, "issue_type_renamed")? {
@@ -1788,18 +2386,6 @@ fn apply_recur_put(transaction: &Transaction<'_>, operation: &Op, definition: &V
     let description_template = required_definition_str(definition, "description_template")?;
     let frequency = required_definition_str(definition, "frequency")?;
     let first_date = required_definition_str(definition, "first_date")?;
-    let parent = match definition.get("parent").and_then(Value::as_str) {
-        Some(uid) => {
-            let uid = uid
-                .parse()
-                .map_err(|error| AppError::Invalid(format!("invalid recurrence parent uid {uid}: {error}")))?;
-            let Some(key) = issue_key(transaction, uid)? else {
-                return Ok(ApplyOutcome::Pending);
-            };
-            Some(key)
-        }
-        None => None,
-    };
     let labels = definition.get("labels").cloned().unwrap_or_else(|| Value::Array(Vec::new()));
     let interval = definition.get("interval").and_then(Value::as_i64).unwrap_or(1);
     let weekday = definition
@@ -1823,14 +2409,15 @@ fn apply_recur_put(transaction: &Transaction<'_>, operation: &Op, definition: &V
            project_key,name,summary_template,issue_type,parent_key,priority,labels,description_template,
            story_points,frequency,interval,weekday,month_day,duration_days,first_date,until_date,
            horizon_days,paused,created_at,updated_at,uid,sync_definition
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?19,?20,?21)
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?22,?19,?20,?21)
          ON CONFLICT(uid) DO UPDATE SET project_key=excluded.project_key,name=excluded.name,
            summary_template=excluded.summary_template,issue_type=excluded.issue_type,parent_key=excluded.parent_key,
            priority=excluded.priority,labels=excluded.labels,description_template=excluded.description_template,
            story_points=excluded.story_points,frequency=excluded.frequency,interval=excluded.interval,
            weekday=excluded.weekday,month_day=excluded.month_day,duration_days=excluded.duration_days,
            first_date=excluded.first_date,until_date=excluded.until_date,horizon_days=excluded.horizon_days,
-           paused=excluded.paused,updated_at=excluded.updated_at,sync_definition=excluded.sync_definition",
+           paused=excluded.paused,created_at=excluded.created_at,updated_at=excluded.updated_at,
+           sync_definition=excluded.sync_definition",
         params![
             project,
             name,
@@ -1853,6 +2440,7 @@ fn apply_recur_put(transaction: &Transaction<'_>, operation: &Op, definition: &V
             at,
             operation.target.to_string(),
             serde_json::to_string(definition)?,
+            created,
         ],
     )?;
     materialize_occurrences_for_rule(transaction, operation.target)?;
@@ -1974,13 +2562,13 @@ fn apply_recur_delete(transaction: &Transaction<'_>, operation: &Op) -> AppResul
     Ok(ApplyOutcome::Applied)
 }
 
-fn definition_project_key(transaction: &Transaction<'_>, definition: &Value) -> AppResult<Option<String>> {
-    if let Some(uid) = definition.get("project").and_then(Value::as_str) {
-        return project_key(transaction, uid);
+/// The project key of a view or rule definition: `Ok(None)` (pending) while the project has not
+/// arrived, `Ok(Some(None))` for a definition without a project, which has no row.
+fn definition_project_key(transaction: &Transaction<'_>, definition: &Value) -> AppResult<Option<Option<String>>> {
+    match definition.get("project").and_then(Value::as_str) {
+        Some(uid) => Ok(project_key(transaction, uid)?.map(Some)),
+        None => Ok(Some(None)),
     }
-    Ok(transaction
-        .query_row("SELECT key FROM projects ORDER BY key LIMIT 1", [], |row| row.get(0))
-        .optional()?)
 }
 
 fn apply_definition_delete(transaction: &Transaction<'_>, operation: &Op, _kind: &str, table: &str) -> AppResult<ApplyOutcome> {
@@ -2006,11 +2594,14 @@ fn apply_definition_delete(transaction: &Transaction<'_>, operation: &Op, _kind:
     Ok(ApplyOutcome::Applied)
 }
 
-fn apply_recur_occur(transaction: &Transaction<'_>, operation: &Op, date: &str, issue: EntityUid) -> AppResult<ApplyOutcome> {
+fn apply_recur_occur(transaction: &Transaction<'_>, operation: &Op, date: &str, issue: EntityUid, seq: Option<u64>) -> AppResult<ApplyOutcome> {
+    let seq = seq.map(u64_to_i64).transpose()?;
     transaction.execute(
-        "INSERT INTO occurrence_claims(rule_uid,date,issue_uid,hlc) VALUES (?1,?2,?3,?4)
-         ON CONFLICT(rule_uid,date,issue_uid) DO UPDATE SET hlc=MIN(hlc,excluded.hlc)",
-        params![operation.target.to_string(), date, issue.to_string(), operation.hlc.to_string()],
+        "INSERT INTO occurrence_claims(rule_uid,date,issue_uid,hlc,seq) VALUES (?1,?2,?3,?4,?5)
+         ON CONFLICT(rule_uid,date,issue_uid) DO UPDATE SET
+           seq=CASE WHEN excluded.hlc<occurrence_claims.hlc THEN excluded.seq ELSE occurrence_claims.seq END,
+           hlc=MIN(occurrence_claims.hlc,excluded.hlc)",
+        params![operation.target.to_string(), date, issue.to_string(), operation.hlc.to_string(), seq],
     )?;
     let rule_id = transaction
         .query_row("SELECT id FROM recur_rules WHERE uid=?1", [operation.target.to_string()], |row| {
@@ -2035,6 +2626,9 @@ fn apply_recur_occur(transaction: &Transaction<'_>, operation: &Op, date: &str, 
     Ok(ApplyOutcome::Applied)
 }
 
+/// `recur_occurrences` of a rule: for each date, the earliest claim (by HLC) among the claimed
+/// issues that exist. `seq` is the ordinal of the occurrence in the rule's schedule, as claimed
+/// (L1); claims written before it was carried fall back to the issue's sequence number.
 fn materialize_occurrences_for_rule(transaction: &Transaction<'_>, rule: EntityUid) -> AppResult<()> {
     let rule_id: Option<i64> = transaction
         .query_row("SELECT id FROM recur_rules WHERE uid=?1", [rule.to_string()], |row| row.get(0))
@@ -2042,7 +2636,7 @@ fn materialize_occurrences_for_rule(transaction: &Transaction<'_>, rule: EntityU
     let Some(rule_id) = rule_id else { return Ok(()) };
     let winners = {
         let mut statement = transaction.prepare(
-            "SELECT c.date,c.issue_uid,i.seq,i.key,c.hlc FROM occurrence_claims c
+            "SELECT c.date,COALESCE(c.seq,i.seq),i.key,c.hlc FROM occurrence_claims c
              JOIN issues i ON i.uid=c.issue_uid WHERE c.rule_uid=?1
              ORDER BY c.date,c.hlc,c.issue_uid",
         )?;
@@ -2050,21 +2644,22 @@ fn materialize_occurrences_for_rule(transaction: &Transaction<'_>, rule: EntityU
             .query_map([rule.to_string()], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?
     };
     let mut seen = BTreeSet::new();
-    for (date, _uid, seq, key, hlc) in winners {
+    for (date, seq, key, hlc) in winners {
         if seen.insert(date.clone()) {
+            let created_at = hlc_wall_timestamp(&hlc)?;
             transaction.execute(
                 "INSERT INTO recur_occurrences(rule_id,occurrence_date,seq,issue_key,created_at) VALUES (?1,?2,?3,?4,?5)
-                 ON CONFLICT(rule_id,occurrence_date) DO UPDATE SET seq=excluded.seq,issue_key=excluded.issue_key,created_at=excluded.created_at",
-                params![rule_id, date, seq, key, hlc_wall_timestamp(&hlc)?],
+                 ON CONFLICT(rule_id,occurrence_date) DO UPDATE SET seq=excluded.seq,issue_key=excluded.issue_key,created_at=excluded.created_at
+                 WHERE seq IS NOT excluded.seq OR issue_key IS NOT excluded.issue_key OR created_at IS NOT excluded.created_at",
+                params![rule_id, date, seq, key, created_at],
             )?;
         }
     }
@@ -2130,12 +2725,24 @@ fn issue_key(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<Option<
         .optional()?)
 }
 
-fn touch_issue(transaction: &Transaction<'_>, uid: EntityUid, incoming: &str) -> AppResult<()> {
-    let current: String = transaction.query_row("SELECT updated_at FROM issues WHERE uid=?1", [uid.to_string()], |row| row.get(0))?;
-    if incoming > current.as_str() {
-        transaction.execute("UPDATE issues SET updated_at=?2 WHERE uid=?1", params![uid.to_string(), incoming])?;
-    }
+/// `updated_at` is the largest timestamp (`$at`, else HLC wall time) of the operations that touch
+/// the issue (issue.create, issue.set, issue.rekey, label.add, label.remove), whether or not their
+/// values won. A maximum does not depend on the delivery order (H6).
+fn touch_issue(transaction: &Transaction<'_>, operation: &Op) -> AppResult<()> {
+    let incoming = touch_timestamp(operation)?;
+    transaction.execute(
+        "UPDATE issues SET updated_at=?2 WHERE uid=?1 AND updated_at<?2",
+        params![operation.target.to_string(), incoming],
+    )?;
     Ok(())
+}
+
+/// The reference model's `stamp`: the operation's own `$at`, else its HLC wall time.
+fn touch_timestamp(operation: &Op) -> AppResult<String> {
+    match explicit_operation_timestamp(operation).and_then(crate::sync::timestamp_millis) {
+        Some(at) => timestamp(at),
+        None => timestamp(operation.hlc.wall_ms),
+    }
 }
 
 fn increment_version(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<()> {
@@ -2240,7 +2847,7 @@ fn insert_event(
         transaction.execute(
             "INSERT INTO operations(at,actor,kind,summary,replica,group_id) VALUES (?1,?2,?3,?3,?4,?5)",
             params![
-                operation_timestamp(transaction, operation)?,
+                command_timestamp(transaction, operation)?,
                 operation.actor,
                 operation_kind(&operation.action),
                 operation.replica.to_string(),
@@ -2253,7 +2860,7 @@ fn insert_event(
         "INSERT INTO events(at,actor,issue_key,sprint_id,kind,field,old_value,new_value,operation_id,op_id)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         params![
-            operation_timestamp(transaction, operation)?,
+            command_timestamp(transaction, operation)?,
             operation.actor,
             issue_key,
             sprint_id,
@@ -2314,7 +2921,19 @@ fn explicit_operation_timestamp(operation: &Op) -> Option<&str> {
     }
 }
 
-fn operation_timestamp(transaction: &Transaction<'_>, operation: &Op) -> AppResult<String> {
+/// Timestamp of an operation for materialized columns (`created_at` and the like): its own `$at`
+/// (the wall clock of the replica that wrote it), else its HLC wall time — the reference model's
+/// `stamp`. It never depends on what else was delivered, or in which order (H6・M8).
+fn operation_timestamp(_transaction: &Transaction<'_>, operation: &Op) -> AppResult<String> {
+    touch_timestamp(operation)
+}
+
+/// Timestamp of an event or a sprint membership change: the operation's own `$at`, else the time
+/// of its command (recorded from the whole group by [`record_command`] before any of its
+/// operations is applied), else its HLC wall time. Groups are delivered whole, so this does not
+/// depend on the delivery order; it keeps these times those of the command, as before, when the
+/// HLC runs ahead of the wall clock.
+fn command_timestamp(transaction: &Transaction<'_>, operation: &Op) -> AppResult<String> {
     if let Some(at) = explicit_operation_timestamp(operation) {
         return Ok(at.to_owned());
     }
@@ -2327,6 +2946,15 @@ fn operation_timestamp(transaction: &Transaction<'_>, operation: &Op) -> AppResu
         return Ok(at);
     }
     timestamp(operation.hlc.wall_ms)
+}
+
+/// The time of a command: the first `$at` among its operations, else the HLC wall time of its
+/// header operation.
+fn group_timestamp(operation: &Op, group: &[Op]) -> AppResult<String> {
+    match group.iter().find_map(explicit_operation_timestamp) {
+        Some(at) => Ok(at.to_owned()),
+        None => timestamp(operation.hlc.wall_ms),
+    }
 }
 
 fn timestamp(wall_ms: u64) -> AppResult<String> {

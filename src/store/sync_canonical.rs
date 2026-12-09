@@ -3,64 +3,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::DateTime;
-use rusqlite::{Connection, OptionalExtension as _};
-use serde::Serialize;
+use rusqlite::Connection;
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 use crate::sync::EntityUid;
 
-#[derive(Clone, Debug, Default, Serialize)]
-struct CanonicalIssue {
-    exists: bool,
-    project: Option<String>,
-    seq: Option<u64>,
-    fields: BTreeMap<String, Value>,
-    updated_at: Option<u64>,
-}
+use crate::sync::canonical as c;
+use crate::sync::{ISSUE_COLUMNS, NameKind, NameRow, SPRINT_COLUMNS, normalize_issue_value};
 
-#[derive(Clone, Debug, Default, Serialize)]
-struct CanonicalComment {
-    exists: bool,
-    issue: Option<EntityUid>,
-    body: Option<String>,
-    deleted: bool,
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-struct CanonicalSprint {
-    exists: bool,
-    project: Option<String>,
-    seq: Option<u64>,
-    fields: BTreeMap<String, Value>,
-    deleted: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-struct CanonicalDuplicate {
-    rule: EntityUid,
-    date: String,
-    winner: EntityUid,
-    duplicate: EntityUid,
-}
-
-#[derive(Serialize)]
-struct CanonicalState {
-    issues: BTreeMap<EntityUid, CanonicalIssue>,
-    labels: BTreeMap<EntityUid, BTreeSet<String>>,
-    comments: BTreeMap<EntityUid, CanonicalComment>,
-    links: BTreeMap<EntityUid, BTreeSet<(String, EntityUid)>>,
-    sprints: BTreeMap<EntityUid, CanonicalSprint>,
-    sprint_members: BTreeMap<EntityUid, BTreeSet<EntityUid>>,
-    views: BTreeMap<EntityUid, Value>,
-    recurrences: BTreeMap<EntityUid, Value>,
-    occurrences: BTreeMap<String, EntityUid>,
-    duplicate_occurrences: Vec<CanonicalDuplicate>,
-    projects: BTreeMap<EntityUid, BTreeMap<String, Value>>,
-}
-
+/// The SQLite materialization in the canonical form of the reference model
+/// ([`crate::sync::canonical_json`]), so that the two can be compared byte for byte.
 pub fn sqlite_canonical_json(connection: &Connection) -> AppResult<String> {
-    let canonical = CanonicalState {
+    let (occurrences, duplicate_occurrences) = occurrences(connection)?;
+    let canonical = c::State {
         issues: issues(connection)?,
         labels: labels(connection)?,
         comments: comments(connection)?,
@@ -69,87 +25,82 @@ pub fn sqlite_canonical_json(connection: &Connection) -> AppResult<String> {
         sprint_members: sprint_members(connection)?,
         views: definitions(connection, "views", "definition")?,
         recurrences: definitions(connection, "recur_rules", "sync_definition")?,
-        occurrences: occurrences(connection)?.0,
-        duplicate_occurrences: occurrences(connection)?.1,
+        occurrences,
+        duplicate_occurrences,
         projects: projects(connection)?,
+        view_rows: dated(connection, "views")?,
+        recur_rows: dated(connection, "recur_rules")?,
+        project_rows: project_rows(connection)?,
+        project_aliases: project_aliases(connection)?,
+        issue_key_aliases: issue_key_aliases(connection)?,
+        occurrence_rows: occurrence_rows(connection)?,
+        label_rows: label_rows(connection)?,
+        link_rows: link_rows(connection)?,
+        member_rows: member_rows(connection)?,
     };
-    let mut value = serde_json::to_value(canonical)?;
-    remove_nulls(&mut value);
-    Ok(serde_json::to_string(&value)?)
+    Ok(c::to_json(&canonical))
 }
 
-fn issues(connection: &Connection) -> AppResult<BTreeMap<EntityUid, CanonicalIssue>> {
-    let rows = {
-        let mut statement = connection.prepare(
-            "SELECT i.uid,p.uid,i.seq,i.updated_at FROM issues i JOIN projects p ON p.key=i.project_key
-             WHERE i.uid IS NOT NULL ORDER BY i.uid",
-        )?;
-        statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    let mut result = BTreeMap::new();
-    for (uid, project, seq, updated) in rows {
-        let uid = parse_uid(&uid)?;
-        let mut fields = BTreeMap::new();
-        let field_names = {
-            let mut statement = connection.prepare("SELECT field FROM field_clock WHERE entity_uid=?1 AND field NOT LIKE '$%' ORDER BY field")?;
-            statement
-                .query_map([uid.to_string()], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        for field in field_names {
-            if let Some(value) = issue_field(connection, uid, &field)? {
-                fields.insert(field, value);
+fn issue_column(field: &str) -> &'static str {
+    match field {
+        "summary" => "i.summary",
+        "description" => "i.description_md",
+        "status" => "i.status",
+        "priority" => "i.priority",
+        "start_date" => "i.start_date",
+        "due_date" => "i.due_date",
+        "story_points" => "i.story_points",
+        "parent" => "parent.uid",
+        "issue_type" => "i.issue_type",
+        "archived_at" => "i.archived_at",
+        "resolved_at" => "i.resolved_at",
+        _ => "NULL",
+    }
+}
+
+fn issues(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::Issue>> {
+    let columns = ISSUE_COLUMNS.iter().map(|(field, _)| issue_column(field)).collect::<Vec<_>>().join(",");
+    let mut statement = connection.prepare(&format!(
+        "SELECT i.uid,p.uid,i.seq,i.key,i.created_at,i.updated_at,{columns}
+         FROM issues i LEFT JOIN projects p ON p.key=i.project_key LEFT JOIN issues parent ON parent.key=i.parent_key
+         WHERE i.uid IS NOT NULL ORDER BY i.uid"
+    ))?;
+    let rows = statement
+        .query_map([], |row| {
+            let mut fields = BTreeMap::new();
+            for (index, (field, _)) in ISSUE_COLUMNS.iter().enumerate() {
+                let value = row.get_ref(index + 6).map(sql_ref_to_json)?;
+                if !value.is_null() {
+                    fields.insert((*field).to_owned(), normalize_issue_value(field, value));
+                }
             }
-        }
-        result.insert(
-            uid,
-            CanonicalIssue {
-                exists: true,
-                project: Some(project),
-                seq: Some(u64::try_from(seq).map_err(|_| AppError::Internal("negative issue sequence".to_owned()))?),
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
                 fields,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut result = BTreeMap::new();
+    for (uid, project, seq, key, created, updated, fields) in rows {
+        result.insert(
+            parse_uid(&uid)?,
+            c::Issue {
+                exists: true,
+                project,
+                seq: Some(u64::try_from(seq).map_err(|_| AppError::Internal("negative issue sequence".to_owned()))?),
+                key: Some(key),
+                fields,
+                created_at: Some(timestamp_ms(&created)?),
                 updated_at: Some(timestamp_ms(&updated)?),
             },
         );
     }
     Ok(result)
-}
-
-fn issue_field(connection: &Connection, uid: EntityUid, field: &str) -> AppResult<Option<Value>> {
-    let column = match field {
-        "summary" => "summary",
-        "description" => "description_md",
-        "status" => "status",
-        "priority" => "priority",
-        "start_date" => "start_date",
-        "due_date" => "due_date",
-        "story_points" => "story_points",
-        "issue_type" => "issue_type",
-        "archived_at" => "archived_at",
-        "resolved_at" => "resolved_at",
-        "parent" => {
-            let value: Option<String> = connection.query_row(
-                "SELECT p.uid FROM issues i LEFT JOIN issues p ON p.key=i.parent_key WHERE i.uid=?1",
-                [uid.to_string()],
-                |row| row.get(0),
-            )?;
-            return Ok(value.map(Value::String));
-        }
-        _ => return Ok(None),
-    };
-    let value = connection.query_row(&format!("SELECT {column} FROM issues WHERE uid=?1"), [uid.to_string()], |row| {
-        row.get_ref(0).map(sql_ref_to_json)
-    })?;
-    Ok(Some(value))
 }
 
 fn labels(connection: &Connection) -> AppResult<BTreeMap<EntityUid, BTreeSet<String>>> {
@@ -167,25 +118,31 @@ fn labels(connection: &Connection) -> AppResult<BTreeMap<EntityUid, BTreeSet<Str
     Ok(result)
 }
 
-fn comments(connection: &Connection) -> AppResult<BTreeMap<EntityUid, CanonicalComment>> {
+fn comments(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::Comment>> {
     let mut result = BTreeMap::new();
     let mut statement = connection.prepare(
-        "SELECT c.uid,i.uid,c.body_md FROM comments c JOIN issues i ON i.key=c.issue_key
+        "SELECT c.uid,i.uid,c.body_md,c.created_at FROM comments c LEFT JOIN issues i ON i.key=c.issue_key
          WHERE c.uid IS NOT NULL ORDER BY c.uid",
     )?;
     let rows = statement
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (uid, issue, body) in rows {
+    for (uid, issue, body, created) in rows {
         result.insert(
             parse_uid(&uid)?,
-            CanonicalComment {
+            c::Comment {
                 exists: true,
-                issue: Some(parse_uid(&issue)?),
+                issue: issue.as_deref().map(parse_uid).transpose()?,
                 body: Some(body),
                 deleted: false,
+                created_at: Some(timestamp_ms(&created)?),
             },
         );
     }
@@ -193,9 +150,9 @@ fn comments(connection: &Connection) -> AppResult<BTreeMap<EntityUid, CanonicalC
     for uid in tombstones.query_map([], |row| row.get::<_, String>(0))? {
         result.insert(
             parse_uid(&uid?)?,
-            CanonicalComment {
+            c::Comment {
                 deleted: true,
-                ..CanonicalComment::default()
+                ..c::Comment::default()
             },
         );
     }
@@ -223,73 +180,53 @@ fn links(connection: &Connection) -> AppResult<BTreeMap<EntityUid, BTreeSet<(Str
     Ok(result)
 }
 
-fn sprints(connection: &Connection) -> AppResult<BTreeMap<EntityUid, CanonicalSprint>> {
+fn sprints(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::Sprint>> {
     let mut result = BTreeMap::new();
-    let mut statement = connection.prepare(
-        "SELECT s.uid,p.uid,s.seq FROM sprints s JOIN projects p ON p.key=s.project_key
-         WHERE s.uid IS NOT NULL ORDER BY s.uid",
-    )?;
+    let columns = SPRINT_COLUMNS.iter().map(|(field, _)| format!("s.{field}")).collect::<Vec<_>>().join(",");
+    let mut statement = connection.prepare(&format!(
+        "SELECT s.uid,p.uid,s.seq,s.created_at,{columns} FROM sprints s LEFT JOIN projects p ON p.key=s.project_key
+         WHERE s.uid IS NOT NULL ORDER BY s.uid"
+    ))?;
     let rows = statement
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))?
-        .collect::<Result<Vec<_>, _>>()?;
-    for (uid, project, seq) in rows {
-        let parsed = parse_uid(&uid)?;
-        let deleted = connection
-            .query_row("SELECT 1 FROM tombstones WHERE entity_uid=?1", [&uid], |_| Ok(()))
-            .optional()?
-            .is_some();
-        if deleted {
-            result.insert(
-                parsed,
-                CanonicalSprint {
-                    deleted: true,
-                    ..CanonicalSprint::default()
-                },
-            );
-            continue;
-        }
-        let mut fields = BTreeMap::new();
-        for (field, column) in [
-            ("name", "name"),
-            ("state", "state"),
-            ("start_date", "start_date"),
-            ("end_date", "end_date"),
-            ("goal", "goal"),
-            ("completed_at", "completed_at"),
-        ] {
-            let clocked = connection
-                .query_row(
-                    "SELECT 1 FROM field_clock WHERE entity_uid=?1 AND field=?2",
-                    rusqlite::params![uid, field],
-                    |_| Ok(()),
-                )
-                .optional()?
-                .is_some();
-            if clocked {
-                let value = connection.query_row(&format!("SELECT {column} FROM sprints WHERE uid=?1"), [&uid], |row| {
-                    row.get_ref(0).map(sql_ref_to_json)
-                })?;
-                fields.insert(field.to_owned(), value);
+        .query_map([], |row| {
+            let mut fields = BTreeMap::new();
+            for (index, (field, _)) in SPRINT_COLUMNS.iter().enumerate() {
+                let value = row.get_ref(index + 4).map(sql_ref_to_json)?;
+                if !value.is_null() {
+                    fields.insert((*field).to_owned(), value);
+                }
             }
-        }
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                fields,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (uid, project, seq, created, fields) in rows {
         result.insert(
-            parsed,
-            CanonicalSprint {
+            parse_uid(&uid)?,
+            c::Sprint {
                 exists: true,
-                project: Some(project),
+                project,
                 seq: Some(u64::try_from(seq).map_err(|_| AppError::Internal("negative sprint sequence".to_owned()))?),
                 fields,
                 deleted: false,
+                created_at: Some(timestamp_ms(&created)?),
             },
         );
     }
     let mut tombstones = connection.prepare("SELECT entity_uid FROM tombstones WHERE kind='sprint' ORDER BY entity_uid")?;
     for uid in tombstones.query_map([], |row| row.get::<_, String>(0))? {
-        let uid = parse_uid(&uid?)?;
-        result.entry(uid).or_insert_with(|| CanonicalSprint {
-            deleted: true,
-            ..CanonicalSprint::default()
-        });
+        result.insert(
+            parse_uid(&uid?)?,
+            c::Sprint {
+                deleted: true,
+                ..c::Sprint::default()
+            },
+        );
     }
     Ok(result)
 }
@@ -326,7 +263,7 @@ fn definitions(connection: &Connection, table: &str, column: &str) -> AppResult<
     Ok(result)
 }
 
-fn occurrences(connection: &Connection) -> AppResult<(BTreeMap<String, EntityUid>, Vec<CanonicalDuplicate>)> {
+fn occurrences(connection: &Connection) -> AppResult<(BTreeMap<String, EntityUid>, Vec<c::Duplicate>)> {
     let mut candidates = BTreeMap::<(EntityUid, String), Vec<(EntityUid, String)>>::new();
     let mut statement = connection.prepare("SELECT rule_uid,date,issue_uid,hlc FROM occurrence_claims ORDER BY rule_uid,date,hlc,issue_uid")?;
     let rows = statement
@@ -349,7 +286,7 @@ fn occurrences(connection: &Connection) -> AppResult<(BTreeMap<String, EntityUid
         let Some((winner, _)) = values.first().cloned() else { continue };
         winners.insert(format!("{rule}/{date}"), winner);
         for (duplicate, _) in values.into_iter().skip(1) {
-            duplicates.push(CanonicalDuplicate {
+            duplicates.push(c::Duplicate {
                 rule,
                 date: date.clone(),
                 winner,
@@ -362,7 +299,8 @@ fn occurrences(connection: &Connection) -> AppResult<(BTreeMap<String, EntityUid
 
 fn projects(connection: &Connection) -> AppResult<BTreeMap<EntityUid, BTreeMap<String, Value>>> {
     let mut result: BTreeMap<EntityUid, BTreeMap<String, Value>> = BTreeMap::new();
-    let mut statement = connection.prepare("SELECT entity_uid,field,value FROM project_values ORDER BY entity_uid,field")?;
+    let mut statement =
+        connection.prepare("SELECT entity_uid,field,value FROM project_values WHERE field NOT LIKE '$%' ORDER BY entity_uid,field")?;
     let rows = statement
         .query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
@@ -372,6 +310,159 @@ fn projects(connection: &Connection) -> AppResult<BTreeMap<EntityUid, BTreeMap<S
         result.entry(parse_uid(&uid)?).or_default().insert(field, serde_json::from_str(&value)?);
     }
     Ok(result)
+}
+
+fn dated(connection: &Connection, table: &str) -> AppResult<BTreeMap<EntityUid, c::Dated>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT t.uid,p.uid,t.created_at,t.updated_at FROM {table} t LEFT JOIN projects p ON p.key=t.project_key
+         WHERE t.uid IS NOT NULL ORDER BY t.uid"
+    ))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut result = BTreeMap::new();
+    for (uid, project, created, updated) in rows {
+        result.insert(
+            parse_uid(&uid)?,
+            c::Dated {
+                project: project.unwrap_or_default(),
+                created_at: timestamp_ms(&created)?,
+                updated_at: timestamp_ms(&updated)?,
+            },
+        );
+    }
+    Ok(result)
+}
+
+fn project_rows(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::ProjectRow>> {
+    let rows = connection
+        .prepare("SELECT uid,key,name,created_at,next_seq FROM projects WHERE uid IS NOT NULL ORDER BY uid")?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut result = BTreeMap::new();
+    for (uid, key, name, created, next_seq) in rows {
+        let names = |kind: NameKind| -> AppResult<BTreeMap<String, NameRow>> {
+            let sql = match kind {
+                NameKind::Status => "SELECT name,category,NULL,position,pinned FROM statuses WHERE project_key=?1",
+                NameKind::IssueType => "SELECT name,NULL,hierarchy,position,0 FROM issue_types WHERE project_key=?1",
+            };
+            Ok(connection
+                .prepare(sql)?
+                .query_map([&key], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        NameRow {
+                            category: row.get(1)?,
+                            hierarchy: row.get(2)?,
+                            position: row.get(3)?,
+                            pinned: row.get::<_, i64>(4)? != 0,
+                        },
+                    ))
+                })?
+                .collect::<Result<BTreeMap<_, _>, _>>()?)
+        };
+        let transitions = connection
+            .prepare("SELECT from_status,to_status,name FROM transitions WHERE project_key=?1")?
+            .query_map([&key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        let required_fields = connection
+            .prepare("SELECT issue_type,field FROM required_fields WHERE project_key=?1")?
+            .query_map([&key], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        let issue_type_aliases = connection
+            .prepare("SELECT alias,type_name FROM issue_type_aliases WHERE project_key=?1")?
+            .query_map([&key], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        result.insert(
+            parse_uid(&uid)?,
+            c::ProjectRow {
+                statuses: names(NameKind::Status)?,
+                issue_types: names(NameKind::IssueType)?,
+                key,
+                name,
+                created_at: Some(timestamp_ms(&created)?),
+                next_seq: u64::try_from(next_seq).map_err(|_| AppError::Internal("negative next_seq".to_owned()))?,
+                transitions,
+                required_fields,
+                issue_type_aliases,
+            },
+        );
+    }
+    Ok(result)
+}
+
+fn project_aliases(connection: &Connection) -> AppResult<BTreeMap<String, c::ProjectAlias>> {
+    let rows = connection
+        .prepare("SELECT a.alias,p.uid,a.created_at FROM project_aliases a JOIN projects p ON p.key=a.project_key WHERE p.uid IS NOT NULL")?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(alias, project, created)| {
+            Ok((
+                alias,
+                c::ProjectAlias {
+                    project: parse_uid(&project)?,
+                    created_at: timestamp_ms(&created)?,
+                },
+            ))
+        })
+        .collect()
+}
+
+fn issue_key_aliases(connection: &Connection) -> AppResult<BTreeMap<String, EntityUid>> {
+    let rows = connection
+        .prepare("SELECT a.alias,i.uid FROM issue_key_aliases a JOIN issues i ON i.key=a.issue_key WHERE i.uid IS NOT NULL")?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter().map(|(alias, uid)| Ok((alias, parse_uid(&uid)?))).collect()
+}
+
+fn occurrence_rows(connection: &Connection) -> AppResult<BTreeMap<String, (EntityUid, Option<u64>)>> {
+    let rows = connection
+        .prepare(
+            "SELECT r.uid,o.occurrence_date,i.uid,o.seq FROM recur_occurrences o
+             JOIN recur_rules r ON r.id=o.rule_id JOIN issues i ON i.key=o.issue_key
+             WHERE r.uid IS NOT NULL AND i.uid IS NOT NULL",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(rule, date, issue, seq)| {
+            Ok((
+                format!("{rule}/{date}"),
+                (
+                    parse_uid(&issue)?,
+                    seq.map(u64::try_from)
+                        .transpose()
+                        .map_err(|_| AppError::Internal("negative occurrence seq".to_owned()))?,
+                ),
+            ))
+        })
+        .collect()
 }
 
 fn timestamp_ms(value: &str) -> AppResult<u64> {
@@ -397,19 +488,46 @@ fn sql_ref_to_json(value: rusqlite::types::ValueRef<'_>) -> Value {
     }
 }
 
-fn remove_nulls(value: &mut Value) {
-    match value {
-        Value::Object(object) => {
-            object.retain(|_, value| !value.is_null());
-            for value in object.values_mut() {
-                remove_nulls(value);
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                remove_nulls(value);
-            }
-        }
-        _ => {}
+fn label_rows(connection: &Connection) -> AppResult<BTreeMap<EntityUid, BTreeSet<String>>> {
+    let rows = connection
+        .prepare("SELECT i.uid,l.label FROM labels l JOIN issues i ON i.key=l.issue_key WHERE i.uid IS NOT NULL")?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut result: BTreeMap<EntityUid, BTreeSet<String>> = BTreeMap::new();
+    for (uid, label) in rows {
+        result.entry(parse_uid(&uid)?).or_default().insert(label);
     }
+    Ok(result)
+}
+
+fn link_rows(connection: &Connection) -> AppResult<BTreeSet<(String, EntityUid, EntityUid)>> {
+    let rows = connection
+        .prepare(
+            "SELECT l.link_type,s.uid,t.uid FROM links l
+             JOIN issues s ON s.key=l.source_key JOIN issues t ON t.key=l.target_key
+             WHERE s.uid IS NOT NULL AND t.uid IS NOT NULL",
+        )?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(link_type, source, target)| Ok((link_type, parse_uid(&source)?, parse_uid(&target)?)))
+        .collect()
+}
+
+fn member_rows(connection: &Connection) -> AppResult<BTreeMap<EntityUid, BTreeSet<EntityUid>>> {
+    let rows = connection
+        .prepare(
+            "SELECT s.uid,i.uid FROM sprint_issues m
+             JOIN sprints s ON s.id=m.sprint_id JOIN issues i ON i.key=m.issue_key
+             WHERE m.removed_at IS NULL AND s.uid IS NOT NULL AND i.uid IS NOT NULL",
+        )?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut result: BTreeMap<EntityUid, BTreeSet<EntityUid>> = BTreeMap::new();
+    for (sprint, issue) in rows {
+        result.entry(parse_uid(&sprint)?).or_default().insert(parse_uid(&issue)?);
+    }
+    Ok(result)
 }

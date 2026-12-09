@@ -1,9 +1,44 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::DateTime;
 use serde::Serialize;
 use serde_json::Value;
 
 use super::{EntityUid, Hlc, Op, OpId, Operation, ReplicaId};
+
+/// Issue fields materialized as columns of `issues`, with the value an issue has when no
+/// operation set the field.
+pub const ISSUE_COLUMNS: [(&str, Option<&str>); 11] = [
+    ("summary", Some("(untitled)")),
+    ("description", Some("")),
+    ("status", Some("Open")),
+    ("priority", None),
+    ("start_date", None),
+    ("due_date", None),
+    ("story_points", None),
+    ("parent", None),
+    ("issue_type", Some("Task")),
+    ("archived_at", None),
+    ("resolved_at", None),
+];
+
+/// Sprint fields materialized as columns of `sprints`, with their defaults.
+pub const SPRINT_COLUMNS: [(&str, Option<&str>); 6] = [
+    ("name", Some("Sprint")),
+    ("state", Some("future")),
+    ("start_date", None),
+    ("end_date", None),
+    ("goal", Some("")),
+    ("completed_at", None),
+];
+
+/// Fields accepted by `required_fields.field`.
+pub const REQUIRED_FIELD_NAMES: [&str; 5] = ["due_date", "start_date", "priority", "story_points", "description"];
+
+/// Status used when a project never received a status list.
+pub const DEFAULT_STATUS: &str = "Open";
+/// Issue type used when a project never received an issue type list.
+pub const DEFAULT_ISSUE_TYPE: &str = "Task";
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct IssueState {
@@ -48,10 +83,333 @@ pub struct SeqConflict {
     pub created_by: ReplicaId,
 }
 
+/// One row of `statuses` or `issue_types`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct NameRow {
+    /// `category` of a status; `None` for issue types.
+    pub category: Option<String>,
+    /// `hierarchy` of an issue type; `None` for statuses.
+    pub hierarchy: Option<i64>,
+    pub position: i64,
+    pub pinned: bool,
+}
+
+/// Which of the two project name tables a definition belongs to.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum NameKind {
+    Status,
+    IssueType,
+}
+
+impl NameKind {
+    /// The project field that holds the list of this kind.
+    pub const fn field(self) -> &'static str {
+        match self {
+            Self::Status => "statuses",
+            Self::IssueType => "issue_types",
+        }
+    }
+
+    /// The issue field whose values must have a row of this kind.
+    pub const fn issue_field(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::IssueType => "issue_type",
+        }
+    }
+
+    /// Prefix of the per-name definition history kept by the SQLite applier in `project_values`.
+    pub const fn history_prefix(self) -> &'static str {
+        match self {
+            Self::Status => "$status:",
+            Self::IssueType => "$issue_type:",
+        }
+    }
+
+    pub const fn default_name(self) -> &'static str {
+        match self {
+            Self::Status => DEFAULT_STATUS,
+            Self::IssueType => DEFAULT_ISSUE_TYPE,
+        }
+    }
+
+    /// The row a listed (or once listed) definition produces. Missing values take the defaults of
+    /// a listed name: category `new`, position = index in its list, hierarchy 0.
+    pub fn defined_row(self, definition: &Value, index: i64) -> NameRow {
+        let position = definition.get("position").and_then(Value::as_i64).unwrap_or(index);
+        match self {
+            Self::Status => NameRow {
+                category: Some(
+                    definition
+                        .get("category")
+                        .and_then(Value::as_str)
+                        .filter(|category| ["new", "indeterminate", "done"].contains(category))
+                        .unwrap_or("new")
+                        .to_owned(),
+                ),
+                hierarchy: None,
+                position,
+                pinned: definition.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+            },
+            Self::IssueType => NameRow {
+                category: None,
+                hierarchy: Some(
+                    definition
+                        .get("hierarchy")
+                        .and_then(Value::as_i64)
+                        .filter(|hierarchy| (-1..=1).contains(hierarchy))
+                        .unwrap_or(0),
+                ),
+                position,
+                pinned: false,
+            },
+        }
+    }
+
+    /// The row of a name that issues use but no project list ever defined: category
+    /// `indeterminate` (statuses) or hierarchy 0 (types), placed after every defined name.
+    pub fn undefined_row(self, position: i64) -> NameRow {
+        match self {
+            Self::Status => NameRow {
+                category: Some("indeterminate".to_owned()),
+                hierarchy: None,
+                position,
+                pinned: false,
+            },
+            Self::IssueType => NameRow {
+                category: None,
+                hierarchy: Some(0),
+                position,
+                pinned: false,
+            },
+        }
+    }
+
+    /// The row inserted when the project has no list of this kind.
+    pub fn default_row(self) -> NameRow {
+        match self {
+            Self::Status => NameRow {
+                category: Some("new".to_owned()),
+                hierarchy: None,
+                position: 0,
+                pinned: false,
+            },
+            Self::IssueType => NameRow {
+                category: None,
+                hierarchy: Some(0),
+                position: 0,
+                pinned: false,
+            },
+        }
+    }
+}
+
+/// Builds the rows of one name table (07 §3.2): every name of the current list, plus every name an
+/// issue uses. A used name that is not listed takes the latest definition that ever listed it
+/// (`history`), or the undefined default placed after the defined names.
+pub fn name_rows(
+    kind: NameKind,
+    list: Option<&Value>,
+    used: &BTreeSet<String>,
+    history: impl Fn(&str) -> Option<Value>,
+) -> BTreeMap<String, NameRow> {
+    let mut rows = BTreeMap::new();
+    match list.and_then(Value::as_array) {
+        Some(list) => {
+            for (index, entry) in list.iter().enumerate() {
+                if let Some(name) = entry.get("name").and_then(Value::as_str) {
+                    rows.entry(name.to_owned())
+                        .or_insert_with(|| kind.defined_row(entry, i64::try_from(index).unwrap_or(i64::MAX)));
+                }
+            }
+        }
+        None => {
+            rows.insert(kind.default_name().to_owned(), kind.default_row());
+        }
+    }
+    let mut undefined = Vec::new();
+    for name in used {
+        if rows.contains_key(name) {
+            continue;
+        }
+        match history(name) {
+            Some(definition) => {
+                rows.insert(name.clone(), kind.defined_row(&definition, 0));
+            }
+            None => undefined.push(name.clone()),
+        }
+    }
+    let base = rows
+        .values()
+        .map(|row| row.position)
+        .max()
+        .map_or(0, |position| position.saturating_add(1));
+    for (offset, name) in undefined.into_iter().enumerate() {
+        rows.insert(name, kind.undefined_row(base.saturating_add(i64::try_from(offset).unwrap_or(i64::MAX))));
+    }
+    rows
+}
+
+/// The list entries of a project list field keyed by name (first entry of a name wins), with the
+/// position resolved to the list index when the entry has none. These are the per-name definitions
+/// recorded for every `project.set` that carries the list, winning or not.
+pub fn list_definitions(list: &Value) -> Vec<(String, Value)> {
+    let mut seen = BTreeSet::new();
+    let mut definitions = Vec::new();
+    for (index, entry) in list.as_array().into_iter().flatten().enumerate() {
+        let Some(name) = entry.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if !seen.insert(name.to_owned()) {
+            continue;
+        }
+        let mut definition = entry.clone();
+        if definition.get("position").and_then(Value::as_i64).is_none()
+            && let Some(object) = definition.as_object_mut()
+        {
+            object.insert("position".to_owned(), Value::from(index));
+        }
+        definitions.push((name.to_owned(), definition));
+    }
+    definitions
+}
+
+/// The `links.link_type` of a link type of the log: one database type can stand for several.
+pub fn database_link_type(value: &str) -> &'static str {
+    match value.to_ascii_lowercase().as_str() {
+        "blocks" => "Blocks",
+        "duplicate" => "Duplicate",
+        "cloners" => "Cloners",
+        _ => "Relates",
+    }
+}
+
+/// `transitions` rows of a project: `(from_status, to_status, name)`, sorted and deduplicated.
+pub fn transition_rows(list: Option<&Value>) -> BTreeSet<(Option<String>, String, Option<String>)> {
+    list.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| {
+            let to = value.get("to_status").or_else(|| value.get("to")).and_then(Value::as_str)?;
+            Some((
+                value
+                    .get("from_status")
+                    .or_else(|| value.get("from"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                to.to_owned(),
+                value.get("name").and_then(Value::as_str).map(str::to_owned),
+            ))
+        })
+        .collect()
+}
+
+/// `required_fields` rows of a project whose issue type has a row and whose field is valid.
+pub fn required_rows(list: Option<&Value>, types: &BTreeMap<String, NameRow>) -> BTreeSet<(String, String)> {
+    list.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| {
+            let pair = value.as_array();
+            let issue_type = value
+                .get("issue_type")
+                .and_then(Value::as_str)
+                .or_else(|| pair.and_then(|pair| pair.first()).and_then(Value::as_str))?;
+            let field = value
+                .get("field")
+                .and_then(Value::as_str)
+                .or_else(|| pair.and_then(|pair| pair.get(1)).and_then(Value::as_str))?;
+            (types.contains_key(issue_type) && REQUIRED_FIELD_NAMES.contains(&field)).then(|| (issue_type.to_owned(), field.to_owned()))
+        })
+        .collect()
+}
+
+/// `issue_type_aliases` rows of a project (alias → type) whose type has a row. The first entry of
+/// an alias wins.
+pub fn type_alias_rows(value: Option<&Value>, types: &BTreeMap<String, NameRow>) -> BTreeMap<String, String> {
+    let mut rows = BTreeMap::new();
+    let entries: Vec<(String, String)> = match value {
+        Some(Value::Object(entries)) => entries
+            .iter()
+            .filter_map(|(alias, name)| Some((alias.clone(), name.as_str()?.to_owned())))
+            .collect(),
+        Some(Value::Array(entries)) => entries
+            .iter()
+            .filter_map(|entry| {
+                let alias = entry.get("alias").and_then(Value::as_str)?;
+                let name = entry.get("type_name").or_else(|| entry.get("name")).and_then(Value::as_str)?;
+                Some((alias.to_owned(), name.to_owned()))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    for (alias, name) in entries {
+        if types.contains_key(&name) {
+            rows.entry(alias).or_insert(name);
+        }
+    }
+    rows
+}
+
+/// Stored key of each project: the logical key for the earliest claim (key clock, then uid), and
+/// `KEY~xxxx` (last four characters of the project uid) for later claims of the same key.
+pub fn resolve_project_keys(claims: &[(EntityUid, String, String)]) -> BTreeMap<EntityUid, String> {
+    let mut by_key: BTreeMap<&str, Vec<(&str, EntityUid)>> = BTreeMap::new();
+    for (uid, key, clock) in claims {
+        by_key.entry(key.as_str()).or_default().push((clock.as_str(), *uid));
+    }
+    let mut result = BTreeMap::new();
+    for (key, mut claimants) in by_key {
+        claimants.sort();
+        for (index, (_, uid)) in claimants.into_iter().enumerate() {
+            let stored = if index == 0 {
+                key.to_owned()
+            } else {
+                format!("{key}~{}", uid.suffix4())
+            };
+            result.insert(uid, stored);
+        }
+    }
+    result
+}
+
+/// Parses an RFC 3339 timestamp to Unix milliseconds.
+pub fn timestamp_millis(value: &str) -> Option<u64> {
+    u64::try_from(DateTime::parse_from_rfc3339(value).ok()?.timestamp_millis()).ok()
+}
+
+/// The `$at` an issue or sprint operation carries (the local wall clock of its writer).
+pub fn explicit_at(operation: &Op) -> Option<&str> {
+    match &operation.action {
+        Operation::IssueCreate { fields, .. }
+        | Operation::IssueSet { fields }
+        | Operation::SprintCreate { fields, .. }
+        | Operation::SprintSet { fields } => fields.get("$at").and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+/// Normalizes a stored issue value: story points are REAL in SQLite.
+pub fn normalize_issue_value(field: &str, value: Value) -> Value {
+    match (field, &value) {
+        ("story_points", Value::Number(number)) => number.as_f64().map_or(value, Value::from),
+        _ => value,
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Definition {
     clock: Hlc,
+    at: u64,
     value: Option<Value>,
+}
+
+/// Claims of one occurrence of a rule: issue → (earliest claim, claimed sequence number).
+type OccurrenceClaims = BTreeMap<EntityUid, (Hlc, Option<u64>)>;
+
+/// Timestamp of an operation: its own `$at` (the wall clock of its writer), else its HLC wall time.
+fn stamp(operation: &Op) -> u64 {
+    explicit_at(operation).and_then(timestamp_millis).unwrap_or(operation.hlc.wall_ms)
 }
 
 #[derive(Clone, Debug)]
@@ -98,22 +456,31 @@ pub struct State {
     issues: BTreeMap<EntityUid, IssueState>,
     issue_create_clocks: BTreeMap<EntityUid, Hlc>,
     issue_created_by: BTreeMap<EntityUid, ReplicaId>,
+    issue_created_at: BTreeMap<EntityUid, u64>,
     issue_field_clocks: BTreeMap<(EntityUid, String), Hlc>,
     issue_seq_clocks: BTreeMap<EntityUid, Hlc>,
+    issue_max_claimed_seq: BTreeMap<EntityUid, u64>,
     labels: BTreeMap<EntityUid, OrSet<String>>,
     comments: BTreeMap<EntityUid, CommentState>,
     comment_add_clocks: BTreeMap<EntityUid, Hlc>,
+    comment_created_at: BTreeMap<EntityUid, u64>,
     comment_body_clocks: BTreeMap<EntityUid, Hlc>,
     links: BTreeMap<EntityUid, OrSet<(String, EntityUid)>>,
     sprints: BTreeMap<EntityUid, SprintState>,
     sprint_create_clocks: BTreeMap<EntityUid, Hlc>,
+    sprint_created_at: BTreeMap<EntityUid, u64>,
     sprint_field_clocks: BTreeMap<(EntityUid, String), Hlc>,
     sprint_members: BTreeMap<EntityUid, OrSet<EntityUid>>,
     views: BTreeMap<EntityUid, Definition>,
+    view_created: BTreeMap<EntityUid, (Hlc, u64)>,
     recurrences: BTreeMap<EntityUid, Definition>,
-    occurrences: BTreeMap<(EntityUid, String), BTreeMap<EntityUid, Hlc>>,
+    recurrence_created: BTreeMap<EntityUid, (Hlc, u64)>,
+    occurrences: BTreeMap<(EntityUid, String), OccurrenceClaims>,
     projects: BTreeMap<EntityUid, BTreeMap<String, Value>>,
     project_field_clocks: BTreeMap<(EntityUid, String), Hlc>,
+    project_created_at: BTreeMap<EntityUid, (Hlc, u64)>,
+    project_alias_claims: BTreeMap<(EntityUid, String), Hlc>,
+    project_name_definitions: BTreeMap<(EntityUid, NameKind, String), (Hlc, Value)>,
 }
 
 impl State {
@@ -186,7 +553,7 @@ impl State {
                 continue;
             };
             let mut ordered: Vec<_> = candidates.iter().collect();
-            ordered.sort_by_key(|(issue, clock)| (**clock, **issue));
+            ordered.sort_by_key(|(issue, (clock, _))| (*clock, **issue));
             for (issue, _) in ordered {
                 if *issue != winner {
                     duplicates.push(DuplicateOccurrence {
@@ -201,7 +568,25 @@ impl State {
         duplicates
     }
 
+    /// Stored key of every project that has a key (see [`resolve_project_keys`]).
+    pub fn project_keys(&self) -> BTreeMap<EntityUid, String> {
+        let claims = self
+            .projects
+            .iter()
+            .filter_map(|(uid, fields)| {
+                let key = fields.get("key")?.as_str()?;
+                let clock = self.project_field_clocks.get(&(*uid, "key".to_owned()))?;
+                Some((*uid, key.to_owned(), clock.to_string()))
+            })
+            .collect::<Vec<_>>();
+        resolve_project_keys(&claims)
+    }
+
     pub fn display_key(&self, uid: EntityUid) -> Option<String> {
+        self.display_key_with(uid, &self.project_keys(), &self.seq_conflicts())
+    }
+
+    fn display_key_with(&self, uid: EntityUid, project_keys: &BTreeMap<EntityUid, String>, conflicts: &[SeqConflict]) -> Option<String> {
         let issue = self.issues.get(&uid)?;
         if !issue.exists {
             return None;
@@ -210,12 +595,11 @@ impl State {
         let project_key = project
             .parse::<EntityUid>()
             .ok()
-            .and_then(|project_uid| self.project_field(project_uid, "key"))
-            .and_then(Value::as_str)
-            .unwrap_or(project);
+            .and_then(|project_uid| project_keys.get(&project_uid))
+            .map_or(project.as_str(), String::as_str);
         let seq = issue.seq?;
         let base = format!("{project_key}-{seq}");
-        if self.seq_conflicts().iter().any(|conflict| conflict.loser == uid) {
+        if conflicts.iter().any(|conflict| conflict.loser == uid) {
             Some(format!("{base}~{}", uid.suffix4()))
         } else {
             Some(base)
@@ -269,6 +653,45 @@ impl State {
             .max()
             .map_or(1, |seq| seq.checked_add(1).expect("issue sequence exhausted for project"))
     }
+
+    /// The materialized value of an issue column: the field's value or the column default.
+    fn issue_columns(issue: &IssueState) -> BTreeMap<String, Value> {
+        ISSUE_COLUMNS
+            .iter()
+            .filter_map(|(field, default)| {
+                let value = issue
+                    .fields
+                    .get(*field)
+                    .cloned()
+                    .unwrap_or_else(|| default.map_or(Value::Null, |value| Value::String(value.to_owned())));
+                (!value.is_null()).then(|| ((*field).to_owned(), normalize_issue_value(field, value)))
+            })
+            .collect()
+    }
+
+    fn used_names(&self, project: EntityUid, kind: NameKind) -> BTreeSet<String> {
+        let project = project.to_string();
+        self.issues
+            .values()
+            .filter(|issue| issue.exists && issue.project.as_deref() == Some(project.as_str()))
+            .map(|issue| {
+                issue
+                    .fields
+                    .get(kind.issue_field())
+                    .and_then(Value::as_str)
+                    .unwrap_or(kind.default_name())
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn project_name_rows(&self, project: EntityUid, kind: NameKind) -> BTreeMap<String, NameRow> {
+        name_rows(kind, self.project_field(project, kind.field()), &self.used_names(project, kind), |name| {
+            self.project_name_definitions
+                .get(&(project, kind, name.to_owned()))
+                .map(|(_, definition)| definition.clone())
+        })
+    }
 }
 
 pub fn apply(state: &mut State, operation: &Op) {
@@ -278,20 +701,24 @@ pub fn apply(state: &mut State, operation: &Op) {
             for (field, value) in fields {
                 apply_issue_field(state, operation.target, field, value, operation.hlc);
             }
+            touch_issue(state, operation.target, stamp(operation));
         }
         Operation::IssueRekey { seq } => {
+            claim_seq(state, operation.target, *seq);
             let issue = state.issues.entry(operation.target).or_default();
             if is_newer(&state.issue_seq_clocks, &operation.target, operation.hlc) {
                 issue.seq = Some(*seq);
-                touch_issue(issue, operation.hlc);
                 state.issue_seq_clocks.insert(operation.target, operation.hlc);
             }
+            touch_issue(state, operation.target, stamp(operation));
         }
         Operation::LabelAdd { label } => {
             state.labels.entry(operation.target).or_default().add(label.clone(), operation.id);
+            touch_issue(state, operation.target, stamp(operation));
         }
         Operation::LabelRemove { tags, .. } => {
             state.labels.entry(operation.target).or_default().remove(tags);
+            touch_issue(state, operation.target, stamp(operation));
         }
         Operation::CommentAdd { issue, body } => {
             apply_comment_add(state, operation, *issue, body);
@@ -337,37 +764,65 @@ pub fn apply(state: &mut State, operation: &Op) {
             state.sprint_members.entry(operation.target).or_default().remove(tags);
         }
         Operation::ViewPut { definition } => {
-            apply_definition(&mut state.views, operation.target, operation.hlc, Some(definition.clone()));
+            apply_definition(&mut state.views, operation, Some(definition.clone()));
+            keep_earliest_put(&mut state.view_created, operation);
         }
         Operation::ViewDelete => {
-            apply_definition(&mut state.views, operation.target, operation.hlc, None);
+            apply_definition(&mut state.views, operation, None);
         }
         Operation::RecurPut { definition } => {
-            apply_definition(&mut state.recurrences, operation.target, operation.hlc, Some(definition.clone()));
+            apply_definition(&mut state.recurrences, operation, Some(definition.clone()));
+            keep_earliest_put(&mut state.recurrence_created, operation);
         }
         Operation::RecurDelete => {
-            apply_definition(&mut state.recurrences, operation.target, operation.hlc, None);
+            apply_definition(&mut state.recurrences, operation, None);
         }
-        Operation::RecurOccur { date, issue } => {
+        Operation::RecurOccur { date, issue, seq } => {
             let candidates = state.occurrences.entry((operation.target, date.clone())).or_default();
-            let clock = candidates.entry(*issue).or_insert(operation.hlc);
-            if operation.hlc < *clock {
-                *clock = operation.hlc;
+            let claim = candidates.entry(*issue).or_insert((operation.hlc, *seq));
+            if operation.hlc < claim.0 {
+                *claim = (operation.hlc, *seq);
             }
         }
-        Operation::ProjectSet { fields } => {
-            for (field, value) in fields {
-                let key = (operation.target, field.clone());
-                if is_newer(&state.project_field_clocks, &key, operation.hlc) {
-                    state.projects.entry(operation.target).or_default().insert(field.clone(), value.clone());
-                    state.project_field_clocks.insert(key, operation.hlc);
-                }
+        Operation::ProjectSet { fields } => apply_project_set(state, operation, fields),
+    }
+}
+
+fn apply_project_set(state: &mut State, operation: &Op, fields: &BTreeMap<String, Value>) {
+    let uid = operation.target;
+    for (field, value) in fields {
+        let key = (uid, field.clone());
+        if is_newer(&state.project_field_clocks, &key, operation.hlc) {
+            state.projects.entry(uid).or_default().insert(field.clone(), value.clone());
+            state.project_field_clocks.insert(key, operation.hlc);
+        }
+    }
+    if fields.get("key").and_then(Value::as_str).is_some() && state.project_created_at.get(&uid).is_none_or(|(clock, _)| operation.hlc < *clock) {
+        state.project_created_at.insert(uid, (operation.hlc, stamp(operation)));
+    }
+    if let Some(Value::Array(aliases)) = fields.get("aliases") {
+        for alias in aliases.iter().filter_map(Value::as_str) {
+            keep_earliest(&mut state.project_alias_claims, (uid, alias.to_owned()), operation.hlc);
+        }
+    }
+    for kind in [NameKind::Status, NameKind::IssueType] {
+        let Some(list) = fields.get(kind.field()) else { continue };
+        for (name, definition) in list_definitions(list) {
+            let key = (uid, kind, name);
+            if state.project_name_definitions.get(&key).is_none_or(|(clock, _)| operation.hlc > *clock) {
+                state.project_name_definitions.insert(key, (operation.hlc, definition));
             }
         }
     }
 }
 
+fn claim_seq(state: &mut State, uid: EntityUid, seq: u64) {
+    let claimed = state.issue_max_claimed_seq.entry(uid).or_insert(seq);
+    *claimed = (*claimed).max(seq);
+}
+
 fn apply_issue_create(state: &mut State, operation: &Op, project: &str, seq: u64, fields: &BTreeMap<String, Value>) {
+    claim_seq(state, operation.target, seq);
     let replace_create = state
         .issue_create_clocks
         .get(&operation.target)
@@ -376,33 +831,39 @@ fn apply_issue_create(state: &mut State, operation: &Op, project: &str, seq: u64
         let issue = state.issues.entry(operation.target).or_default();
         issue.exists = true;
         issue.project = Some(project.to_owned());
-        touch_issue(issue, operation.hlc);
         state.issue_create_clocks.insert(operation.target, operation.hlc);
         state.issue_created_by.insert(operation.target, operation.replica);
+        state.issue_created_at.insert(operation.target, stamp(operation));
     }
     if is_newer(&state.issue_seq_clocks, &operation.target, operation.hlc) {
         let issue = state.issues.entry(operation.target).or_default();
         issue.seq = Some(seq);
-        touch_issue(issue, operation.hlc);
         state.issue_seq_clocks.insert(operation.target, operation.hlc);
     }
     for (field, value) in fields {
         apply_issue_field(state, operation.target, field, value, operation.hlc);
     }
+    touch_issue(state, operation.target, stamp(operation));
 }
 
 fn apply_issue_field(state: &mut State, uid: EntityUid, field: &str, value: &Value, clock: Hlc) {
+    if field.starts_with('$') {
+        return;
+    }
     let key = (uid, field.to_owned());
     if is_newer(&state.issue_field_clocks, &key, clock) {
         let issue = state.issues.entry(uid).or_default();
         issue.fields.insert(field.to_owned(), value.clone());
-        touch_issue(issue, clock);
         state.issue_field_clocks.insert(key, clock);
     }
 }
 
-fn touch_issue(issue: &mut IssueState, clock: Hlc) {
-    issue.updated_at = Some(issue.updated_at.map_or(clock.wall_ms, |current| current.max(clock.wall_ms)));
+/// `updated_at` is the largest timestamp ([`stamp`]: `$at`, else HLC wall time) of the operations
+/// that touch the issue (issue.create, issue.set, issue.rekey, label.add, label.remove), whether or
+/// not their values won. A maximum does not depend on the delivery order.
+fn touch_issue(state: &mut State, uid: EntityUid, at: u64) {
+    let issue = state.issues.entry(uid).or_default();
+    issue.updated_at = Some(issue.updated_at.map_or(at, |current| current.max(at)));
 }
 
 fn apply_comment_add(state: &mut State, operation: &Op, issue: EntityUid, body: &str) {
@@ -415,6 +876,7 @@ fn apply_comment_add(state: &mut State, operation: &Op, issue: EntityUid, body: 
         comment.exists = true;
         comment.issue = Some(issue);
         state.comment_add_clocks.insert(operation.target, operation.hlc);
+        state.comment_created_at.insert(operation.target, stamp(operation));
     }
     apply_comment_edit(state, operation.target, body, operation.hlc);
 }
@@ -444,6 +906,7 @@ fn apply_sprint_create(state: &mut State, operation: &Op, project: &str, seq: u6
         sprint.project = Some(project.to_owned());
         sprint.seq = Some(seq);
         state.sprint_create_clocks.insert(operation.target, operation.hlc);
+        state.sprint_created_at.insert(operation.target, stamp(operation));
     }
     for (field, value) in fields {
         apply_sprint_field(state, operation.target, field, value, operation.hlc);
@@ -451,6 +914,9 @@ fn apply_sprint_create(state: &mut State, operation: &Op, project: &str, seq: u6
 }
 
 fn apply_sprint_field(state: &mut State, uid: EntityUid, field: &str, value: &Value, clock: Hlc) {
+    if field.starts_with('$') {
+        return;
+    }
     let sprint = state.sprints.entry(uid).or_default();
     if sprint.deleted {
         return;
@@ -462,9 +928,31 @@ fn apply_sprint_field(state: &mut State, uid: EntityUid, field: &str, value: &Va
     }
 }
 
-fn apply_definition(definitions: &mut BTreeMap<EntityUid, Definition>, uid: EntityUid, clock: Hlc, value: Option<Value>) {
-    if definitions.get(&uid).is_none_or(|current| clock > current.clock) {
-        definitions.insert(uid, Definition { clock, value });
+fn apply_definition(definitions: &mut BTreeMap<EntityUid, Definition>, operation: &Op, value: Option<Value>) {
+    let clock = operation.hlc;
+    if definitions.get(&operation.target).is_none_or(|current| clock > current.clock) {
+        definitions.insert(
+            operation.target,
+            Definition {
+                clock,
+                at: stamp(operation),
+                value,
+            },
+        );
+    }
+}
+
+/// Keeps the earliest `put` of a view or rule: its row's `created_at` comes from it.
+fn keep_earliest_put(created: &mut BTreeMap<EntityUid, (Hlc, u64)>, operation: &Op) {
+    if created.get(&operation.target).is_none_or(|(clock, _)| operation.hlc < *clock) {
+        created.insert(operation.target, (operation.hlc, stamp(operation)));
+    }
+}
+
+fn keep_earliest<K: Ord>(clocks: &mut BTreeMap<K, Hlc>, key: K, clock: Hlc) {
+    let current = clocks.entry(key).or_insert(clock);
+    if clock < *current {
+        *current = clock;
     }
 }
 
@@ -472,68 +960,461 @@ fn is_newer<K: Ord>(clocks: &BTreeMap<K, Hlc>, key: &K, clock: Hlc) -> bool {
     clocks.get(key).is_none_or(|current| clock > *current)
 }
 
-fn winner_for_occurrences(candidates: &BTreeMap<EntityUid, Hlc>) -> Option<(EntityUid, Hlc)> {
+fn winner_for_occurrences(candidates: &BTreeMap<EntityUid, (Hlc, Option<u64>)>) -> Option<(EntityUid, Hlc)> {
     candidates
         .iter()
-        .min_by_key(|(issue, clock)| (**clock, **issue))
-        .map(|(issue, clock)| (*issue, *clock))
+        .min_by_key(|(issue, (clock, _))| (*clock, **issue))
+        .map(|(issue, (clock, _))| (*issue, *clock))
 }
 
-#[derive(Serialize)]
-struct CanonicalState {
-    issues: BTreeMap<EntityUid, IssueState>,
-    labels: BTreeMap<EntityUid, BTreeSet<String>>,
-    comments: BTreeMap<EntityUid, CommentState>,
-    links: BTreeMap<EntityUid, BTreeSet<(String, EntityUid)>>,
-    sprints: BTreeMap<EntityUid, SprintState>,
-    sprint_members: BTreeMap<EntityUid, BTreeSet<EntityUid>>,
-    views: BTreeMap<EntityUid, Option<Value>>,
-    recurrences: BTreeMap<EntityUid, Option<Value>>,
-    occurrences: BTreeMap<String, EntityUid>,
-    duplicate_occurrences: Vec<DuplicateOccurrence>,
-    projects: BTreeMap<EntityUid, BTreeMap<String, Value>>,
+/// Canonical form of the state shared by the reference model and the SQLite projection
+/// (`crate::store::sqlite_canonical_json`): both build these structures and serialize them the
+/// same way, so equal states give byte-identical JSON.
+pub mod canonical {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use serde::Serialize;
+    use serde_json::Value;
+
+    use super::NameRow;
+    use crate::sync::EntityUid;
+
+    #[derive(Clone, Debug, Default, Serialize)]
+    pub struct Issue {
+        pub exists: bool,
+        pub project: Option<String>,
+        pub seq: Option<u64>,
+        pub key: Option<String>,
+        pub fields: BTreeMap<String, Value>,
+        pub created_at: Option<u64>,
+        pub updated_at: Option<u64>,
+    }
+
+    #[derive(Clone, Debug, Default, Serialize)]
+    pub struct Comment {
+        pub exists: bool,
+        pub issue: Option<EntityUid>,
+        pub body: Option<String>,
+        pub deleted: bool,
+        pub created_at: Option<u64>,
+    }
+
+    #[derive(Clone, Debug, Default, Serialize)]
+    pub struct Sprint {
+        pub exists: bool,
+        pub project: Option<String>,
+        pub seq: Option<u64>,
+        pub fields: BTreeMap<String, Value>,
+        pub deleted: bool,
+        pub created_at: Option<u64>,
+    }
+
+    #[derive(Clone, Debug, Serialize)]
+    pub struct Duplicate {
+        pub rule: EntityUid,
+        pub date: String,
+        pub winner: EntityUid,
+        pub duplicate: EntityUid,
+    }
+
+    #[derive(Clone, Debug, Serialize)]
+    pub struct Dated {
+        pub project: String,
+        pub created_at: u64,
+        pub updated_at: u64,
+    }
+
+    #[derive(Clone, Debug, Default, Serialize)]
+    pub struct ProjectRow {
+        pub key: String,
+        pub name: String,
+        pub created_at: Option<u64>,
+        pub next_seq: u64,
+        pub statuses: BTreeMap<String, NameRow>,
+        pub issue_types: BTreeMap<String, NameRow>,
+        pub transitions: BTreeSet<(Option<String>, String, Option<String>)>,
+        pub required_fields: BTreeSet<(String, String)>,
+        pub issue_type_aliases: BTreeMap<String, String>,
+    }
+
+    #[derive(Clone, Debug, Serialize)]
+    pub struct ProjectAlias {
+        pub project: EntityUid,
+        pub created_at: u64,
+    }
+
+    #[derive(Serialize)]
+    pub struct State {
+        pub issues: BTreeMap<EntityUid, Issue>,
+        pub labels: BTreeMap<EntityUid, BTreeSet<String>>,
+        pub comments: BTreeMap<EntityUid, Comment>,
+        pub links: BTreeMap<EntityUid, BTreeSet<(String, EntityUid)>>,
+        pub sprints: BTreeMap<EntityUid, Sprint>,
+        pub sprint_members: BTreeMap<EntityUid, BTreeSet<EntityUid>>,
+        pub views: BTreeMap<EntityUid, Value>,
+        pub recurrences: BTreeMap<EntityUid, Value>,
+        pub occurrences: BTreeMap<String, EntityUid>,
+        pub duplicate_occurrences: Vec<Duplicate>,
+        pub projects: BTreeMap<EntityUid, BTreeMap<String, Value>>,
+        pub view_rows: BTreeMap<EntityUid, Dated>,
+        pub recur_rows: BTreeMap<EntityUid, Dated>,
+        pub project_rows: BTreeMap<EntityUid, ProjectRow>,
+        pub project_aliases: BTreeMap<String, ProjectAlias>,
+        pub issue_key_aliases: BTreeMap<String, EntityUid>,
+        pub occurrence_rows: BTreeMap<String, (EntityUid, Option<u64>)>,
+        /// Materialized `labels` rows: issue → labels.
+        pub label_rows: BTreeMap<EntityUid, BTreeSet<String>>,
+        /// Materialized `links` rows: (database link type, source, target).
+        pub link_rows: BTreeSet<(String, EntityUid, EntityUid)>,
+        /// Open `sprint_issues` rows: sprint → issues.
+        pub member_rows: BTreeMap<EntityUid, BTreeSet<EntityUid>>,
+    }
+
+    pub fn to_json(state: &State) -> String {
+        let mut value = serde_json::to_value(state).expect("state values are JSON serializable");
+        remove_nulls(&mut value);
+        serde_json::to_string(&value).expect("state values are JSON serializable")
+    }
+
+    fn remove_nulls(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                object.retain(|_, value| !value.is_null());
+                for value in object.values_mut() {
+                    remove_nulls(value);
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    remove_nulls(value);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Owner of each project alias: the project whose claim of the alias is earliest (alias clock, then
+/// project uid), among the projects whose current alias list holds it.
+fn alias_owners(state: &State, project_keys: &BTreeMap<EntityUid, String>) -> BTreeMap<String, (EntityUid, Hlc)> {
+    let mut owners: BTreeMap<String, (Hlc, EntityUid)> = BTreeMap::new();
+    for uid in project_keys.keys() {
+        let Some(Value::Array(aliases)) = state.project_field(*uid, "aliases") else {
+            continue;
+        };
+        for alias in aliases.iter().filter_map(Value::as_str) {
+            let Some(clock) = state.project_alias_claims.get(&(*uid, alias.to_owned())) else {
+                continue;
+            };
+            let candidate = (*clock, *uid);
+            owners
+                .entry(alias.to_owned())
+                .and_modify(|current| {
+                    if candidate < *current {
+                        *current = candidate;
+                    }
+                })
+                .or_insert(candidate);
+        }
+    }
+    owners.into_iter().map(|(alias, (clock, uid))| (alias, (uid, clock))).collect()
 }
 
 pub fn canonical_json(state: &State) -> String {
-    let canonical = CanonicalState {
-        issues: state.issues.clone(),
+    use canonical as c;
+
+    let project_keys = state.project_keys();
+    let conflicts = state.seq_conflicts();
+    let losers = conflicts.iter().map(|conflict| conflict.loser).collect::<BTreeSet<_>>();
+    let project_of = |project: Option<&String>| {
+        project
+            .and_then(|project| project.parse::<EntityUid>().ok())
+            .filter(|uid| project_keys.contains_key(uid))
+    };
+    let existing_issues = state
+        .issues
+        .iter()
+        .filter(|(_, issue)| issue.exists && project_of(issue.project.as_ref()).is_some())
+        .map(|(uid, _)| *uid)
+        .collect::<BTreeSet<_>>();
+
+    let issues = existing_issues
+        .iter()
+        .map(|uid| {
+            let issue = &state.issues[uid];
+            (
+                *uid,
+                c::Issue {
+                    exists: true,
+                    project: issue.project.clone(),
+                    seq: issue.seq,
+                    key: state.display_key_with(*uid, &project_keys, &conflicts),
+                    fields: State::issue_columns(issue)
+                        .into_iter()
+                        .filter(|(field, value)| {
+                            field != "parent"
+                                || value
+                                    .as_str()
+                                    .and_then(|parent| parent.parse().ok())
+                                    .is_some_and(|parent| existing_issues.contains(&parent))
+                        })
+                        .collect(),
+                    created_at: state.issue_created_at.get(uid).copied(),
+                    updated_at: issue.updated_at,
+                },
+            )
+        })
+        .collect();
+
+    let comments = state
+        .comments
+        .iter()
+        .filter(|(_, comment)| comment.deleted || comment.issue.is_some_and(|issue| existing_issues.contains(&issue)))
+        .map(|(uid, comment)| {
+            (
+                *uid,
+                c::Comment {
+                    exists: comment.exists,
+                    issue: comment.issue,
+                    body: comment.body.clone(),
+                    deleted: comment.deleted,
+                    created_at: (!comment.deleted).then(|| state.comment_created_at.get(uid).copied()).flatten(),
+                },
+            )
+        })
+        .collect();
+
+    let sprints = state
+        .sprints
+        .iter()
+        .filter(|(_, sprint)| sprint.deleted || (sprint.exists && project_of(sprint.project.as_ref()).is_some()))
+        .map(|(uid, sprint)| {
+            if sprint.deleted {
+                return (
+                    *uid,
+                    c::Sprint {
+                        deleted: true,
+                        ..c::Sprint::default()
+                    },
+                );
+            }
+            let fields = SPRINT_COLUMNS
+                .iter()
+                .filter_map(|(field, default)| {
+                    let value = sprint
+                        .fields
+                        .get(*field)
+                        .cloned()
+                        .unwrap_or_else(|| default.map_or(Value::Null, |value| Value::String(value.to_owned())));
+                    (!value.is_null()).then(|| ((*field).to_owned(), value))
+                })
+                .collect();
+            (
+                *uid,
+                c::Sprint {
+                    exists: true,
+                    project: sprint.project.clone(),
+                    seq: sprint.seq,
+                    fields,
+                    deleted: false,
+                    created_at: state.sprint_created_at.get(uid).copied(),
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+
+    let dated = |definitions: &BTreeMap<EntityUid, Definition>, created: &BTreeMap<EntityUid, (Hlc, u64)>| {
+        definitions
+            .iter()
+            .filter_map(|(uid, definition)| {
+                let value = definition.value.as_ref()?;
+                let project = value.get("project").and_then(Value::as_str)?;
+                project_of(Some(&project.to_owned()))?;
+                Some((
+                    *uid,
+                    c::Dated {
+                        project: project.to_owned(),
+                        created_at: created.get(uid).map_or(definition.at, |(_, at)| *at),
+                        updated_at: definition.at,
+                    },
+                ))
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let view_rows = dated(&state.views, &state.view_created);
+    let recur_rows = dated(&state.recurrences, &state.recurrence_created)
+        .into_iter()
+        .filter(|(uid, _)| {
+            // A rule whose parent issue has not arrived is pending: it has no row yet.
+            state
+                .recurrence(*uid)
+                .and_then(|definition| definition.get("parent"))
+                .and_then(Value::as_str)
+                .is_none_or(|parent| parent.parse::<EntityUid>().is_ok_and(|parent| existing_issues.contains(&parent)))
+        })
+        .collect::<BTreeMap<_, _>>();
+
+    let mut project_rows = BTreeMap::new();
+    for (uid, key) in &project_keys {
+        let statuses = state.project_name_rows(*uid, NameKind::Status);
+        let issue_types = state.project_name_rows(*uid, NameKind::IssueType);
+        let logical = state.project_field(*uid, "key").and_then(Value::as_str).unwrap_or_default();
+        let project = uid.to_string();
+        let next_seq = state
+            .issues
+            .iter()
+            .filter(|(issue_uid, issue)| existing_issues.contains(issue_uid) && issue.project.as_deref() == Some(project.as_str()))
+            .filter_map(|(issue_uid, _)| state.issue_max_claimed_seq.get(issue_uid).copied())
+            .max()
+            .map_or(1, |seq| seq.saturating_add(1));
+        project_rows.insert(
+            *uid,
+            c::ProjectRow {
+                key: key.clone(),
+                name: state.project_field(*uid, "name").and_then(Value::as_str).unwrap_or(logical).to_owned(),
+                created_at: state.project_created_at.get(uid).map(|(_, at)| *at),
+                next_seq,
+                transitions: transition_rows(state.project_field(*uid, "transitions")),
+                required_fields: required_rows(state.project_field(*uid, "required_fields"), &issue_types),
+                issue_type_aliases: type_alias_rows(state.project_field(*uid, "issue_type_aliases"), &issue_types),
+                statuses,
+                issue_types,
+            },
+        );
+    }
+
+    let owners = alias_owners(state, &project_keys);
+    let project_aliases = owners
+        .iter()
+        .map(|(alias, (project, clock))| {
+            (
+                alias.clone(),
+                c::ProjectAlias {
+                    project: *project,
+                    created_at: clock.wall_ms,
+                },
+            )
+        })
+        .collect();
+    let mut issue_key_aliases = BTreeMap::new();
+    for (alias, (project, _)) in &owners {
+        let project = project.to_string();
+        for uid in &existing_issues {
+            let issue = &state.issues[uid];
+            if issue.project.as_deref() == Some(project.as_str())
+                && !losers.contains(uid)
+                && let Some(seq) = issue.seq
+            {
+                issue_key_aliases.insert(format!("{alias}-{seq}"), *uid);
+            }
+        }
+    }
+
+    let mut occurrence_rows = BTreeMap::new();
+    for ((rule, date), candidates) in &state.occurrences {
+        if !recur_rows.contains_key(rule) {
+            continue;
+        }
+        let winner = candidates
+            .iter()
+            .filter(|(issue, _)| existing_issues.contains(issue))
+            .min_by_key(|(issue, (clock, _))| (*clock, **issue));
+        if let Some((issue, (_, seq))) = winner {
+            occurrence_rows.insert(format!("{rule}/{date}"), (*issue, seq.or_else(|| state.issues[issue].seq)));
+        }
+    }
+
+    let label_rows = existing_issues
+        .iter()
+        .filter_map(|uid| {
+            let labels = state.labels.get(uid)?.values();
+            (!labels.is_empty()).then_some((*uid, labels))
+        })
+        .collect();
+    let mut link_rows = BTreeSet::new();
+    for (source, links) in &state.links {
+        if !existing_issues.contains(source) {
+            continue;
+        }
+        for (link_type, target) in links.values() {
+            if target != *source && existing_issues.contains(&target) {
+                link_rows.insert((database_link_type(&link_type).to_owned(), *source, target));
+            }
+        }
+    }
+    let member_rows = state
+        .sprint_members
+        .iter()
+        .filter(|(sprint, _)| sprints.get(sprint).is_some_and(|sprint| !sprint.deleted))
+        .filter_map(|(sprint, members)| {
+            let members = members
+                .values()
+                .into_iter()
+                .filter(|issue| existing_issues.contains(issue))
+                .collect::<BTreeSet<_>>();
+            (!members.is_empty()).then_some((*sprint, members))
+        })
+        .collect();
+
+    let canonical = c::State {
+        label_rows,
+        link_rows,
+        member_rows,
+        issues,
         labels: state.labels.iter().map(|(uid, labels)| (*uid, labels.values())).collect(),
-        comments: state.comments.clone(),
+        comments,
         links: state.links.iter().map(|(uid, links)| (*uid, links.values())).collect(),
-        sprints: state.sprints.clone(),
+        sprints,
         sprint_members: state.sprint_members.iter().map(|(uid, members)| (*uid, members.values())).collect(),
-        views: state.views.iter().map(|(uid, definition)| (*uid, definition.value.clone())).collect(),
+        // Only definitions that have a row: a definition without a project (or whose project or
+        // parent has not arrived) is not materialized.
+        views: state
+            .views
+            .iter()
+            .filter(|(uid, _)| view_rows.contains_key(uid))
+            .filter_map(|(uid, definition)| Some((*uid, definition.value.clone()?)))
+            .collect(),
         recurrences: state
             .recurrences
             .iter()
-            .map(|(uid, definition)| (*uid, definition.value.clone()))
+            .filter(|(uid, _)| recur_rows.contains_key(uid))
+            .filter_map(|(uid, definition)| Some((*uid, definition.value.clone()?)))
             .collect(),
         occurrences: state
             .occurrences
             .iter()
             .filter_map(|((rule, date), candidates)| winner_for_occurrences(candidates).map(|(winner, _)| (format!("{rule}/{date}"), winner)))
             .collect(),
-        duplicate_occurrences: state.duplicate_occurrences(),
-        projects: state.projects.clone(),
+        duplicate_occurrences: state
+            .duplicate_occurrences()
+            .into_iter()
+            .map(|duplicate| c::Duplicate {
+                rule: duplicate.rule,
+                date: duplicate.date,
+                winner: duplicate.winner,
+                duplicate: duplicate.duplicate,
+            })
+            .collect(),
+        projects: state
+            .projects
+            .iter()
+            .map(|(uid, fields)| {
+                (
+                    *uid,
+                    fields
+                        .iter()
+                        .filter(|(field, _)| !field.starts_with('$'))
+                        .map(|(field, value)| (field.clone(), value.clone()))
+                        .collect(),
+                )
+            })
+            .collect(),
+        view_rows,
+        recur_rows,
+        project_rows,
+        project_aliases,
+        issue_key_aliases,
+        occurrence_rows,
     };
-    let mut value = serde_json::to_value(canonical).expect("state values are JSON serializable");
-    remove_nulls(&mut value);
-    serde_json::to_string(&value).expect("state values are JSON serializable")
-}
-
-fn remove_nulls(value: &mut Value) {
-    match value {
-        Value::Object(object) => {
-            object.retain(|_, value| !value.is_null());
-            for value in object.values_mut() {
-                remove_nulls(value);
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                remove_nulls(value);
-            }
-        }
-        _ => {}
-    }
+    c::to_json(&canonical)
 }

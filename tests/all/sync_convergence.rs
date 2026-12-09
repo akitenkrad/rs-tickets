@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
-use rs_tickets::sync::{EntityUid, Hlc, HlcClock, Op, OpId, Operation, ReplicaId, State, apply, canonical_json};
+use rs_tickets::sync::{CommandHeader, EntityUid, Hlc, HlcClock, Op, OpId, Operation, ReplicaId, State, apply, canonical_json};
 use serde_json::json;
 
-const ISSUE_COUNT: u8 = 3;
+const ISSUE_COUNT: u8 = 4;
 const COMMENT_COUNT: u8 = 3;
 const LINK_COUNT: u8 = 2;
 const LINK_TYPE_COUNT: u8 = 2;
@@ -12,6 +12,7 @@ const SPRINT_COUNT: u8 = 2;
 const LABEL_COUNT: u8 = 2;
 const DATE_COUNT: u8 = 2;
 const OPERATION_KIND_COUNT: usize = 21;
+const PROJECT_COUNT: u8 = 3;
 
 fn issue(index: u8) -> EntityUid {
     EntityUid::from_u128(100 + u128::from(index % ISSUE_COUNT))
@@ -41,8 +42,45 @@ fn recurrence() -> EntityUid {
     EntityUid::from_u128(600)
 }
 
-fn project() -> EntityUid {
-    EntityUid::from_u128(700)
+fn project(index: u8) -> EntityUid {
+    EntityUid::from_u128(700 + u128::from(index % PROJECT_COUNT))
+}
+
+/// Projects 0 and 1 both claim the key `TASK` (07 M1); project 2 is `WORK`.
+fn project_key(index: u8) -> &'static str {
+    ["TASK", "TASK", "WORK"][usize::from(index % PROJECT_COUNT)]
+}
+
+/// The project of an issue never changes: issues 0 and 1 share project 0 (so their sequence
+/// numbers can collide), issue 2 is in project 1 and issue 3 in project 2.
+fn issue_project(index: u8) -> EntityUid {
+    project([0, 0, 1, 2][usize::from(index % ISSUE_COUNT)])
+}
+
+fn sprint_project(index: u8) -> EntityUid {
+    project(index % SPRINT_COUNT)
+}
+
+const STATUSES: [&str; 4] = ["Open", "Doing", "Done", "Review"];
+const ISSUE_TYPES: [&str; 3] = ["Task", "Bug", "Chore"];
+
+/// The status and type lists of a `project.set`: some lists drop or rename (`Review` for `Doing`,
+/// `Chore` for `Bug`) names that issues may be using (07 §3.2).
+fn project_lists(value: u16) -> (serde_json::Value, serde_json::Value) {
+    let status = |name: &str, category: &str| json!({"name": name, "category": category});
+    let statuses = match value % 4 {
+        0 => json!([status("Open", "new"), status("Doing", "indeterminate"), status("Done", "done")]),
+        1 => json!([status("Open", "new"), status("Done", "done")]),
+        2 => json!([status("Open", "new"), status("Review", "indeterminate"), status("Done", "done")]),
+        _ => json!([status("Done", "done"), status("Open", "new"), status("Doing", "new")]),
+    };
+    let kind = |name: &str, hierarchy: i64| json!({"name": name, "hierarchy": hierarchy});
+    let issue_types = match (value / 4) % 3 {
+        0 => json!([kind("Task", 0), kind("Bug", 0)]),
+        1 => json!([kind("Task", 0), kind("Chore", 0)]),
+        _ => json!([kind("Bug", 1), kind("Task", 0), kind("Chore", -1)]),
+    };
+    (statuses, issue_types)
 }
 
 fn label(index: u8) -> String {
@@ -56,7 +94,7 @@ fn date(index: u8) -> String {
 #[derive(Clone, Debug)]
 enum ActionSpec {
     IssueCreate { issue: u8, seq: u8, value: u16 },
-    IssueSet { issue: u8, value: u16 },
+    IssueSet { issue: u8, field: u8, value: u16 },
     IssueRekey { issue: u8, seq: u8 },
     LabelAdd { issue: u8, label: u8 },
     LabelRemove { issue: u8, label: u8 },
@@ -66,28 +104,38 @@ enum ActionSpec {
     LinkAdd { issue: u8, link_type: u8, link: u8 },
     LinkRemove { issue: u8, link_type: u8, link: u8 },
     SprintCreate { sprint: u8, seq: u8, value: u16 },
-    SprintSet { sprint: u8, value: u16 },
+    SprintSet { sprint: u8, field: u8, value: u16 },
     SprintDelete { sprint: u8 },
     SprintMemberAdd { sprint: u8, issue: u8 },
     SprintMemberRemove { sprint: u8, issue: u8, retract: bool },
     ViewPut { value: u16 },
     ViewDelete,
-    RecurPut { value: u16 },
+    RecurPut { value: u16, parent: u8 },
     RecurDelete,
     RecurOccur { issue: u8, date: u8 },
-    ProjectSet { value: u16 },
+    ProjectSet { project: u8, value: u16 },
 }
 
 #[derive(Clone, Debug)]
 enum Step {
-    Local { replica: u8, action: ActionSpec },
-    Sync { from: u8, to: u8, subset_seed: u64 },
+    /// `join`: put the operation into the previous operation's group when that one was written by
+    /// the same replica (a command with several operations).
+    Local {
+        replica: u8,
+        action: ActionSpec,
+        join: bool,
+    },
+    Sync {
+        from: u8,
+        to: u8,
+        subset_seed: u64,
+    },
 }
 
 fn action_strategy() -> BoxedStrategy<ActionSpec> {
     prop_oneof![
         (any::<u8>(), 1_u8..=3, any::<u16>()).prop_map(|(issue, seq, value)| ActionSpec::IssueCreate { issue, seq, value }),
-        (any::<u8>(), any::<u16>()).prop_map(|(issue, value)| ActionSpec::IssueSet { issue, value }),
+        (any::<u8>(), any::<u8>(), any::<u16>()).prop_map(|(issue, field, value)| ActionSpec::IssueSet { issue, field, value }),
         (any::<u8>(), 1_u8..=3).prop_map(|(issue, seq)| ActionSpec::IssueRekey { issue, seq }),
         (any::<u8>(), any::<u8>()).prop_map(|(issue, label)| ActionSpec::LabelAdd { issue, label }),
         (any::<u8>(), any::<u8>()).prop_map(|(issue, label)| ActionSpec::LabelRemove { issue, label }),
@@ -97,23 +145,27 @@ fn action_strategy() -> BoxedStrategy<ActionSpec> {
         (any::<u8>(), any::<u8>(), any::<u8>()).prop_map(|(issue, link_type, link)| ActionSpec::LinkAdd { issue, link_type, link }),
         (any::<u8>(), any::<u8>(), any::<u8>()).prop_map(|(issue, link_type, link)| ActionSpec::LinkRemove { issue, link_type, link }),
         (any::<u8>(), 1_u8..=3, any::<u16>()).prop_map(|(sprint, seq, value)| ActionSpec::SprintCreate { sprint, seq, value }),
-        (any::<u8>(), any::<u16>()).prop_map(|(sprint, value)| ActionSpec::SprintSet { sprint, value }),
+        (any::<u8>(), any::<u8>(), any::<u16>()).prop_map(|(sprint, field, value)| ActionSpec::SprintSet { sprint, field, value }),
         any::<u8>().prop_map(|sprint| ActionSpec::SprintDelete { sprint }),
         (any::<u8>(), any::<u8>()).prop_map(|(sprint, issue)| ActionSpec::SprintMemberAdd { sprint, issue }),
         (any::<u8>(), any::<u8>(), any::<bool>()).prop_map(|(sprint, issue, retract)| ActionSpec::SprintMemberRemove { sprint, issue, retract }),
         any::<u16>().prop_map(|value| ActionSpec::ViewPut { value }),
         Just(ActionSpec::ViewDelete),
-        any::<u16>().prop_map(|value| ActionSpec::RecurPut { value }),
+        (any::<u16>(), any::<u8>()).prop_map(|(value, parent)| ActionSpec::RecurPut { value, parent }),
         Just(ActionSpec::RecurDelete),
         (any::<u8>(), any::<u8>()).prop_map(|(issue, date)| ActionSpec::RecurOccur { issue, date }),
-        any::<u16>().prop_map(|value| ActionSpec::ProjectSet { value }),
+        (any::<u8>(), any::<u16>()).prop_map(|(project, value)| ActionSpec::ProjectSet { project, value }),
     ]
     .boxed()
 }
 
 fn step_strategy() -> BoxedStrategy<Step> {
     prop_oneof![
-        7 => (any::<u8>(), action_strategy()).prop_map(|(replica, action)| Step::Local { replica, action }),
+        7 => (any::<u8>(), action_strategy(), prop::bool::weighted(0.3)).prop_map(|(replica, action, join)| Step::Local {
+            replica,
+            action,
+            join,
+        }),
         3 => (any::<u8>(), any::<u8>(), any::<u64>()).prop_map(|(from, to, subset_seed)| Step::Sync {
             from,
             to,
@@ -126,7 +178,12 @@ fn step_strategy() -> BoxedStrategy<Step> {
 fn coverage_steps() -> Vec<Step> {
     use ActionSpec::*;
 
-    let local = |replica, action| Step::Local { replica, action };
+    let local = |replica, action| Step::Local {
+        replica,
+        action,
+        join: false,
+    };
+    let joined = |replica, action| Step::Local { replica, action, join: true };
     let sync_all = |from, to| Step::Sync {
         from,
         to,
@@ -134,13 +191,45 @@ fn coverage_steps() -> Vec<Step> {
     };
 
     vec![
+        // Project 0 arrives last (its issues wait for it); 1 and 2 exist from the start, and 1
+        // collides with 0 on the key.
+        local(1, ProjectSet { project: 1, value: 0 }),
+        local(2, ProjectSet { project: 2, value: 5 }),
+        sync_all(1, 0),
+        sync_all(2, 0),
+        sync_all(1, 2),
+        sync_all(2, 1),
         local(0, IssueCreate { issue: 0, seq: 1, value: 1 }),
         local(1, IssueCreate { issue: 1, seq: 1, value: 2 }),
         local(2, IssueCreate { issue: 2, seq: 2, value: 3 }),
         sync_all(0, 1),
         sync_all(1, 2),
         sync_all(2, 0),
-        local(1, IssueSet { issue: 0, value: 4 }),
+        local(
+            1,
+            IssueSet {
+                issue: 0,
+                field: 0,
+                value: 4,
+            },
+        ),
+        joined(
+            1,
+            IssueSet {
+                issue: 0,
+                field: 2,
+                value: 4,
+            },
+        ),
+        local(0, IssueCreate { issue: 3, seq: 1, value: 15 }),
+        local(
+            0,
+            IssueSet {
+                issue: 3,
+                field: 8,
+                value: 16,
+            },
+        ),
         local(2, IssueRekey { issue: 2, seq: 1 }),
         local(0, LabelAdd { issue: 0, label: 0 }),
         sync_all(0, 1),
@@ -207,7 +296,22 @@ fn coverage_steps() -> Vec<Step> {
             },
         ),
         sync_all(0, 1),
-        local(1, SprintSet { sprint: 0, value: 11 }),
+        local(
+            1,
+            SprintSet {
+                sprint: 0,
+                field: 0,
+                value: 11,
+            },
+        ),
+        joined(
+            1,
+            SprintSet {
+                sprint: 0,
+                field: 1,
+                value: 11,
+            },
+        ),
         sync_all(1, 2),
         local(2, SprintDelete { sprint: 1 }),
         local(0, SprintMemberAdd { sprint: 0, issue: 0 }),
@@ -223,13 +327,14 @@ fn coverage_steps() -> Vec<Step> {
         local(0, ViewPut { value: 12 }),
         sync_all(0, 1),
         local(1, ViewDelete),
-        local(0, RecurPut { value: 13 }),
+        local(0, RecurPut { value: 13, parent: 0 }),
         sync_all(0, 2),
         local(2, RecurDelete),
         local(0, RecurOccur { issue: 0, date: 0 }),
         local(1, RecurOccur { issue: 1, date: 0 }),
         local(2, RecurOccur { issue: 2, date: 1 }),
-        local(0, ProjectSet { value: 14 }),
+        local(0, ProjectSet { project: 0, value: 14 }),
+        local(1, ProjectSet { project: 1, value: 6 }),
     ]
 }
 
@@ -332,19 +437,19 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
         ActionSpec::IssueCreate { issue: index, seq, value } => (
             issue(index),
             Operation::IssueCreate {
-                project: project().to_string(),
+                project: issue_project(index).to_string(),
                 seq: u64::from(seq),
                 fields: BTreeMap::from([
-                    ("issue_type".to_owned(), json!("Task")),
-                    ("status".to_owned(), json!("Open")),
+                    ("issue_type".to_owned(), json!(ISSUE_TYPES[usize::from(value % 2)])),
+                    ("status".to_owned(), json!(STATUSES[usize::from(value % 2)])),
                     ("summary".to_owned(), json!(format!("issue-{value}"))),
                 ]),
             },
         ),
-        ActionSpec::IssueSet { issue: index, value } => (
+        ActionSpec::IssueSet { issue: index, field, value } => (
             issue(index),
             Operation::IssueSet {
-                fields: BTreeMap::from([("summary".to_owned(), json!(format!("changed-{value}")))]),
+                fields: BTreeMap::from([issue_field(state, index, field, value)]),
             },
         ),
         ActionSpec::IssueRekey { issue: index, seq } => (issue(index), Operation::IssueRekey { seq: u64::from(seq) }),
@@ -435,24 +540,24 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
         ActionSpec::SprintCreate { sprint: index, seq, value } => (
             sprint(index),
             Operation::SprintCreate {
-                project: project().to_string(),
+                project: sprint_project(index).to_string(),
                 seq: u64::from(seq),
                 fields: BTreeMap::from([("name".to_owned(), json!(format!("sprint-{value}")))]),
             },
         ),
-        ActionSpec::SprintSet { sprint: index, value } => {
+        ActionSpec::SprintSet { sprint: index, field, value } => {
             if let Some(target) = observed_sprint(state, index) {
                 (
                     target,
                     Operation::SprintSet {
-                        fields: BTreeMap::from([("name".to_owned(), json!(format!("renamed-{value}")))]),
+                        fields: BTreeMap::from([sprint_field(field, value)]),
                     },
                 )
             } else {
                 (
                     sprint(index),
                     Operation::SprintCreate {
-                        project: project().to_string(),
+                        project: sprint_project(index).to_string(),
                         seq: u64::from(index % 3 + 1),
                         fields: BTreeMap::new(),
                     },
@@ -466,7 +571,7 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
                 (
                     sprint(index),
                     Operation::SprintCreate {
-                        project: project().to_string(),
+                        project: sprint_project(index).to_string(),
                         seq: u64::from(index % 3 + 1),
                         fields: BTreeMap::new(),
                     },
@@ -491,14 +596,18 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
         ActionSpec::ViewPut { value } => (
             view(),
             Operation::ViewPut {
-                definition: json!({"query": format!("status-{value}")}),
+                definition: json!({
+                    "project": project(u8::try_from(value % 3).unwrap()).to_string(),
+                    "name": format!("view-{}", value % 2),
+                    "definition": {"version": 1, "query": format!("status = {}", STATUSES[usize::from(value % 3)])},
+                }),
             },
         ),
         ActionSpec::ViewDelete => (view(), Operation::ViewDelete),
-        ActionSpec::RecurPut { value } => (
+        ActionSpec::RecurPut { value, parent } => (
             recurrence(),
             Operation::RecurPut {
-                definition: json!({"interval": value}),
+                definition: recur_definition(value, parent),
             },
         ),
         ActionSpec::RecurDelete => (recurrence(), Operation::RecurDelete),
@@ -510,15 +619,119 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
             Operation::RecurOccur {
                 date: date(date_index),
                 issue: issue(issue_index),
+                seq: None,
             },
         ),
-        ActionSpec::ProjectSet { value } => (
-            project(),
-            Operation::ProjectSet {
-                fields: BTreeMap::from([("key".to_owned(), json!("TASK")), ("name".to_owned(), json!(format!("Tasks-{value}")))]),
-            },
-        ),
+        ActionSpec::ProjectSet { project: index, value } => {
+            let (statuses, issue_types) = project_lists(value);
+            (
+                project(index),
+                Operation::ProjectSet {
+                    fields: BTreeMap::from([
+                        ("key".to_owned(), json!(project_key(index))),
+                        ("name".to_owned(), json!(format!("Project-{value}"))),
+                        ("statuses".to_owned(), statuses),
+                        ("issue_types".to_owned(), issue_types),
+                    ]),
+                },
+            )
+        }
     }
+}
+
+/// One issue field with a valid value: every column of an issue is changed by some operation.
+fn issue_field(state: &State, index: u8, field: u8, value: u16) -> (String, serde_json::Value) {
+    let day = |offset: u16| json!(format!("2026-12-{:02}", 1 + offset % 28));
+    let at = |offset: u16| json!(format!("2026-12-{:02}T00:00:00.000Z", 1 + offset % 28));
+    let (name, value) = match field % 11 {
+        0 => ("summary", json!(format!("changed-{value}"))),
+        1 => ("description", json!(format!("text-{value}"))),
+        2 => ("status", json!(STATUSES[usize::from(value % 4)])),
+        3 => (
+            "priority",
+            if value.is_multiple_of(3) {
+                json!(null)
+            } else {
+                json!(["High", "Low"][usize::from(value % 2)])
+            },
+        ),
+        4 => ("start_date", if value.is_multiple_of(3) { json!(null) } else { day(value) }),
+        5 => ("due_date", if value.is_multiple_of(3) { json!(null) } else { day(value) }),
+        6 => ("story_points", if value.is_multiple_of(3) { json!(null) } else { json!(value % 8) }),
+        7 => ("issue_type", json!(ISSUE_TYPES[usize::from(value % 3)])),
+        8 => {
+            // Only issues this replica has seen can be a parent.
+            let parent = (1..ISSUE_COUNT)
+                .map(|offset| issue(index.wrapping_add(offset).wrapping_add(u8::try_from(value % 4).unwrap())))
+                .find(|uid| *uid != issue(index) && state.display_key(*uid).is_some());
+            ("parent", parent.map_or(json!(null), |uid| json!(uid.to_string())))
+        }
+        9 => ("archived_at", if value.is_multiple_of(2) { json!(null) } else { at(value) }),
+        _ => ("resolved_at", if value.is_multiple_of(2) { json!(null) } else { at(value) }),
+    };
+    (name.to_owned(), value)
+}
+
+/// One sprint field with a valid value.
+fn sprint_field(field: u8, value: u16) -> (String, serde_json::Value) {
+    let day = |offset: u16| json!(format!("2026-12-{:02}", 1 + offset % 28));
+    let (name, value) = match field % 6 {
+        0 => ("name", json!(format!("renamed-{value}"))),
+        1 => ("state", json!(["future", "active", "closed"][usize::from(value % 3)])),
+        2 => ("start_date", if value.is_multiple_of(3) { json!(null) } else { day(value) }),
+        3 => ("end_date", if value.is_multiple_of(3) { json!(null) } else { day(value) }),
+        4 => ("goal", json!(format!("goal-{value}"))),
+        _ => (
+            "completed_at",
+            if value.is_multiple_of(2) {
+                json!(null)
+            } else {
+                json!(format!("2026-12-{:02}T00:00:00.000Z", 1 + value % 28))
+            },
+        ),
+    };
+    (name.to_owned(), value)
+}
+
+/// A complete recurrence rule; some have a parent issue (which may not have arrived yet).
+fn recur_definition(value: u16, parent: u8) -> serde_json::Value {
+    json!({
+        "project": project(u8::try_from(value % 3).unwrap()).to_string(),
+        "name": format!("rule-{}", value % 2),
+        "summary_template": "R {n}",
+        "issue_type": ISSUE_TYPES[usize::from(value % 3)],
+        "parent": (parent.is_multiple_of(2)).then(|| issue(parent / 2).to_string()),
+        "priority": null,
+        "labels": [],
+        "description_template": "",
+        "story_points": null,
+        "frequency": "daily",
+        "interval": 1 + value % 3,
+        "weekday": null,
+        "month_day": null,
+        "duration_days": 1,
+        "first_date": "2026-12-01",
+        "until_date": null,
+        "horizon_days": 14,
+        "paused": value.is_multiple_of(5),
+    })
+}
+
+/// The writer's wall clock, skewed per replica, as `$at` on the operations that carry it.
+fn stamp_at(operation: &mut Op, replica_index: usize) {
+    let fields = match &mut operation.action {
+        Operation::IssueCreate { fields, .. }
+        | Operation::IssueSet { fields }
+        | Operation::SprintCreate { fields, .. }
+        | Operation::SprintSet { fields } => fields,
+        _ => return,
+    };
+    let skew = [0_i64, 90_000, -45_000, 3_600_000, -600_000][replica_index % 5];
+    let wall = i64::try_from(operation.hlc.wall_ms).unwrap() + skew;
+    let at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(wall)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    fields.insert("$at".to_owned(), json!(at));
 }
 
 fn mix(mut value: u64) -> u64 {
@@ -571,22 +784,47 @@ fn deliver_subset(replicas: &mut [TestReplica], operations: &BTreeMap<OpId, Op>,
 
 fn execute_step(replicas: &mut [TestReplica], operations: &mut BTreeMap<OpId, Op>, next_id: &mut u128, step: &Step, stats: &mut RunStats) {
     match step {
-        Step::Local { replica, action } => {
+        Step::Local { replica, action, join } => {
             let index = usize::from(*replica) % replicas.len();
             let (target, action) = build_operation(&replicas[index].state, action);
             let id = OpId::from_u128(*next_id);
             let (hlc, rolled_back) = replicas[index].tick(*next_id);
             stats.rolled_back_ticks += usize::from(rolled_back);
-            let operation = Op {
+            let previous = operations
+                .values()
+                .next_back()
+                .filter(|previous: &&Op| *join && previous.replica == replicas[index].id);
+            let group = previous.map_or(OpId::from_u128(10_000 + *next_id), |previous| previous.group);
+            // Every group starts with a command header, as the writer's do; joining a group
+            // counts the operation in its header.
+            let cmd = if previous.is_some() {
+                if let Some(header) = operations
+                    .values_mut()
+                    .find(|first| first.group == group)
+                    .and_then(|first| first.cmd.as_mut())
+                {
+                    header.n += 1;
+                }
+                None
+            } else {
+                Some(CommandHeader {
+                    kind: "proptest".to_owned(),
+                    summary: format!("command {next_id}"),
+                    n: 1,
+                    undoes: None,
+                })
+            };
+            let mut operation = Op {
                 id,
                 hlc,
                 action,
                 target,
-                group: OpId::from_u128(10_000 + *next_id),
+                group,
                 actor: "proptest".to_owned(),
                 replica: replicas[index].id,
-                cmd: None,
+                cmd,
             };
+            stamp_at(&mut operation, index);
             *next_id += 1;
             apply(&mut replicas[index].state, &operation);
             replicas[index].known_ops.insert(operation.id);

@@ -83,6 +83,9 @@ pub enum Operation {
     RecurOccur {
         date: String,
         issue: EntityUid,
+        /// Ordinal of the occurrence in the rule's schedule (`{n}` of the templates), as computed by
+        /// the replica that generated the issue.
+        seq: Option<u64>,
     },
     ProjectSet {
         fields: BTreeMap<String, Value>,
@@ -266,9 +269,12 @@ impl Operation {
                 "recur.put"
             }
             Self::RecurDelete => "recur.delete",
-            Self::RecurOccur { date, issue } => {
+            Self::RecurOccur { date, issue, seq } => {
                 insert(&mut data, "date", date);
                 insert(&mut data, "issue", issue);
+                if let Some(seq) = seq {
+                    insert(&mut data, "seq", seq);
+                }
                 "recur.occur"
             }
             Self::ProjectSet { fields } => {
@@ -344,6 +350,7 @@ impl Operation {
             "recur.occur" => Self::RecurOccur {
                 date: take(kind, &mut data, "date")?,
                 issue: take(kind, &mut data, "issue")?,
+                seq: take_optional(kind, &mut data, "seq")?,
             },
             "project.set" => Self::ProjectSet {
                 fields: std::mem::take(&mut data),

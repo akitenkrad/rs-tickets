@@ -477,7 +477,7 @@ fn build_inverse_plan(transaction: &Transaction<'_>, operation: &OperationView, 
                     Some(value) => {
                         let snapshot: StoredViewSnapshot = serde_json::from_str(value)?;
                         Operation::ViewPut {
-                            definition: serde_json::from_str(&snapshot.definition)?,
+                            definition: view_put_definition(transaction, &snapshot)?,
                         }
                     }
                     None => Operation::ViewDelete,
@@ -567,6 +567,14 @@ fn append_membership_inverse(
                 },
             ));
         }
+        // A carry-over move is recorded on the completed sprint (as in the previous version):
+        // undoing it also puts the issue back there.
+        if let Some(source) = event.sprint_id {
+            let source = sprint_uid(connection, source)?;
+            if source != sprint && seen.insert((source, issue)) {
+                actions.push(InverseAction::Operation(source, Operation::SprintMemberAdd { issue }));
+            }
+        }
         return Ok(());
     }
     let hlc = operation_hlc(connection, event)?;
@@ -591,18 +599,41 @@ fn append_touched_membership_inverse(
     seen: &mut BTreeSet<(EntityUid, EntityUid)>,
 ) -> AppResult<()> {
     let added_tag = required_op_id(event)?;
-    let issue = connection
-        .query_row("SELECT issue_uid FROM sprint_member_tags WHERE tag=?1", [added_tag.to_string()], |row| {
-            row.get::<_, String>(0)
-        })
+    let (issue, added_to) = connection
+        .query_row(
+            "SELECT issue_uid,sprint_uid FROM sprint_member_tags WHERE tag=?1",
+            [added_tag.to_string()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
         .optional()?
         .ok_or_else(|| AppError::Internal(format!("sprint member tag {added_tag} is missing")))?;
     let sprint = sprint_uid(connection, required_sprint(event)?)?;
+    // The carry-over target is touched once per completion; its moves are undone through the
+    // `sprint_moved` events.
+    if parse_entity_uid(&added_to, "sprint")? == sprint {
+        return Ok(());
+    }
     let issue = parse_entity_uid(&issue, "issue")?;
     if seen.insert((sprint, issue)) {
         actions.push(InverseAction::Operation(sprint, Operation::SprintMemberAdd { issue }));
     }
     Ok(())
+}
+
+/// The `view.put` definition that restores a `view_snapshot`. The snapshot holds the view
+/// definition itself; the log carries it with the project uid and the name.
+fn view_put_definition(connection: &Connection, snapshot: &StoredViewSnapshot) -> AppResult<Value> {
+    let definition: Value = serde_json::from_str(&snapshot.definition)?;
+    if definition.get("project").is_some() && definition.get("definition").is_some() {
+        return Ok(definition);
+    }
+    // The snapshot names the project by its key at the time; it may have been renamed since.
+    let project: String = connection.query_row(
+        "SELECT uid FROM projects WHERE key=?1 OR key=(SELECT project_key FROM project_aliases WHERE alias=?1) LIMIT 1",
+        [&snapshot.project],
+        |row| row.get(0),
+    )?;
+    Ok(serde_json::json!({"project": project, "name": snapshot.name, "definition": definition}))
 }
 
 fn definition_target(connection: &Connection, event: &EventRow, table: &str) -> AppResult<EntityUid> {

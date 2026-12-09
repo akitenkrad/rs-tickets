@@ -536,6 +536,7 @@ impl Store {
                 Operation::RecurOccur {
                     date: occurrence.occurrence_date.clone(),
                     issue,
+                    seq: Some(u64::try_from(occurrence.seq).map_err(|_| AppError::Internal("negative occurrence ordinal".to_owned()))?),
                 },
             );
             created.push(occurrence);
