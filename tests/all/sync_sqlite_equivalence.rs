@@ -3,7 +3,7 @@ use std::fs;
 
 use proptest::prelude::*;
 use rs_tickets::store::{SqliteApplier, Store, sqlite_canonical_json};
-use rs_tickets::sync::{EntityUid, FileSink, Hlc, NoopSink, Op, OpId, OpSink, Operation, ReplicaId, State, apply, canonical_json};
+use rs_tickets::sync::{CommandHeader, EntityUid, FileSink, Hlc, NoopSink, Op, OpId, OpSink, Operation, ReplicaId, State, apply, canonical_json};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -26,6 +26,7 @@ fn operation(id: u128, wall: u64, target: EntityUid, action: Operation) -> Op {
         group: OpId::from_u128(10_000 + id / 2),
         actor: "test".to_owned(),
         replica,
+        cmd: None,
     }
 }
 
@@ -46,8 +47,15 @@ fn connection() -> (tempfile::TempDir, Connection) {
 fn file_sink_writes_one_json_line_per_operation_and_noop_sink_accepts_a_group() {
     let temp = tempdir().unwrap();
     let path = temp.path().join("ops.jsonl");
+    let mut first = operation(1, 10, uid(1), Operation::LabelAdd { label: "bug".to_owned() });
+    first.cmd = Some(CommandHeader {
+        kind: "edit".to_owned(),
+        summary: "edit".to_owned(),
+        n: 2,
+        undoes: None,
+    });
     let operations = [
-        operation(1, 10, uid(1), Operation::LabelAdd { label: "bug".to_owned() }),
+        first,
         operation(
             2,
             11,

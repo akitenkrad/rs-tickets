@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use rusqlite::{params, Connection, OptionalExtension as _, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
@@ -12,10 +12,10 @@ use crate::markdown::notes::extract_note_links;
 use crate::model::{self, LinkType, REQUIRED_FIELD_ORDER};
 use crate::sync::{EntityUid, OpId, Operation};
 
-use super::oplog::{append_apply_commit, OpGroup};
-use super::projects::{ensure_project, resolve_issue_type, status};
-use super::sprints::{issue_sprints, SprintReference};
 use super::Store;
+use super::oplog::{OpGroup, append_apply_commit};
+use super::projects::{ensure_project, resolve_issue_type, status};
+use super::sprints::{SprintReference, issue_sprints};
 
 #[derive(Debug)]
 pub struct CreateIssueInput {
@@ -233,7 +233,7 @@ impl Store {
         for label in labels {
             group.push(issue_uid, Operation::LabelAdd { label });
         }
-        let operations = group.finish();
+        let operations = group.finish("create", format!("create {key}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.issue(&key, false, false)
     }
@@ -413,7 +413,7 @@ impl Store {
                 },
             );
         }
-        let operations = group.finish();
+        let operations = group.finish("edit", format!("edit {key}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.issue(&key, false, false)
     }
@@ -465,9 +465,10 @@ impl Store {
         let key = resolve_issue_key(&transaction, key)?;
         let plan = plan_transition(&transaction, &key, requested_status, if_version)?;
         if plan.new_status != plan.old.status {
+            let summary = format!("transition {} → {}", plan.old.key, plan.new_status);
             let mut group = OpGroup::new(&transaction, actor, now_value)?;
             push_transition(&transaction, &mut group, plan, now_value)?;
-            let operations = group.finish();
+            let operations = group.finish("transition", summary);
             append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         } else {
             transaction.commit()?;
@@ -495,6 +496,16 @@ impl Store {
             transaction.commit()?;
             return Ok((self.issue(&key, false, false)?, Vec::new()));
         }
+        let summary = if descendants.is_empty() {
+            format!("transition {} → {}", parent_plan.old.key, parent_plan.new_status)
+        } else {
+            format!(
+                "transition {} → {} (+{} children)",
+                parent_plan.old.key,
+                parent_plan.new_status,
+                descendants.len()
+            )
+        };
         let mut group = OpGroup::new(&transaction, actor, now_value)?;
         let mut completed_keys = Vec::with_capacity(descendants.len());
         for (descendant_key, _) in descendants {
@@ -503,7 +514,7 @@ impl Store {
             completed_keys.push(descendant_key);
         }
         push_transition(&transaction, &mut group, parent_plan, now_value)?;
-        let operations = group.finish();
+        let operations = group.finish("transition", summary);
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok((self.issue(&key, false, false)?, completed_keys))
     }
@@ -528,7 +539,7 @@ impl Store {
                 body: body.to_owned(),
             },
         );
-        let operations = group.finish();
+        let operations = group.finish("comment", format!("comment {key}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.issue(&key, true, false)
     }
@@ -566,7 +577,8 @@ impl Store {
                 }
             };
             group.push(source_uid, action);
-            let operations = group.finish();
+            let verb = if add { "link" } else { "unlink" };
+            let operations = group.finish(verb, format!("{verb} {key} {} {other}", link_type.outward_verb()));
             append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         } else {
             transaction.commit()?;

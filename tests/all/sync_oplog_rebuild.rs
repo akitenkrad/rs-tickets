@@ -5,7 +5,7 @@ use std::sync::{Mutex, OnceLock};
 
 use rs_tickets::i18n::Lang;
 use rs_tickets::store::{SqliteApplier, Store, sqlite_canonical_json};
-use rs_tickets::sync::{FileSink, Hlc, Op, OpId, OpSink as _, Operation, ReplicaId};
+use rs_tickets::sync::{CommandHeader, FileSink, Hlc, Op, OpId, OpSink as _, Operation, ReplicaId, read_log};
 use rs_tickets::tui::app::{App, Key};
 use rs_tickets::tui::editor::NoopEditor;
 use rusqlite::Connection;
@@ -43,11 +43,24 @@ fn run(db: &Path, args: &[&str]) -> Output {
 }
 
 fn read_operations(path: &std::path::Path) -> Vec<Op> {
-    fs::read_to_string(path)
-        .unwrap()
-        .lines()
-        .map(|line| Op::from_json_line(line).unwrap())
-        .collect()
+    read_groups(path).into_iter().flatten().collect()
+}
+
+fn read_groups(path: &std::path::Path) -> Vec<Vec<Op>> {
+    read_log(path).unwrap()
+}
+
+fn rebuild_by_group(path: &std::path::Path, groups: &[Vec<Op>]) -> String {
+    drop(Store::open(path).unwrap());
+    let mut connection = Connection::open(path).unwrap();
+    connection.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+    let mut applier = SqliteApplier::new(&mut connection);
+    for (index, group) in groups.iter().enumerate() {
+        applier
+            .apply_group(group)
+            .unwrap_or_else(|error| panic!("failed to apply group {index}: {error}"));
+    }
+    sqlite_canonical_json(applier.connection()).unwrap()
 }
 
 fn canonical(path: &std::path::Path) -> String {
@@ -387,6 +400,12 @@ fn cli_writes_every_supported_command_as_a_rebuildable_operation_log() {
         group: OpId::from_u128(0xf002),
         actor: "foreign".to_owned(),
         replica: ReplicaId::from_u128(0xf0),
+        cmd: Some(CommandHeader {
+            kind: "edit".to_owned(),
+            summary: "edit foreign".to_owned(),
+            n: 1,
+            undoes: None,
+        }),
     };
     FileSink::open(&oplog).unwrap().append_group(std::slice::from_ref(&foreign)).unwrap();
     let mut connection = Connection::open(&db).unwrap();
@@ -423,6 +442,7 @@ fn cli_writes_every_supported_command_as_a_rebuildable_operation_log() {
         NOW.parse::<chrono::DateTime<chrono::Utc>>().unwrap().timestamp_millis() as u64
     );
     let expected = canonical(&db);
+    assert_eq!(rebuild_by_group(&temp.path().join("grouped.db"), &read_groups(&oplog)), expected);
     assert_eq!(rebuild(&temp.path().join("ordered.db"), operations.clone()), expected);
     let mut shuffled = operations;
     shuffle(&mut shuffled);

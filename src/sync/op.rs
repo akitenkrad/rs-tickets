@@ -9,6 +9,15 @@ use super::{EntityUid, Hlc, OpId, ReplicaId};
 
 pub const OP_FORMAT_VERSION: u64 = 1;
 
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct CommandHeader {
+    pub kind: String,
+    pub summary: String,
+    pub n: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undoes: Option<OpId>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Operation {
     IssueCreate {
@@ -89,6 +98,7 @@ pub struct Op {
     pub group: OpId,
     pub actor: String,
     pub replica: ReplicaId,
+    pub cmd: Option<CommandHeader>,
 }
 
 #[derive(Debug, Error)]
@@ -115,6 +125,8 @@ struct WireOpRef<'a> {
     group: OpId,
     actor: &'a str,
     replica: ReplicaId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cmd: Option<&'a CommandHeader>,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +142,8 @@ struct WireOp {
     group: OpId,
     actor: String,
     replica: ReplicaId,
+    #[serde(default)]
+    cmd: Option<CommandHeader>,
 }
 
 impl Op {
@@ -145,6 +159,7 @@ impl Op {
             group: self.group,
             actor: &self.actor,
             replica: self.replica,
+            cmd: self.cmd.as_ref(),
         };
         let mut line = serde_json::to_string(&wire).expect("operation values are JSON serializable");
         line.push('\n');
@@ -165,6 +180,7 @@ impl Op {
             group: wire.group,
             actor: wire.actor,
             replica: wire.replica,
+            cmd: wire.cmd,
         })
     }
 }

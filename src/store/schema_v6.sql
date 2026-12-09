@@ -157,6 +157,15 @@ CREATE TABLE replica_state (
   last_hlc   TEXT NOT NULL
 );
 
+-- This database's own replica identity and the last HLC it issued. Never exported: a restored or
+-- rebuilt database creates a new identity on its first write. `replica_state` holds only the last
+-- HLC received from each replica.
+CREATE TABLE local_replica (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  replica_id TEXT NOT NULL,
+  last_hlc   TEXT
+);
+
 CREATE TABLE pending_ops (
   op_id   TEXT PRIMARY KEY,
   op_json TEXT NOT NULL

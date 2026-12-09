@@ -52,10 +52,11 @@ impl Store {
             )?;
         }
         migrate::migrate(&mut connection)?;
-        let sink: Box<dyn crate::sync::OpSink> = match std::env::var_os("RS_TICKETS_OPLOG") {
+        let mut sink: Box<dyn crate::sync::OpSink> = match std::env::var_os("RS_TICKETS_OPLOG") {
             Some(path) => Box::new(crate::sync::FileSink::open(Path::new(&path))?),
             None => Box::new(crate::sync::NoopSink),
         };
+        oplog::roll_forward(&mut connection, sink.as_mut())?;
         Ok(Self {
             path: path.to_owned(),
             connection,

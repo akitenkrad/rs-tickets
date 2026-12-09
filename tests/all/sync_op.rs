@@ -33,6 +33,7 @@ fn operation(id: u128, action: Operation) -> Op {
         group: op_id(1_000 + id),
         actor: "テスト\nactor".to_owned(),
         replica,
+        cmd: None,
     }
 }
 

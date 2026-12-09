@@ -1,16 +1,16 @@
 //! Persistent named views and their undo event snapshots.
 
-use rusqlite::{params, OptionalExtension as _, TransactionBehavior};
+use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
 use crate::sync::{EntityUid, Operation};
-use crate::views::{summary, ViewDefinition};
+use crate::views::{ViewDefinition, summary};
 
-use super::oplog::{append_apply_commit, OpGroup};
 use super::Store;
+use super::oplog::{OpGroup, append_apply_commit};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct StoredView {
@@ -111,6 +111,7 @@ impl Store {
                 stored_view_from_row,
             )
             .optional()?;
+        let overwriting = existing.is_some();
         let uid = if let Some(existing) = existing {
             if !overwrite {
                 return Err(AppError::Invalid(format!("view {name} already exists; add --yes to overwrite")));
@@ -128,7 +129,12 @@ impl Store {
                 definition: json!({"project":project_uid,"name":name,"definition":definition}),
             },
         );
-        let operations = group.finish();
+        let (kind, verb) = if overwriting {
+            ("view_overwrite", "view overwrite")
+        } else {
+            ("view_save", "view save")
+        };
+        let operations = group.finish(kind, format!("{verb} {project} {name}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.view(&project, name)
     }
@@ -165,7 +171,7 @@ impl Store {
                 definition: json!({"project":project_uid,"name":new,"definition":definition}),
             },
         );
-        let operations = group.finish();
+        let operations = group.finish("view_rename", format!("view rename {project} {old} → {new}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.view(&project, new)
     }
@@ -185,7 +191,7 @@ impl Store {
         let uid = view_uid(&transaction, row.id)?;
         let mut group = OpGroup::new(&transaction, actor, now)?;
         group.push(uid, Operation::ViewDelete);
-        let operations = group.finish();
+        let operations = group.finish("view_delete", format!("view delete {project} {name}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         parse_row(row)
     }

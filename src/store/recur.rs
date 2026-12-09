@@ -243,7 +243,7 @@ impl Store {
         let mut group = OpGroup::new(&transaction, actor, now)?;
         let uid = group.new_entity();
         group.push(uid, Operation::RecurPut { definition });
-        let operations = group.finish();
+        let operations = group.finish("recur_add", format!("recur add {} {}", input.project, input.name));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(RecurRuleView {
             schema: "rs-tickets.recur-rule/v1",
@@ -395,7 +395,7 @@ impl Store {
         }
         let mut group = OpGroup::new(&transaction, actor, now)?;
         group.push(recur_uid(&transaction, old.id)?, Operation::RecurPut { definition });
-        let operations = group.finish();
+        let operations = group.finish("recur_edit", format!("recur edit {project} {name}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(RecurRuleView {
             schema: "rs-tickets.recur-rule/v1",
@@ -417,7 +417,8 @@ impl Store {
         let definition = definition_for_rule(&transaction, &rule, paused)?;
         let mut group = OpGroup::new(&transaction, actor, now)?;
         group.push(recur_uid(&transaction, rule.id)?, Operation::RecurPut { definition });
-        let operations = group.finish();
+        let kind = if paused { "recur_pause" } else { "recur_resume" };
+        let operations = group.finish(kind, format!("{kind} {project} {name}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(RecurRuleView {
             schema: "rs-tickets.recur-rule/v1",
@@ -440,7 +441,7 @@ impl Store {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut group = OpGroup::new(&transaction, actor, now)?;
         group.push(recur_uid(&transaction, rule.id)?, Operation::RecurDelete);
-        let operations = group.finish();
+        let operations = group.finish("recur_remove", format!("recur remove {project} {name}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(RecurRemovedView {
             schema: "rs-tickets.recur-removed/v1",
@@ -539,7 +540,7 @@ impl Store {
             );
             created.push(occurrence);
         }
-        let operations = group.finish();
+        let operations = group.finish("recur_run", format!("recur run {today}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(RecurRunView {
             schema: "rs-tickets.recur-run/v1",

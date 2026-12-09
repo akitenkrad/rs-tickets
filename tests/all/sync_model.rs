@@ -33,6 +33,7 @@ fn op(id: u128, wall: u64, source: u128, target: EntityUid, action: Operation) -
         group: op_id(10_000 + id),
         actor: "test".to_owned(),
         replica,
+        cmd: None,
     }
 }
 

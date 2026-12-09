@@ -20,6 +20,43 @@ impl UlidGenerator for SystemUlidGenerator {
     }
 }
 
+/// ULID generator that never goes backwards within one process, even inside one millisecond.
+///
+/// The wall time comes from the application clock (`RS_TICKETS_NOW` in tests), so identifiers
+/// generated for one command group sort in generation order.
+pub struct MonotonicUlidGenerator {
+    inner: ulid::Generator,
+}
+
+impl MonotonicUlidGenerator {
+    pub const fn new() -> Self {
+        Self {
+            inner: ulid::Generator::new(),
+        }
+    }
+}
+
+impl Default for MonotonicUlidGenerator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for MonotonicUlidGenerator {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("MonotonicUlidGenerator").finish_non_exhaustive()
+    }
+}
+
+impl UlidGenerator for MonotonicUlidGenerator {
+    fn next_ulid(&mut self) -> Ulid {
+        let now = crate::clock::now().map_or_else(|_| std::time::SystemTime::now(), std::time::SystemTime::from);
+        self.inner
+            .generate_from_datetime(now)
+            .expect("ULID random component exhausted within one millisecond")
+    }
+}
+
 macro_rules! ulid_newtype {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

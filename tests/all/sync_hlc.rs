@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::str::FromStr;
 
-use rs_tickets::sync::{is_far_future, EntityUid, Hlc, HlcClock, OpId, ReplicaId, UlidGenerator};
+use rs_tickets::sync::{EntityUid, Hlc, HlcClock, OpId, ReplicaId, UlidGenerator, is_far_future};
 use ulid::Ulid;
 
 fn replica(value: u128) -> ReplicaId {
@@ -72,7 +72,7 @@ fn text_order_matches_structural_order_and_round_trips() {
         }
     }
 
-    assert_eq!(values[0].to_string().len(), 52);
+    assert_eq!(values[0].to_string().len(), 54);
 }
 
 #[test]

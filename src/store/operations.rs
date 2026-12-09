@@ -197,22 +197,30 @@ impl Store {
                 InverseAction::RecreateSprint(sprint) => push_recreated_sprint(&mut group, sprint),
             }
         }
-        let operations = group.finish();
+        let undone_group: Option<String> = transaction.query_row("SELECT group_id FROM operations WHERE id=?1", [operation.id], |row| row.get(0))?;
+        let undoes = undone_group
+            .map(|group| {
+                group
+                    .parse::<OpId>()
+                    .map_err(|error| AppError::Internal(format!("invalid operation group id {group}: {error}")))
+            })
+            .transpose()?;
+        let operations = group.finish_undo(format!("undo {}: {}", operation.id, operation.summary), undoes);
         if operations.is_empty() {
             return Err(AppError::Invalid(format!("operation {} has no reversible operations", operation.id)));
         }
         let undo_group = operations[0].group.to_string();
-        self.sink.append_group(&operations)?;
-        super::sync_applier::apply_group(&transaction, &operations)?;
-        let undo_id: i64 = transaction.query_row("SELECT id FROM operations WHERE group_id=?1", [&undo_group], |row| row.get(0))?;
-        transaction.execute(
-            "UPDATE operations SET at=?2,actor=?3,kind='undo',summary=?4,undoes=?5 WHERE id=?1",
-            params![undo_id, now, actor, format!("undo {}: {}", operation.id, operation.summary), operation.id],
-        )?;
-        transaction.execute(
-            "UPDATE operations SET undone_by = ?2 WHERE id = ?1 AND undone_by IS NULL",
-            params![operation.id, undo_id],
-        )?;
+        super::oplog::apply_and_log(&transaction, self.sink.as_mut(), &operations)?;
+        if undoes.is_none() {
+            // The undone command predates the operation log, so the log cannot name it. Link the two
+            // rows locally; other replicas never saw the undone command anyway.
+            let undo_id: i64 = transaction.query_row("SELECT id FROM operations WHERE group_id=?1", [&undo_group], |row| row.get(0))?;
+            transaction.execute("UPDATE operations SET undoes=?2 WHERE id=?1", params![undo_id, operation.id])?;
+            transaction.execute(
+                "UPDATE operations SET undone_by = ?2 WHERE id = ?1 AND undone_by IS NULL",
+                params![operation.id, undo_id],
+            )?;
+        }
         transaction.commit()?;
         Ok(UndoView {
             schema: "rs-tickets.undo/v1",

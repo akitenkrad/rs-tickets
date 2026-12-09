@@ -585,6 +585,7 @@ fn execute_step(replicas: &mut [TestReplica], operations: &mut BTreeMap<OpId, Op
                 group: OpId::from_u128(10_000 + *next_id),
                 actor: "proptest".to_owned(),
                 replica: replicas[index].id,
+                cmd: None,
             };
             *next_id += 1;
             apply(&mut replicas[index].state, &operation);
@@ -742,6 +743,7 @@ fn applying_the_same_operation_twice_is_idempotent() {
         group: OpId::from_u128(10_001),
         actor: "test".to_owned(),
         replica,
+        cmd: None,
     };
     let mut once = State::default();
     let mut twice = State::default();

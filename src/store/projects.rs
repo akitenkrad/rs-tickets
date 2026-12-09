@@ -2,17 +2,17 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{params, OptionalExtension as _, TransactionBehavior};
+use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
 use crate::model::REQUIRED_FIELD_ORDER;
 use crate::sync::Operation;
 
-use super::oplog::{append_apply_commit, OpGroup};
 use super::Store;
+use super::oplog::{OpGroup, append_apply_commit};
 
 #[derive(Debug, Serialize)]
 pub struct ProjectView {
@@ -143,7 +143,7 @@ impl Store {
         let mut group = OpGroup::new(&transaction, actor, now)?;
         let uid = group.new_entity();
         group.push(uid, Operation::ProjectSet { fields });
-        let operations = group.finish();
+        let operations = group.finish("project", format!("project create {key}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.project(key)
     }
@@ -268,8 +268,12 @@ impl Store {
         write_project_fields(
             transaction,
             self.sink.as_mut(),
-            actor,
-            now,
+            ProjectCommand {
+                actor,
+                now,
+                kind: "project_config",
+                summary: format!("project configure {key}"),
+            },
             &key,
             BTreeMap::from([("required_fields".to_owned(), Value::Array(required_fields))]),
         )?;
@@ -300,8 +304,12 @@ impl Store {
         write_project_fields(
             transaction,
             self.sink.as_mut(),
-            actor,
-            now,
+            ProjectCommand {
+                actor,
+                now,
+                kind: "project_config",
+                summary: format!("project add status {key} {name}"),
+            },
             &key,
             BTreeMap::from([("statuses".to_owned(), Value::Array(statuses))]),
         )?;
@@ -322,7 +330,13 @@ impl Store {
             }
         }
         let fields = changed.then(|| BTreeMap::from([("statuses".to_owned(), Value::Array(statuses))]));
-        write_optional_project_fields(transaction, self.sink.as_mut(), actor, now, &key, fields)?;
+        let command = ProjectCommand {
+            actor,
+            now,
+            kind: "project_config",
+            summary: format!("project pin status {key} {name}"),
+        };
+        write_optional_project_fields(transaction, self.sink.as_mut(), command, &key, fields)?;
         self.project(&key)
     }
 
@@ -348,8 +362,12 @@ impl Store {
             write_project_fields(
                 transaction,
                 self.sink.as_mut(),
-                actor,
-                now,
+                ProjectCommand {
+                    actor,
+                    now,
+                    kind: "project_config",
+                    summary: format!("project allow transition {key} → {to}"),
+                },
                 &key,
                 BTreeMap::from([("transitions".to_owned(), Value::Array(transitions))]),
             )?;
@@ -366,7 +384,13 @@ impl Store {
         ensure_project(&transaction, &key)?;
         let fields =
             (!transitions_value(&transaction, &key)?.is_empty()).then(|| BTreeMap::from([("transitions".to_owned(), Value::Array(Vec::new()))]));
-        write_optional_project_fields(transaction, self.sink.as_mut(), actor, now, &key, fields)?;
+        let command = ProjectCommand {
+            actor,
+            now,
+            kind: "project_config",
+            summary: format!("project clear workflow {key}"),
+        };
+        write_optional_project_fields(transaction, self.sink.as_mut(), command, &key, fields)?;
         self.project(&key)
     }
 
@@ -441,7 +465,7 @@ impl Store {
                 ]),
             },
         );
-        let operations = group.finish();
+        let operations = group.finish("project_rename", format!("project rename {old} → {new}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(ProjectRenamed {
             schema: "rs-tickets.project-renamed/v1",
@@ -489,8 +513,12 @@ impl Store {
         write_project_fields(
             transaction,
             self.sink.as_mut(),
-            actor,
-            now,
+            ProjectCommand {
+                actor,
+                now,
+                kind: "issue_type",
+                summary: format!("issue type add {project} {name}"),
+            },
             &project,
             BTreeMap::from([("issue_types".to_owned(), Value::Array(issue_types))]),
         )?;
@@ -576,7 +604,7 @@ impl Store {
         for (uid, definition) in super::recur::renamed_issue_type_definitions(&transaction, &project, &old, new)? {
             group.push(uid, Operation::RecurPut { definition });
         }
-        let operations = group.finish();
+        let operations = group.finish("issue_type", format!("issue type rename {project} {old} → {new}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.project(&project)
     }
@@ -619,16 +647,22 @@ fn project_rename_counts(connection: &rusqlite::Connection, project: &str) -> Ap
     })
 }
 
+struct ProjectCommand<'a> {
+    actor: &'a str,
+    now: chrono::DateTime<chrono::Utc>,
+    kind: &'a str,
+    summary: String,
+}
+
 fn write_optional_project_fields(
     transaction: rusqlite::Transaction<'_>,
     sink: &mut dyn crate::sync::OpSink,
-    actor: &str,
-    now: chrono::DateTime<chrono::Utc>,
+    command: ProjectCommand<'_>,
     project: &str,
     fields: Option<BTreeMap<String, Value>>,
 ) -> AppResult<()> {
     match fields {
-        Some(fields) => write_project_fields(transaction, sink, actor, now, project, fields),
+        Some(fields) => write_project_fields(transaction, sink, command, project, fields),
         None => {
             transaction.commit()?;
             Ok(())
@@ -639,8 +673,7 @@ fn write_optional_project_fields(
 fn write_project_fields(
     transaction: rusqlite::Transaction<'_>,
     sink: &mut dyn crate::sync::OpSink,
-    actor: &str,
-    now: chrono::DateTime<chrono::Utc>,
+    command: ProjectCommand<'_>,
     project: &str,
     fields: BTreeMap<String, Value>,
 ) -> AppResult<()> {
@@ -667,9 +700,9 @@ fn write_project_fields(
         transaction.commit()?;
         return Ok(());
     }
-    let mut group = OpGroup::new(&transaction, actor, now)?;
+    let mut group = OpGroup::new(&transaction, command.actor, command.now)?;
     group.push(uid, Operation::ProjectSet { fields: changed });
-    let operations = group.finish();
+    let operations = group.finish(command.kind, command.summary);
     append_apply_commit(transaction, sink, &operations)
 }
 

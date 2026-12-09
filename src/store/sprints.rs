@@ -185,7 +185,7 @@ impl Store {
                 ]),
             },
         );
-        let operations = group.finish();
+        let operations = group.finish("sprint_create", format!("sprint create {name}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.sprint(seq, false)
     }
@@ -230,7 +230,7 @@ impl Store {
         }
         let mut group = OpGroup::new(&transaction, actor, now)?;
         group.push(sprint_uid(&transaction, old.id)?, Operation::SprintSet { fields });
-        let operations = group.finish();
+        let operations = group.finish("sprint_edit", format!("sprint edit {}", old.name));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.sprint(id, false)
     }
@@ -266,7 +266,7 @@ impl Store {
         }
         let mut group = OpGroup::new(&transaction, actor, now_value)?;
         group.push(sprint_uid(&transaction, sprint.id)?, Operation::SprintSet { fields });
-        let operations = group.finish();
+        let operations = group.finish("sprint_start", format!("sprint start {}", sprint.name));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.sprint(id, false)
     }
@@ -303,7 +303,7 @@ impl Store {
             },
         );
         push_close_sprint(&transaction, &mut group, &sprint, Some(new_uid), now_value)?;
-        let operations = group.finish();
+        let operations = group.finish("sprint_complete", format!("sprint complete {} → {name}", sprint.name));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok((self.sprint(id, false)?, self.sprint(new_seq, false)?))
     }
@@ -334,9 +334,11 @@ impl Store {
             Some(target)
         };
         let target_uid = target.as_ref().map(|target| sprint_uid(&transaction, target.id)).transpose()?;
+        let target_name = target.as_ref().map_or("backlog", |value| value.name.as_str());
+        let summary = format!("sprint complete {} → {target_name}", sprint.name);
         let mut group = OpGroup::new(&transaction, actor, now)?;
         push_close_sprint(&transaction, &mut group, &sprint, target_uid, now)?;
-        let operations = group.finish();
+        let operations = group.finish("sprint_complete", summary);
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.sprint(id, false)
     }
@@ -370,7 +372,7 @@ impl Store {
         drop(statement);
         let mut group = OpGroup::new(&transaction, actor, now)?;
         group.push(sprint_uid(&transaction, sprint.id)?, Operation::SprintDelete);
-        let operations = group.finish();
+        let operations = group.finish("sprint_delete", format!("sprint delete {}", sprint.name));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(DeletedSprint {
             schema: "rs-tickets.sprint-deleted/v1",
@@ -420,7 +422,7 @@ impl Store {
                 );
             }
         }
-        let operations = group.finish();
+        let operations = group.finish("sprint_add", format!("sprint add {} issue(s) to {}", issue_keys.len(), sprint.name));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.sprint(id, true)
     }
@@ -456,7 +458,7 @@ impl Store {
             );
             removed.push(issue_key.clone());
         }
-        let operations = group.finish();
+        let operations = group.finish("sprint_remove", format!("sprint remove {} issue(s)", issue_keys.len()));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(removed)
     }

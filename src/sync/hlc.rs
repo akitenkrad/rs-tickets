@@ -30,7 +30,7 @@ pub enum ParseHlcError {
 
 impl fmt::Display for Hlc {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{:016}-{:08}-{}", self.wall_ms, self.counter, self.replica)
+        write!(formatter, "{:016}-{:010}-{}", self.wall_ms, self.counter, self.replica)
     }
 }
 
@@ -38,12 +38,12 @@ impl FromStr for Hlc {
     type Err = ParseHlcError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value.len() != 52 || !value.is_ascii() || value.as_bytes()[16] != b'-' || value.as_bytes()[25] != b'-' {
+        if value.len() != 54 || !value.is_ascii() || value.as_bytes()[16] != b'-' || value.as_bytes()[27] != b'-' {
             return Err(ParseHlcError::InvalidFormat);
         }
         let wall_ms = value[..16].parse().map_err(ParseHlcError::Wall)?;
-        let counter = value[17..25].parse().map_err(ParseHlcError::Counter)?;
-        let replica = value[26..].parse().map_err(ParseHlcError::Replica)?;
+        let counter = value[17..27].parse().map_err(ParseHlcError::Counter)?;
+        let replica = value[28..].parse().map_err(ParseHlcError::Replica)?;
         Ok(Self { wall_ms, counter, replica })
     }
 }
