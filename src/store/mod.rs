@@ -15,7 +15,14 @@ pub mod projects;
 pub mod query;
 pub mod recur;
 pub mod sprints;
+mod sync_applier;
+mod sync_canonical;
+mod sync_metadata;
 pub mod views;
+
+pub use sync_applier::SqliteApplier;
+pub use sync_canonical::sqlite_canonical_json;
+pub use sync_metadata::ensure_sync_metadata;
 
 pub struct Store {
     path: PathBuf,

@@ -11,6 +11,7 @@ pub struct IssueState {
     pub project: Option<String>,
     pub seq: Option<u64>,
     pub fields: BTreeMap<String, Value>,
+    pub updated_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
@@ -206,8 +207,14 @@ impl State {
             return None;
         }
         let project = issue.project.as_ref()?;
+        let project_key = project
+            .parse::<EntityUid>()
+            .ok()
+            .and_then(|project_uid| self.project_field(project_uid, "key"))
+            .and_then(Value::as_str)
+            .unwrap_or(project);
         let seq = issue.seq?;
-        let base = format!("{project}-{seq}");
+        let base = format!("{project_key}-{seq}");
         if self.seq_conflicts().iter().any(|conflict| conflict.loser == uid) {
             Some(format!("{base}~{}", uid.suffix4()))
         } else {
@@ -276,6 +283,7 @@ pub fn apply(state: &mut State, operation: &Op) {
             let issue = state.issues.entry(operation.target).or_default();
             if is_newer(&state.issue_seq_clocks, &operation.target, operation.hlc) {
                 issue.seq = Some(*seq);
+                touch_issue(issue, operation.hlc);
                 state.issue_seq_clocks.insert(operation.target, operation.hlc);
             }
         }
@@ -368,11 +376,14 @@ fn apply_issue_create(state: &mut State, operation: &Op, project: &str, seq: u64
         let issue = state.issues.entry(operation.target).or_default();
         issue.exists = true;
         issue.project = Some(project.to_owned());
+        touch_issue(issue, operation.hlc);
         state.issue_create_clocks.insert(operation.target, operation.hlc);
         state.issue_created_by.insert(operation.target, operation.replica);
     }
     if is_newer(&state.issue_seq_clocks, &operation.target, operation.hlc) {
-        state.issues.entry(operation.target).or_default().seq = Some(seq);
+        let issue = state.issues.entry(operation.target).or_default();
+        issue.seq = Some(seq);
+        touch_issue(issue, operation.hlc);
         state.issue_seq_clocks.insert(operation.target, operation.hlc);
     }
     for (field, value) in fields {
@@ -383,9 +394,15 @@ fn apply_issue_create(state: &mut State, operation: &Op, project: &str, seq: u64
 fn apply_issue_field(state: &mut State, uid: EntityUid, field: &str, value: &Value, clock: Hlc) {
     let key = (uid, field.to_owned());
     if is_newer(&state.issue_field_clocks, &key, clock) {
-        state.issues.entry(uid).or_default().fields.insert(field.to_owned(), value.clone());
+        let issue = state.issues.entry(uid).or_default();
+        issue.fields.insert(field.to_owned(), value.clone());
+        touch_issue(issue, clock);
         state.issue_field_clocks.insert(key, clock);
     }
+}
+
+fn touch_issue(issue: &mut IssueState, clock: Hlc) {
+    issue.updated_at = Some(issue.updated_at.map_or(clock.wall_ms, |current| current.max(clock.wall_ms)));
 }
 
 fn apply_comment_add(state: &mut State, operation: &Op, issue: EntityUid, body: &str) {
@@ -499,5 +516,24 @@ pub fn canonical_json(state: &State) -> String {
         duplicate_occurrences: state.duplicate_occurrences(),
         projects: state.projects.clone(),
     };
-    serde_json::to_string(&canonical).expect("state values are JSON serializable")
+    let mut value = serde_json::to_value(canonical).expect("state values are JSON serializable");
+    remove_nulls(&mut value);
+    serde_json::to_string(&value).expect("state values are JSON serializable")
+}
+
+fn remove_nulls(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            object.retain(|_, value| !value.is_null());
+            for value in object.values_mut() {
+                remove_nulls(value);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                remove_nulls(value);
+            }
+        }
+        _ => {}
+    }
 }

@@ -4,6 +4,8 @@ use rusqlite::Connection;
 use serde_json::Value;
 use tempfile::tempdir;
 
+use rs_tickets::store::sqlite_canonical_json;
+
 use super::support::{create_project, error_json, json, run};
 
 fn exported_files(path: &std::path::Path) -> Vec<(String, Vec<u8>)> {
@@ -64,21 +66,25 @@ fn export_restore_export_is_byte_identical_and_preserves_real_values() {
 
     let report = json(&run(&source, &["export", "--format", "jsonl", "--out", first.to_str().unwrap()]));
     assert_eq!(report["schema"], "rs-tickets.export/v1");
-    assert_eq!(report["schema_version"], 5);
+    assert_eq!(report["schema_version"], 6);
     assert_eq!(report["tables"]["issues"], 2);
     let issues = fs::read_to_string(first.join("issues.jsonl")).unwrap();
-    assert!(
-        issues
-            .lines()
-            .next()
-            .unwrap()
-            .starts_with(r#"{"key":"DEMO-1","project_key":"DEMO","seq":1"#)
-    );
+    assert!(issues
+        .lines()
+        .next()
+        .unwrap()
+        .starts_with(r#"{"key":"DEMO-1","project_key":"DEMO","seq":1"#));
     assert!(issues.contains(r#""story_points":1.25"#));
 
     json(&run(&restored, &["restore", first.to_str().unwrap()]));
     json(&run(&restored, &["export", "--format", "jsonl", "--out", second.to_str().unwrap()]));
     assert_eq!(exported_files(&first), exported_files(&second));
+    let source_connection = Connection::open(source).unwrap();
+    let restored_connection = Connection::open(restored).unwrap();
+    assert_eq!(
+        sqlite_canonical_json(&source_connection).unwrap(),
+        sqlite_canonical_json(&restored_connection).unwrap()
+    );
 }
 
 #[test]
@@ -153,8 +159,15 @@ fn restore_accepts_a_v1_export_without_alias_tables() {
     fs::write(&manifest_path, format!("{}\n", serde_json::to_string(&manifest).unwrap())).unwrap();
 
     let report = json(&run(&restored, &["restore", export.to_str().unwrap()]));
-    assert_eq!(report["schema_version"], 5);
+    assert_eq!(report["schema_version"], 6);
     assert_eq!(json(&run(&restored, &["show", "DEMO-1"]))["summary"], "From v1");
+    let connection = Connection::open(restored).unwrap();
+    assert_eq!(
+        connection
+            .query_row("SELECT COUNT(*) FROM issues WHERE uid IS NULL", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }
 
 #[test]

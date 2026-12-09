@@ -5,13 +5,13 @@ use std::io::{BufRead as _, BufReader, BufWriter, Write as _};
 use std::path::Path;
 
 use rusqlite::types::{Value as SqlValue, ValueRef};
-use rusqlite::{TransactionBehavior, params_from_iter};
+use rusqlite::{params_from_iter, TransactionBehavior};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
-use crate::store::Store;
 use crate::store::migrate::SCHEMA_VERSION;
+use crate::store::Store;
 
 struct Table {
     name: &'static str,
@@ -22,7 +22,7 @@ struct Table {
 const TABLES: &[Table] = &[
     Table {
         name: "projects",
-        columns: &["key", "name", "next_seq", "created_at"],
+        columns: &["key", "name", "next_seq", "created_at", "uid"],
         order: "key",
     },
     Table {
@@ -75,6 +75,7 @@ const TABLES: &[Table] = &[
             "resolved_at",
             "archived_at",
             "version",
+            "uid",
         ],
         order: "key",
     },
@@ -90,12 +91,12 @@ const TABLES: &[Table] = &[
     },
     Table {
         name: "comments",
-        columns: &["id", "issue_key", "body_md", "created_at", "updated_at", "source", "external_id"],
+        columns: &["id", "issue_key", "body_md", "created_at", "updated_at", "source", "external_id", "uid"],
         order: "id",
     },
     Table {
         name: "links",
-        columns: &["id", "link_type", "source_key", "target_key", "created_at", "external_id"],
+        columns: &["id", "link_type", "source_key", "target_key", "created_at", "external_id", "uid"],
         order: "id",
     },
     Table {
@@ -111,17 +112,19 @@ const TABLES: &[Table] = &[
             "created_at",
             "completed_at",
             "external_id",
+            "uid",
+            "seq",
         ],
         order: "id",
     },
     Table {
         name: "sprint_issues",
-        columns: &["id", "sprint_id", "issue_key", "added_at", "removed_at"],
+        columns: &["id", "sprint_id", "issue_key", "added_at", "removed_at", "tag"],
         order: "id",
     },
     Table {
         name: "views",
-        columns: &["id", "project_key", "name", "definition", "created_at", "updated_at"],
+        columns: &["id", "project_key", "name", "definition", "created_at", "updated_at", "uid"],
         order: "project_key, name",
     },
     Table {
@@ -148,6 +151,8 @@ const TABLES: &[Table] = &[
             "paused",
             "created_at",
             "updated_at",
+            "uid",
+            "sync_definition",
         ],
         order: "project_key, name",
     },
@@ -158,7 +163,7 @@ const TABLES: &[Table] = &[
     },
     Table {
         name: "operations",
-        columns: &["id", "at", "actor", "kind", "summary", "undone_by", "undoes"],
+        columns: &["id", "at", "actor", "kind", "summary", "undone_by", "undoes", "replica", "group_id"],
         order: "id",
     },
     Table {
@@ -174,6 +179,7 @@ const TABLES: &[Table] = &[
             "old_value",
             "new_value",
             "operation_id",
+            "op_id",
         ],
         order: "id",
     },
@@ -181,6 +187,56 @@ const TABLES: &[Table] = &[
         name: "import_raw",
         columns: &["source", "entity", "entity_id", "fetched_at", "json"],
         order: "source, entity, entity_id",
+    },
+    Table {
+        name: "label_tags",
+        columns: &["issue_uid", "label", "tag", "removed"],
+        order: "issue_uid, label, tag",
+    },
+    Table {
+        name: "link_tags",
+        columns: &["source_uid", "link_type", "target_uid", "tag", "removed"],
+        order: "source_uid, link_type, target_uid, tag",
+    },
+    Table {
+        name: "field_clock",
+        columns: &["entity_uid", "field", "hlc"],
+        order: "entity_uid, field",
+    },
+    Table {
+        name: "tombstones",
+        columns: &["entity_uid", "hlc", "kind"],
+        order: "entity_uid",
+    },
+    Table {
+        name: "occurrence_claims",
+        columns: &["rule_uid", "date", "issue_uid", "hlc"],
+        order: "rule_uid, date, issue_uid",
+    },
+    Table {
+        name: "applied_ops",
+        columns: &["op_id", "hlc"],
+        order: "op_id",
+    },
+    Table {
+        name: "replica_state",
+        columns: &["replica_id", "last_hlc"],
+        order: "replica_id",
+    },
+    Table {
+        name: "pending_ops",
+        columns: &["op_id", "op_json"],
+        order: "op_id",
+    },
+    Table {
+        name: "project_values",
+        columns: &["entity_uid", "field", "value"],
+        order: "entity_uid, field",
+    },
+    Table {
+        name: "sprint_member_tags",
+        columns: &["sprint_uid", "issue_uid", "tag", "removed"],
+        order: "sprint_uid, issue_uid, tag",
     },
 ];
 
@@ -253,7 +309,7 @@ fn write_sql_json(writer: &mut impl std::io::Write, value: ValueRef<'_>) -> AppR
 pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
     let manifest: Value = serde_json::from_slice(&fs::read(directory.join("manifest.json"))?)?;
     let exported_version = manifest.get("schema_version").and_then(Value::as_i64);
-    if manifest.get("schema").and_then(Value::as_str) != Some("rs-tickets.export/v1") || !matches!(exported_version, Some(1..=5)) {
+    if manifest.get("schema").and_then(Value::as_str) != Some("rs-tickets.export/v1") || !matches!(exported_version, Some(1..=6)) {
         return Err(AppError::Invalid("unsupported or malformed export manifest".to_owned()));
     }
     let occupied: i64 = store.connection().query_row(
@@ -267,16 +323,21 @@ pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
     let transaction = store.connection_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.execute_batch("PRAGMA defer_foreign_keys = ON")?;
     let mut counts = std::collections::BTreeMap::new();
-    for table in TABLES.iter().filter(|table| match exported_version {
-        Some(1) => !matches!(
-            table.name,
-            "project_aliases" | "issue_key_aliases" | "operations" | "views" | "recur_rules" | "recur_occurrences"
-        ),
-        Some(2) => !matches!(table.name, "operations" | "views" | "recur_rules" | "recur_occurrences"),
-        Some(3) => !matches!(table.name, "views" | "recur_rules" | "recur_occurrences"),
-        Some(4) => !matches!(table.name, "recur_rules" | "recur_occurrences"),
-        Some(5) => true,
-        _ => false,
+    for table in TABLES.iter().filter(|table| {
+        if exported_version != Some(6) && is_v6_table(table.name) {
+            return false;
+        }
+        match exported_version {
+            Some(1) => !matches!(
+                table.name,
+                "project_aliases" | "issue_key_aliases" | "operations" | "views" | "recur_rules" | "recur_occurrences"
+            ),
+            Some(2) => !matches!(table.name, "operations" | "views" | "recur_rules" | "recur_occurrences"),
+            Some(3) => !matches!(table.name, "views" | "recur_rules" | "recur_occurrences"),
+            Some(4) => !matches!(table.name, "recur_rules" | "recur_occurrences"),
+            Some(5 | 6) => true,
+            _ => false,
+        }
     }) {
         let placeholders = (1..=table.columns.len()).map(|index| format!("?{index}")).collect::<Vec<_>>().join(",");
         let sql = format!("INSERT INTO {}({}) VALUES ({placeholders})", table.name, table.columns.join(","));
@@ -309,11 +370,28 @@ pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
         return Err(AppError::Invalid(format!("restored export has {violations} foreign-key violations")));
     }
     transaction.commit()?;
+    crate::store::ensure_sync_metadata(store.connection_mut())?;
     Ok(ExportReport {
         schema: "rs-tickets.export/v1",
         schema_version: SCHEMA_VERSION,
         tables: counts,
     })
+}
+
+fn is_v6_table(name: &str) -> bool {
+    matches!(
+        name,
+        "label_tags"
+            | "link_tags"
+            | "field_clock"
+            | "tombstones"
+            | "occurrence_claims"
+            | "applied_ops"
+            | "replica_state"
+            | "pending_ops"
+            | "project_values"
+            | "sprint_member_tags"
+    )
 }
 
 fn json_to_sql(value: &Value) -> AppResult<SqlValue> {

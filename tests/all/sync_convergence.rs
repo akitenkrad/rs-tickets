@@ -22,7 +22,7 @@ fn comment(index: u8) -> EntityUid {
 }
 
 fn link(index: u8) -> EntityUid {
-    EntityUid::from_u128(300 + u128::from(index % LINK_COUNT))
+    issue(index % ISSUE_COUNT)
 }
 
 fn link_type(index: u8) -> String {
@@ -325,15 +325,19 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
         ActionSpec::IssueCreate { issue: index, seq, value } => (
             issue(index),
             Operation::IssueCreate {
-                project: "TASK".to_owned(),
+                project: project().to_string(),
                 seq: u64::from(seq),
-                fields: BTreeMap::from([("title".to_owned(), json!(format!("issue-{value}")))]),
+                fields: BTreeMap::from([
+                    ("issue_type".to_owned(), json!("Task")),
+                    ("status".to_owned(), json!("Open")),
+                    ("summary".to_owned(), json!(format!("issue-{value}"))),
+                ]),
             },
         ),
         ActionSpec::IssueSet { issue: index, value } => (
             issue(index),
             Operation::IssueSet {
-                fields: BTreeMap::from([("status".to_owned(), json!(format!("status-{value}")))]),
+                fields: BTreeMap::from([("summary".to_owned(), json!(format!("changed-{value}")))]),
             },
         ),
         ActionSpec::IssueRekey { issue: index, seq } => (issue(index), Operation::IssueRekey { seq: u64::from(seq) }),
@@ -424,7 +428,7 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
         ActionSpec::SprintCreate { sprint: index, seq, value } => (
             sprint(index),
             Operation::SprintCreate {
-                project: "TASK".to_owned(),
+                project: project().to_string(),
                 seq: u64::from(seq),
                 fields: BTreeMap::from([("name".to_owned(), json!(format!("sprint-{value}")))]),
             },
@@ -441,7 +445,7 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
                 (
                     sprint(index),
                     Operation::SprintCreate {
-                        project: "TASK".to_owned(),
+                        project: project().to_string(),
                         seq: u64::from(index % 3 + 1),
                         fields: BTreeMap::new(),
                     },
@@ -455,7 +459,7 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
                 (
                     sprint(index),
                     Operation::SprintCreate {
-                        project: "TASK".to_owned(),
+                        project: project().to_string(),
                         seq: u64::from(index % 3 + 1),
                         fields: BTreeMap::new(),
                     },
@@ -503,7 +507,7 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
         ActionSpec::ProjectSet { value } => (
             project(),
             Operation::ProjectSet {
-                fields: BTreeMap::from([("workflow".to_owned(), json!(value))]),
+                fields: BTreeMap::from([("key".to_owned(), json!("TASK")), ("name".to_owned(), json!(format!("Tasks-{value}")))]),
             },
         ),
     }
@@ -517,11 +521,28 @@ fn mix(mut value: u64) -> u64 {
     value ^ (value >> 31)
 }
 
-fn scramble<T>(values: &mut [T], mut seed: u64) {
+pub(super) fn scramble<T>(values: &mut [T], mut seed: u64) {
     for index in (1..values.len()).rev() {
         seed = mix(seed.wrapping_add(index as u64));
         values.swap(index, seed as usize % (index + 1));
     }
+}
+
+pub(super) fn sqlite_operation_strategy() -> BoxedStrategy<(Vec<Op>, u64)> {
+    (3_usize..=5, prop::collection::vec(step_strategy(), 32..56), any::<u64>())
+        .prop_map(|(replica_count, generated_steps, seed)| {
+            let mut replicas: Vec<_> = (0..replica_count).map(TestReplica::new).collect();
+            let mut operations = BTreeMap::new();
+            let mut next_id = 1_u128;
+            let mut stats = RunStats::default();
+            let mut steps = coverage_steps();
+            steps.extend(generated_steps);
+            for step in &steps {
+                execute_step(&mut replicas, &mut operations, &mut next_id, step, &mut stats);
+            }
+            (operations.into_values().collect(), seed)
+        })
+        .boxed()
 }
 
 fn deliver_subset(replicas: &mut [TestReplica], operations: &BTreeMap<OpId, Op>, from: usize, to: usize, subset_seed: u64) -> usize {

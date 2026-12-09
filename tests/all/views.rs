@@ -1,13 +1,13 @@
-use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::Terminal;
 use rusqlite::Connection;
 use tempfile::TempDir;
 use term_graphics::graphics::GraphicsPreference;
 
 use super::support::{create_project, error_json, issue_keys, json, run, run_at};
 use rs_tickets::i18n::Lang;
-use rs_tickets::store::Store;
 use rs_tickets::store::issues::CreateIssueInput;
+use rs_tickets::store::Store;
 use rs_tickets::tui::app::{App, Key};
 use rs_tickets::tui::{editor::NoopEditor, ui};
 use rs_tickets::views::{ListFilter, ViewDefinition};
@@ -111,12 +111,10 @@ fn cli_views_save_list_show_and_list_view_compose_with_jql() {
         issue_keys(&json(&run(&db, &["list", "--view", "high", "--jql", "summary ~ Alpha"],))),
         vec!["DEMO-1"]
     );
-    assert!(
-        json(&run(&db, &["list", "--view", "high", "--jql", "summary ~ Beta"],))["issues"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(json(&run(&db, &["list", "--view", "high", "--jql", "summary ~ Beta"],))["issues"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert_eq!(
         issue_keys(&json(&run(
             &db,
@@ -207,7 +205,7 @@ fn v3_migration_keeps_data_and_project_rename_cascades_to_views() {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        5
+        6
     );
     json(&run_at(&db, "2026-12-03T04:05:06.789Z", &["project", "rename", "DEMO", "NEW", "--yes"]));
     assert_eq!(json(&run(&db, &["view", "show", "--project", "NEW", "mine"]))["project"], "NEW");

@@ -23,7 +23,7 @@ fn doctor_creates_database_and_reports_healthy_v5_json() {
         json!({
             "schema": "rs-tickets.doctor/v1",
             "db": path.to_string_lossy(),
-            "schema_version": 5,
+            "schema_version": 6,
             "integrity": "ok",
             "foreign_key_violations": 0
         })

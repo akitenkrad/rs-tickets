@@ -499,3 +499,49 @@ fn view_and_recurrence_definitions_use_lww_including_delete() {
     assert_eq!(state.view(view), None);
     assert_eq!(state.recurrence(rule), Some(&json!({"period": "week"})));
 }
+
+#[test]
+fn issue_project_is_a_uid_display_key_uses_project_key_and_updated_at_is_max_wall_time() {
+    let project = uid(90);
+    let issue = uid(91);
+    let mut state = State::default();
+    let create_project = op(
+        1,
+        5,
+        1,
+        project,
+        Operation::ProjectSet {
+            fields: fields(&[("key", json!("DEMO")), ("name", json!("Demo"))]),
+        },
+    );
+    let create_issue = op(
+        2,
+        20,
+        1,
+        issue,
+        Operation::IssueCreate {
+            project: project.to_string(),
+            seq: 7,
+            fields: fields(&[("summary", json!("Issue")), ("due_date", Value::Null)]),
+        },
+    );
+    let older_set = op(
+        3,
+        10,
+        2,
+        issue,
+        Operation::IssueSet {
+            fields: fields(&[("status", json!("Open"))]),
+        },
+    );
+
+    for operation in [&create_issue, &older_set, &create_project] {
+        apply(&mut state, operation);
+    }
+
+    assert_eq!(state.display_key(issue).as_deref(), Some("DEMO-7"));
+    let canonical: Value = serde_json::from_str(&canonical_json(&state)).unwrap();
+    let issue_json = &canonical["issues"][issue.to_string()];
+    assert_eq!(issue_json["updated_at"], json!(20));
+    assert!(issue_json["fields"].get("due_date").is_none());
+}
