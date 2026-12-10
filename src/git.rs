@@ -123,6 +123,58 @@ impl Repo {
         })
     }
 
+    /// Runs git, but kills it when it has not finished by `deadline`: `None` then. Used for the
+    /// fetch before a create (05 §6.1), which must not hold up the command. On Unix git runs in a
+    /// process group of its own, and the whole group is killed, so that a transport helper it
+    /// started (ssh, `git-remote-https`) does not stay behind.
+    pub fn run_until(&self, args: &[&str], deadline: std::time::Instant) -> AppResult<Option<Result<String, GitFailure>>> {
+        let mut command = self.command(args);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            command.process_group(0);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| AppError::Invalid(format!("git could not be started: {error}")))?;
+        let readers = [child.stdout.take().map(read_in_background), child.stderr.take().map(read_in_background)];
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break Some(status);
+            }
+            if std::time::Instant::now() >= deadline {
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let Some(status) = status else {
+            #[cfg(unix)]
+            {
+                // `kill -KILL -<pgid>`: the group's leader is git itself.
+                let _ = Command::new("kill")
+                    .args(["-KILL", &format!("-{}", child.id())])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        };
+        let [stdout, stderr] = readers.map(|reader| reader.and_then(|reader| reader.join().ok()).unwrap_or_default());
+        Ok(Some(if status.success() {
+            Ok(stdout)
+        } else {
+            Err(GitFailure {
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                code: status.code(),
+                stderr,
+            })
+        }))
+    }
+
     /// Runs git and turns a failure into an error.
     pub fn check(&self, args: &[&str]) -> AppResult<String> {
         Ok(self.run(args)??)
@@ -155,4 +207,14 @@ impl Repo {
             })
         })
     }
+}
+
+/// Reads a child's output stream to its end on a thread of its own, so that a full pipe never
+/// blocks the child while it is waited for.
+fn read_in_background(mut stream: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stream.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
 }

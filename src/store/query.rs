@@ -268,15 +268,17 @@ impl Store {
     }
 
     /// Loads current members of one sprint using a single query and no list-only enrichment.
-    /// `sprint` is the sprint number (`sprints.seq`) shown to the user, not the row id (M3).
+    /// `sprint` is the sprint number (`sprints.seq`) shown to the user, not the row id (M3); when two
+    /// sprints share it, the one that keeps it (05 §6.2).
     pub(crate) fn planning_sprint_issues(&self, sprint: i64) -> AppResult<Vec<ListIssue>> {
         let sql = format!(
             "{} {} JOIN sprint_issues psi ON psi.issue_key = i.key
-             JOIN sprints psp ON psp.id = psi.sprint_id
-             WHERE psp.seq = ?1 AND psi.removed_at IS NULL AND it.hierarchy = 0
+             WHERE psi.sprint_id = (SELECT id FROM sprints WHERE seq = ?1 ORDER BY {}, uid LIMIT 1)
+             AND psi.removed_at IS NULL AND it.hierarchy = 0
              ORDER BY i.seq",
             issue_select(),
-            issue_from()
+            issue_from(),
+            super::sprints::SPRINT_CLAIM
         );
         query_issue_rows_basic(self.connection(), &sql, &[sprint.into()], clock::today()?)
     }

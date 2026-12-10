@@ -1153,9 +1153,13 @@ pub fn tui_wbs_title(lang: Lang, sprint: Option<&str>) -> String {
 }
 
 pub fn invalid(lang: Lang, detail: &str) -> String {
-    match lang {
-        Lang::En => format!("invalid input: {detail}"),
-        Lang::Ja => format!("入力が正しくありません: {detail}"),
+    // An operation this version does not know was written by a newer rs-tickets (05 §4).
+    let newer = detail.contains("unknown operation type") || detail.contains("unsupported operation version");
+    match (lang, newer) {
+        (Lang::En, false) => format!("invalid input: {detail}"),
+        (Lang::Ja, false) => format!("入力が正しくありません: {detail}"),
+        (Lang::En, true) => format!("invalid input: {detail}. It was written by a newer rs-tickets; update rs-tickets."),
+        (Lang::Ja, true) => format!("入力が正しくありません: {detail}．新しい版の rs-tickets が書いた操作です．rs-tickets を更新してください．"),
     }
 }
 
@@ -1329,6 +1333,17 @@ pub fn sync_disabled_no_git(lang: Lang) -> String {
     }
 }
 
+/// The one-time notice of renumberings a background sync made (05 §6.2, step 5).
+pub fn rekeys_announcement(lang: Lang, count: usize) -> String {
+    match lang {
+        Lang::En => format!(
+            "note: {count} issue key{} renumbered (see rs-tickets sync status)",
+            if count == 1 { " was" } else { "s were" }
+        ),
+        Lang::Ja => format!("{count} 件の課題キーが振り直されました（rs-tickets sync status で確認）"),
+    }
+}
+
 pub struct SyncStatusLabels {
     pub ledger: &'static str,
     pub remote: &'static str,
@@ -1338,6 +1353,7 @@ pub struct SyncStatusLabels {
     pub last_success: &'static str,
     pub last_failure: &'static str,
     pub replicas: &'static str,
+    pub rekeys: &'static str,
     pub own: &'static str,
     pub none: &'static str,
 }
@@ -1353,6 +1369,7 @@ pub fn sync_status_labels(lang: Lang) -> SyncStatusLabels {
             last_success: "last success",
             last_failure: "last failure",
             replicas: "replicas",
+            rekeys: "recent renumberings",
             own: " (this machine)",
             none: "-",
         },
@@ -1365,6 +1382,7 @@ pub fn sync_status_labels(lang: Lang) -> SyncStatusLabels {
             last_success: "最後の成功",
             last_failure: "直近の失敗",
             replicas: "レプリカ",
+            rekeys: "直近の振り直し",
             own: "（このマシン）",
             none: "-",
         },

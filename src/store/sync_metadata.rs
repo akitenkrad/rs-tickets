@@ -87,6 +87,16 @@ pub fn ensure_sync_metadata(connection: &mut Connection) -> AppResult<()> {
          WHERE si.tag IS NOT NULL",
         [],
     )?;
+    // A ledger made before P4 has no claims: give every issue the claim of its current number,
+    // at the clock that set it, as the sync applier records it (05 §6.2). A sprint's claim is its
+    // `$create` / `$rekey` clock, which it already has.
+    transaction.execute(
+        "INSERT OR IGNORE INTO field_clock(entity_uid,field,hlc)
+         SELECT i.uid,'$claim:'||i.seq,fc.hlc FROM issues i
+         JOIN field_clock fc ON fc.entity_uid=i.uid AND fc.field='$seq'
+         WHERE i.uid IS NOT NULL",
+        [],
+    )?;
     transaction.commit()?;
     Ok(())
 }

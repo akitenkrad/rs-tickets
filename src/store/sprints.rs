@@ -41,6 +41,10 @@ pub struct SprintData {
     pub created: String,
     pub completed: Option<String>,
     pub days_left: Option<i64>,
+    /// `12~xxxx` while the sprint has lost its number to another and its creator has not
+    /// renumbered it yet (05 §6.2); absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provisional_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -122,6 +126,7 @@ pub struct EditSprintInput {
 #[derive(Clone, Debug)]
 struct RawSprint {
     id: i64,
+    uid: Option<String>,
     seq: i64,
     project: String,
     name: String,
@@ -217,7 +222,7 @@ impl Store {
         let changes = changes.into_iter().filter(|(_, before, after)| before != after).collect::<Vec<_>>();
         if changes.is_empty() {
             transaction.commit()?;
-            return self.sprint(id, false);
+            return self.sprint_by_row(old.id, false);
         }
         let mut fields = BTreeMap::new();
         for (field, _, _) in changes {
@@ -233,7 +238,7 @@ impl Store {
         group.push(sprint_uid(&transaction, old.id)?, Operation::SprintSet { fields });
         let operations = group.finish("sprint_edit", format!("sprint edit {}", old.name));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
-        self.sprint(id, false)
+        self.sprint_by_row(old.id, false)
     }
 
     pub fn start_sprint(&mut self, id: i64, actor: &str) -> AppResult<SprintView> {
@@ -269,7 +274,7 @@ impl Store {
         group.push(sprint_uid(&transaction, sprint.id)?, Operation::SprintSet { fields });
         let operations = group.finish("sprint_start", format!("sprint start {}", sprint.name));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
-        self.sprint(id, false)
+        self.sprint_by_row(sprint.id, false)
     }
 
     /// Completes an active sprint and carries its open issues into a new future sprint, in one
@@ -307,7 +312,10 @@ impl Store {
         push_close_sprint(&transaction, &mut group, &sprint, Some(new_uid), now_value)?;
         let operations = group.finish("sprint_complete", format!("sprint complete {} → {name}", sprint.name));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
-        Ok((self.sprint(id, false)?, self.sprint(new_seq, false)?))
+        let new_row = self
+            .connection
+            .query_row("SELECT id FROM sprints WHERE uid = ?1", [new_uid.to_string()], |row| row.get::<_, i64>(0))?;
+        Ok((self.sprint_by_row(sprint.id, false)?, self.sprint_by_row(new_row, false)?))
     }
 
     pub fn complete_sprint(&mut self, id: i64, carry_over: &str, actor: &str) -> AppResult<SprintView> {
@@ -342,7 +350,7 @@ impl Store {
         push_close_sprint(&transaction, &mut group, &sprint, target_uid, now)?;
         let operations = group.finish("sprint_complete", summary);
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
-        self.sprint(id, false)
+        self.sprint_by_row(sprint.id, false)
     }
 
     pub fn sprint_issue_count(&self, id: i64) -> AppResult<usize> {
@@ -402,7 +410,7 @@ impl Store {
         let mut timestamped = false;
         for issue_key in &issue_keys {
             let current = open_sprint_for_issue(&transaction, issue_key)?;
-            if current == Some(id) {
+            if current == Some(sprint.id) {
                 continue;
             }
             if !timestamped {
@@ -411,8 +419,8 @@ impl Store {
             }
             let issue_uid = issue_uid(&transaction, issue_key)?;
             group.push(target_uid, Operation::SprintMemberAdd { issue: issue_uid });
-            if let Some(old_seq) = current {
-                let old = raw_sprint(&transaction, old_seq)?;
+            if let Some(old_row) = current {
+                let old = raw_sprint_by_row(&transaction, old_row)?;
                 let old_uid = sprint_uid(&transaction, old.id)?;
                 group.push(
                     old_uid,
@@ -426,7 +434,7 @@ impl Store {
         }
         let operations = group.finish("sprint_add", format!("sprint add {} issue(s) to {}", issue_keys.len(), sprint.name));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
-        self.sprint(id, true)
+        self.sprint_by_row(sprint.id, true)
     }
 
     pub fn remove_from_sprints(&mut self, issue_keys: &[String], actor: &str) -> AppResult<Vec<String>> {
@@ -440,10 +448,10 @@ impl Store {
         let mut group = OpGroup::new(&transaction, actor, now)?;
         let mut timestamped = false;
         for issue_key in &issue_keys {
-            let Some(old_seq) = open_sprint_for_issue(&transaction, issue_key)? else {
+            let Some(old_row) = open_sprint_for_issue(&transaction, issue_key)? else {
                 continue;
             };
-            let old = raw_sprint(&transaction, old_seq)?;
+            let old = raw_sprint_by_row(&transaction, old_row)?;
             let old_uid = sprint_uid(&transaction, old.id)?;
             let issue_uid = issue_uid(&transaction, issue_key)?;
             if !timestamped {
@@ -465,16 +473,29 @@ impl Store {
         Ok(removed)
     }
 
+    /// The sprint the user means by number `id` (when two share it, the one that keeps it).
     pub fn sprint(&self, id: i64, include_issues: bool) -> AppResult<SprintView> {
         let raw = raw_sprint(&self.connection, id)?;
-        let sprint = sprint_data(&self.connection, id, clock::today()?)?;
+        self.sprint_view(raw, include_issues)
+    }
+
+    /// The sprint whose row id is `row`. Internal references use this, never the number, which two
+    /// sprints may share until one is renumbered (05 §6.2).
+    pub fn sprint_by_row(&self, row: i64, include_issues: bool) -> AppResult<SprintView> {
+        let raw = raw_sprint_by_row(&self.connection, row)?;
+        self.sprint_view(raw, include_issues)
+    }
+
+    fn sprint_view(&self, raw: RawSprint, include_issues: bool) -> AppResult<SprintView> {
+        let raw_id = raw.id;
+        let sprint = sprint_data_of(&self.connection, raw, clock::today()?)?;
         let issues = if include_issues {
             let mut statement = self.connection.prepare(
                 "SELECT si.issue_key FROM sprint_issues si JOIN issues i ON i.key = si.issue_key
                  WHERE si.sprint_id = ?1 AND si.removed_at IS NULL ORDER BY i.seq",
             )?;
             let keys = statement
-                .query_map([raw.id], |row| row.get::<_, String>(0))?
+                .query_map([raw_id], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             Some(
                 keys.into_iter()
@@ -500,12 +521,12 @@ impl Store {
             }
         }
         let mut statement = self.connection.prepare(
-            "SELECT seq FROM sprints WHERE project_key = ?1
+            "SELECT id FROM sprints WHERE project_key = ?1
              ORDER BY CASE state WHEN 'active' THEN 0 WHEN 'future' THEN 1 ELSE 2 END,
                       CASE WHEN state = 'future' THEN start_date END IS NULL,
                       CASE WHEN state = 'future' THEN start_date END,
                       CASE WHEN state = 'closed' THEN end_date END DESC,
-                      seq",
+                      seq, id",
         )?;
         let ids = statement
             .query_map([&project], |row| row.get::<_, i64>(0))?
@@ -513,7 +534,7 @@ impl Store {
         let today = clock::today()?;
         let sprints = ids
             .into_iter()
-            .map(|id| sprint_data(&self.connection, id, today))
+            .map(|id| raw_sprint_by_row(&self.connection, id).and_then(|raw| sprint_data_of(&self.connection, raw, today)))
             .collect::<AppResult<Vec<_>>>()?
             .into_iter()
             .filter(|sprint| states.is_empty() || states.contains(&sprint.state))
@@ -526,7 +547,9 @@ impl Store {
 
     pub fn burndown(&self, id: i64) -> AppResult<BurndownView> {
         let today = clock::today()?;
-        let sprint = sprint_data(&self.connection, id, today)?;
+        let raw = raw_sprint(&self.connection, id)?;
+        let raw_id = raw.id;
+        let sprint = sprint_data_of(&self.connection, raw, today)?;
         let start = sprint
             .start
             .as_deref()
@@ -534,7 +557,7 @@ impl Store {
             .transpose()?
             .ok_or_else(|| AppError::Invalid("sprint has no start date".to_owned()))?;
         let end = sprint.end.as_deref().map(parse_date).transpose()?.unwrap_or(today).min(today);
-        let memberships = sprint_memberships(&self.connection, raw_sprint(&self.connection, id)?.id)?;
+        let memberships = sprint_memberships(&self.connection, raw_id)?;
         let status_categories = status_categories(&self.connection, &sprint.project)?;
         let mut days = Vec::new();
         let mut day = start;
@@ -671,11 +694,29 @@ pub(crate) fn issue_sprints<'a>(
         .collect())
 }
 
+/// The clock that gave a sprint its number: its latest `sprint.rekey`, else its earliest create
+/// (05 §6.2). Of two sprints with one number, the earlier claim keeps it.
+pub(super) const SPRINT_CLAIM: &str = "COALESCE((SELECT hlc FROM field_clock WHERE entity_uid=sprints.uid AND field='$rekey'),
+                                     (SELECT hlc FROM field_clock WHERE entity_uid=sprints.uid AND field='$create'),'')";
+
+/// The sprint with number `seq`; when two share it, the one that keeps it.
 fn raw_sprint(connection: &Connection, seq: i64) -> AppResult<RawSprint> {
-    connection
+    raw_sprint_where(connection, &format!("seq = ?1 ORDER BY {SPRINT_CLAIM}, uid LIMIT 1"), seq)?
+        .ok_or_else(|| AppError::NotFound(format!("sprint {seq}")))
+}
+
+/// The sprint whose row id is `id`.
+fn raw_sprint_by_row(connection: &Connection, id: i64) -> AppResult<RawSprint> {
+    raw_sprint_where(connection, "id = ?1", id)?.ok_or_else(|| AppError::NotFound(format!("sprint row {id}")))
+}
+
+fn raw_sprint_where(connection: &Connection, condition: &str, value: i64) -> AppResult<Option<RawSprint>> {
+    Ok(connection
         .query_row(
-            "SELECT id, seq, project_key, name, state, start_date, end_date, goal, created_at, completed_at FROM sprints WHERE seq = ?1",
-            [seq],
+            &format!(
+                "SELECT id, seq, project_key, name, state, start_date, end_date, goal, created_at, completed_at, uid FROM sprints WHERE {condition}"
+            ),
+            [value],
             |row| {
                 Ok(RawSprint {
                     id: row.get(0)?,
@@ -688,15 +729,28 @@ fn raw_sprint(connection: &Connection, seq: i64) -> AppResult<RawSprint> {
                     goal: row.get(7)?,
                     created: row.get(8)?,
                     completed: row.get(9)?,
+                    uid: row.get(10)?,
                 })
             },
         )
-        .optional()?
-        .ok_or_else(|| AppError::NotFound(format!("sprint {seq}")))
+        .optional()?)
 }
 
-fn sprint_data(connection: &Connection, id: i64, today: NaiveDate) -> AppResult<SprintData> {
-    let raw = raw_sprint(connection, id)?;
+/// `12~xxxx` when another sprint keeps the sprint's number.
+fn provisional_id(connection: &Connection, raw: &RawSprint) -> AppResult<Option<String>> {
+    let Some(uid) = &raw.uid else { return Ok(None) };
+    let keeper: Option<String> = connection
+        .query_row(
+            &format!("SELECT uid FROM sprints WHERE seq = ?1 ORDER BY {SPRINT_CLAIM}, uid LIMIT 1"),
+            [raw.seq],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok((keeper.as_deref() != Some(uid.as_str())).then(|| format!("{}~{}", raw.seq, &uid[uid.len().saturating_sub(4)..])))
+}
+
+fn sprint_data_of(connection: &Connection, raw: RawSprint, today: NaiveDate) -> AppResult<SprintData> {
+    let provisional_id = provisional_id(connection, &raw)?;
     let days_left = if raw.state == "active" {
         raw.end.as_deref().map(parse_date).transpose()?.map(|end| (end - today).num_days().max(0))
     } else {
@@ -713,6 +767,7 @@ fn sprint_data(connection: &Connection, id: i64, today: NaiveDate) -> AppResult<
         created: raw.created,
         completed: raw.completed,
         days_left,
+        provisional_id,
     })
 }
 
@@ -744,10 +799,11 @@ fn validate_level_zero(connection: &Connection, key: &str) -> AppResult<String> 
     }
 }
 
+/// The row id of the open sprint the issue belongs to.
 fn open_sprint_for_issue(connection: &Connection, key: &str) -> AppResult<Option<i64>> {
     connection
         .query_row(
-            "SELECT sp.seq FROM sprint_issues si JOIN sprints sp ON sp.id = si.sprint_id
+            "SELECT sp.id FROM sprint_issues si JOIN sprints sp ON sp.id = si.sprint_id
              WHERE si.issue_key = ?1 AND si.removed_at IS NULL AND sp.state IN ('future', 'active')
              ORDER BY CASE sp.state WHEN 'active' THEN 0 ELSE 1 END, sp.seq, sp.id LIMIT 1",
             [key],
@@ -757,7 +813,7 @@ fn open_sprint_for_issue(connection: &Connection, key: &str) -> AppResult<Option
         .map_err(AppError::from)
 }
 
-fn next_sprint_seq(connection: &Connection) -> AppResult<i64> {
+pub(super) fn next_sprint_seq(connection: &Connection) -> AppResult<i64> {
     connection
         .query_row(
             "SELECT MAX(

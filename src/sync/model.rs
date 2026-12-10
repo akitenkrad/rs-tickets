@@ -468,6 +468,10 @@ pub struct State {
     issue_field_clocks: BTreeMap<(EntityUid, String), Hlc>,
     issue_seq_clocks: BTreeMap<EntityUid, Hlc>,
     issue_max_claimed_seq: BTreeMap<EntityUid, u64>,
+    /// Every sequence number an issue claimed (by `issue.create` or `issue.rekey`), with the
+    /// earliest claim. A claimed number other than the current one gives the issue the alias
+    /// `<project>-<seq>~<uid suffix>` (05 §6.2, step 4).
+    issue_claims: BTreeMap<(EntityUid, u64), Hlc>,
     labels: BTreeMap<EntityUid, OrSet<String>>,
     comments: BTreeMap<EntityUid, CommentState>,
     comment_add_clocks: BTreeMap<EntityUid, Hlc>,
@@ -476,6 +480,9 @@ pub struct State {
     links: BTreeMap<EntityUid, OrSet<(String, EntityUid)>>,
     sprints: BTreeMap<EntityUid, SprintState>,
     sprint_create_clocks: BTreeMap<EntityUid, Hlc>,
+    /// Clock of the latest `sprint.rekey` of a sprint. A sprint that has one takes its number from
+    /// it; otherwise from its earliest create.
+    sprint_rekey_clocks: BTreeMap<EntityUid, Hlc>,
     /// Every `link.add` by (source, target): tag -> (log link type, clock, external id). The
     /// `links` row takes the external id of its earliest add, as it takes its uid.
     link_adds: BTreeMap<(EntityUid, EntityUid), BTreeMap<OpId, LinkAdd>>,
@@ -656,6 +663,111 @@ impl State {
             .collect()
     }
 
+    /// Sprints that share a number with another (05 §6.2: sprint numbers follow the issue rule).
+    /// Sprint numbers are one sequence for the whole ledger (`sprint start 12` names no project),
+    /// so the conflicts are between all existing sprints with the same number; `project` is the
+    /// loser's. The sprint whose number was claimed earliest (by its latest `sprint.rekey`, else by
+    /// its earliest `sprint.create`) keeps it.
+    pub fn sprint_seq_conflicts(&self) -> Vec<SeqConflict> {
+        let project_keys = self.project_keys();
+        let mut claims: BTreeMap<u64, Vec<EntityUid>> = BTreeMap::new();
+        for (uid, sprint) in &self.sprints {
+            if !sprint.exists || sprint.deleted {
+                continue;
+            }
+            let has_project = sprint
+                .project
+                .as_ref()
+                .and_then(|project| project.parse::<EntityUid>().ok())
+                .is_some_and(|project| project_keys.contains_key(&project));
+            if let (true, Some(seq)) = (has_project, sprint.seq) {
+                claims.entry(seq).or_default().push(*uid);
+            }
+        }
+        let mut conflicts = Vec::new();
+        for (seq, mut claimants) in claims {
+            if claimants.len() < 2 {
+                continue;
+            }
+            claimants.sort_by_key(|uid| (self.sprint_claim_clock(*uid), *uid));
+            let winner = claimants[0];
+            for loser in claimants.into_iter().skip(1) {
+                conflicts.push(SeqConflict {
+                    project: self.sprints[&loser].project.clone().unwrap_or_default(),
+                    seq,
+                    winner,
+                    loser,
+                    created_by: self.sprint_create_clocks[&loser].replica,
+                });
+            }
+        }
+        conflicts
+    }
+
+    /// The clock of the operation that gave a sprint its current number.
+    fn sprint_claim_clock(&self, uid: EntityUid) -> Option<Hlc> {
+        self.sprint_rekey_clocks
+            .get(&uid)
+            .or_else(|| self.sprint_create_clocks.get(&uid))
+            .copied()
+    }
+
+    /// The number a sprint is shown with: `12`, or `12~xxxx` (last four characters of its uid)
+    /// while it has lost the number to another sprint.
+    pub fn sprint_display(&self, uid: EntityUid) -> Option<String> {
+        let sprint = self.sprints.get(&uid)?;
+        if !sprint.exists || sprint.deleted {
+            return None;
+        }
+        let seq = sprint.seq?;
+        if self.sprint_seq_conflicts().iter().any(|conflict| conflict.loser == uid) {
+            Some(format!("{seq}~{}", uid.suffix4()))
+        } else {
+            Some(seq.to_string())
+        }
+    }
+
+    pub fn sprint_losers_created_by(&self, replica: ReplicaId) -> Vec<EntityUid> {
+        self.sprint_seq_conflicts()
+            .into_iter()
+            .filter(|conflict| conflict.created_by == replica)
+            .map(|conflict| conflict.loser)
+            .collect()
+    }
+
+    /// The aliases a renumbering left (05 §6.2, step 4): `<project key>-<seq>~<uid suffix>` for
+    /// every number an existing issue claimed other than its current one. When two issues would
+    /// get the same alias, the smaller uid keeps it.
+    pub fn rekey_aliases(&self) -> BTreeMap<String, EntityUid> {
+        let project_keys = self.project_keys();
+        let mut aliases = BTreeMap::new();
+        for (uid, seq) in self.issue_claims.keys() {
+            let Some(issue) = self.issues.get(uid).filter(|issue| issue.exists) else {
+                continue;
+            };
+            if issue.seq == Some(*seq) {
+                continue;
+            }
+            let Some(project_key) = issue
+                .project
+                .as_ref()
+                .and_then(|project| project.parse::<EntityUid>().ok())
+                .and_then(|project| project_keys.get(&project))
+            else {
+                continue;
+            };
+            aliases
+                .entry(format!("{project_key}-{seq}~{}", uid.suffix4()))
+                .and_modify(|current: &mut EntityUid| {
+                    if *uid < *current {
+                        *current = *uid;
+                    }
+                })
+                .or_insert(*uid);
+        }
+        aliases
+    }
+
     pub fn next_seq(&self, project: &str) -> u64 {
         self.issues
             .values()
@@ -715,7 +827,7 @@ pub fn apply(state: &mut State, operation: &Op) {
             touch_issue(state, operation.target, stamp(operation));
         }
         Operation::IssueRekey { seq } => {
-            claim_seq(state, operation.target, *seq);
+            claim_seq(state, operation.target, *seq, operation.hlc);
             let issue = state.issues.entry(operation.target).or_default();
             if is_newer(&state.issue_seq_clocks, &operation.target, operation.hlc) {
                 issue.seq = Some(*seq);
@@ -779,6 +891,13 @@ pub fn apply(state: &mut State, operation: &Op) {
         Operation::SprintSet { fields } => {
             for (field, value) in fields {
                 apply_sprint_field(state, operation.target, field, value, operation.hlc);
+            }
+        }
+        Operation::SprintRekey { seq } => {
+            let sprint = state.sprints.entry(operation.target).or_default();
+            if !sprint.deleted && is_newer(&state.sprint_rekey_clocks, &operation.target, operation.hlc) {
+                sprint.seq = Some(*seq);
+                state.sprint_rekey_clocks.insert(operation.target, operation.hlc);
             }
         }
         Operation::SprintDelete => {
@@ -849,13 +968,14 @@ fn apply_project_set(state: &mut State, operation: &Op, fields: &BTreeMap<String
     }
 }
 
-fn claim_seq(state: &mut State, uid: EntityUid, seq: u64) {
+fn claim_seq(state: &mut State, uid: EntityUid, seq: u64, clock: Hlc) {
     let claimed = state.issue_max_claimed_seq.entry(uid).or_insert(seq);
     *claimed = (*claimed).max(seq);
+    keep_earliest(&mut state.issue_claims, (uid, seq), clock);
 }
 
 fn apply_issue_create(state: &mut State, operation: &Op, project: &str, seq: u64, fields: &BTreeMap<String, Value>) {
-    claim_seq(state, operation.target, seq);
+    claim_seq(state, operation.target, seq, operation.hlc);
     let replace_create = state
         .issue_create_clocks
         .get(&operation.target)
@@ -939,7 +1059,9 @@ fn apply_sprint_create(state: &mut State, operation: &Op, project: &str, seq: u6
     if replace_create {
         sprint.exists = true;
         sprint.project = Some(project.to_owned());
-        sprint.seq = Some(seq);
+        if !state.sprint_rekey_clocks.contains_key(&operation.target) {
+            sprint.seq = Some(seq);
+        }
         sprint.external_id = external_id.cloned();
         state.sprint_create_clocks.insert(operation.target, operation.hlc);
         state.sprint_created_at.insert(operation.target, stamp(operation));
@@ -1052,6 +1174,8 @@ pub mod canonical {
         pub deleted: bool,
         pub created_at: Option<u64>,
         pub external_id: Option<String>,
+        /// `12~xxxx` while another sprint keeps the number (05 §6.2); absent otherwise.
+        pub provisional: Option<String>,
     }
 
     #[derive(Clone, Debug, Serialize)]
@@ -1172,6 +1296,11 @@ pub fn canonical_json(state: &State) -> String {
 
     let project_keys = state.project_keys();
     let conflicts = state.seq_conflicts();
+    let sprint_losers = state
+        .sprint_seq_conflicts()
+        .into_iter()
+        .map(|conflict| conflict.loser)
+        .collect::<BTreeSet<_>>();
     let losers = conflicts.iter().map(|conflict| conflict.loser).collect::<BTreeSet<_>>();
     let project_of = |project: Option<&String>| {
         project
@@ -1268,6 +1397,10 @@ pub fn canonical_json(state: &State) -> String {
                     deleted: false,
                     created_at: state.sprint_created_at.get(uid).copied(),
                     external_id: sprint.external_id.clone(),
+                    provisional: sprint
+                        .seq
+                        .filter(|_| sprint_losers.contains(uid))
+                        .map(|seq| format!("{seq}~{}", uid.suffix4())),
                 },
             )
         })
@@ -1357,6 +1490,12 @@ pub fn canonical_json(state: &State) -> String {
             {
                 issue_key_aliases.insert(format!("{alias}-{seq}"), *uid);
             }
+        }
+    }
+
+    for (alias, uid) in state.rekey_aliases() {
+        if existing_issues.contains(&uid) {
+            issue_key_aliases.entry(alias).or_insert(uid);
         }
     }
 

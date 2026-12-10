@@ -192,6 +192,17 @@ fn sprints(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::Sprint>>
         "SELECT s.uid,p.uid,s.seq,s.created_at,s.external_id,{columns} FROM sprints s LEFT JOIN projects p ON p.key=s.project_key
          WHERE s.uid IS NOT NULL ORDER BY s.uid"
     ))?;
+    // The sprint that keeps each shared number (05 §6.2): the earliest claim, its latest
+    // `sprint.rekey` else its earliest create.
+    let keepers = connection
+        .prepare(
+            "SELECT s.seq,s.uid FROM sprints s
+             LEFT JOIN field_clock c ON c.entity_uid=s.uid AND c.field='$create'
+             LEFT JOIN field_clock r ON r.entity_uid=s.uid AND r.field='$rekey'
+             WHERE s.uid IS NOT NULL ORDER BY s.seq DESC,COALESCE(r.hlc,c.hlc,'') DESC,s.uid DESC",
+        )?
+        .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
     let rows = statement
         .query_map([], |row| {
             let mut fields = BTreeMap::new();
@@ -212,9 +223,11 @@ fn sprints(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::Sprint>>
         })?
         .collect::<Result<Vec<_>, _>>()?;
     for (uid, project, seq, created, external_id, fields) in rows {
+        let provisional = (keepers.get(&seq) != Some(&uid)).then(|| format!("{seq}~{}", &uid[uid.len().saturating_sub(4)..]));
         result.insert(
             parse_uid(&uid)?,
             c::Sprint {
+                provisional,
                 exists: true,
                 project,
                 seq: Some(u64::try_from(seq).map_err(|_| AppError::Internal("negative sprint sequence".to_owned()))?),

@@ -1024,6 +1024,17 @@ pub fn sync_status_report(report: &crate::store::git_sync::StatusReport, json: b
             .as_ref()
             .map_or_else(|| none.to_owned(), |event| format!("{} {}", event.at, event.message))
     ));
+    if !report.recent_rekeys.is_empty() {
+        lines.push(format!("{}:", labels.rekeys));
+        for rekey in &report.recent_rekeys {
+            let rekeyed = crate::store::rekey::Rekeyed {
+                kind: rekey.kind.clone(),
+                old: rekey.old.clone(),
+                new: rekey.new.clone(),
+            };
+            lines.push(format!("  {}  {}", rekey.at, rekeyed.line()));
+        }
+    }
     lines.push(format!("{}:", labels.replicas));
     for replica in &report.replicas {
         lines.push(format!(
@@ -1077,6 +1088,12 @@ pub fn not_a_ledger(command: &str) -> AppError {
 }
 
 /// Returns whether a successful command may have changed database state.
+/// Whether the command creates an issue or a sprint: it then fetches first (05 §6.1).
+pub fn creates_numbered_entity(command: &Command) -> bool {
+    matches!(command, Command::Create(_))
+        || matches!(command, Command::Sprint(arguments) if matches!(arguments.command, SprintCommand::Create { .. }))
+}
+
 pub fn writes_database(command: &Command) -> bool {
     match command {
         Command::Project(arguments) => !matches!(arguments.command, ProjectCommand::Show { .. } | ProjectCommand::List),

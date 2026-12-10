@@ -20,12 +20,12 @@ use super::support::{NOW, set_test_time_zone};
 use super::sync_test_env::{data_dir, git_config, isolate, isolate_git};
 
 /// A bare repository standing in for GitHub, and the empty git configuration every git reads.
-struct Remote {
-    dir: TempDir,
+pub(super) struct Remote {
+    pub(super) dir: TempDir,
 }
 
 impl Remote {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempdir().unwrap();
         fs::write(dir.path().join("gitconfig"), "").unwrap();
         let remote = Self { dir };
@@ -34,20 +34,20 @@ impl Remote {
         remote
     }
 
-    fn bare(&self) -> PathBuf {
+    pub(super) fn bare(&self) -> PathBuf {
         self.dir.path().join("remote.git")
     }
 
-    fn url(&self) -> String {
+    pub(super) fn url(&self) -> String {
         self.bare().display().to_string()
     }
 
-    fn config(&self) -> PathBuf {
+    pub(super) fn config(&self) -> PathBuf {
         self.dir.path().join("gitconfig")
     }
 
     /// The test's own git, with an identity of its own.
-    fn git(&self, dir: &Path, args: &[&str]) -> Output {
+    pub(super) fn git(&self, dir: &Path, args: &[&str]) -> Output {
         let mut command = Command::new("git");
         command.current_dir(dir).args(args);
         isolate_git(&mut command, &self.config());
@@ -60,7 +60,7 @@ impl Remote {
     }
 
     /// Number of commits on the remote's `main` (0 when it has none).
-    fn commits(&self) -> u64 {
+    pub(super) fn commits(&self) -> u64 {
         let output = self.git(&self.bare(), &["rev-list", "--count", "refs/heads/main"]);
         if !output.status.success() {
             return 0;
@@ -70,28 +70,28 @@ impl Remote {
 }
 
 /// One machine: its own home and data directory.
-struct Machine {
-    home: TempDir,
+pub(super) struct Machine {
+    pub(super) home: TempDir,
 }
 
 impl Machine {
-    fn new(_remote: &Remote) -> Self {
+    pub(super) fn new(_remote: &Remote) -> Self {
         Self { home: tempdir().unwrap() }
     }
 
-    fn data(&self) -> PathBuf {
+    pub(super) fn data(&self) -> PathBuf {
         data_dir(self.home.path())
     }
 
-    fn ledger(&self, name: &str) -> PathBuf {
+    pub(super) fn ledger(&self, name: &str) -> PathBuf {
         self.data().join("stores").join(name)
     }
 
-    fn database(&self, name: &str) -> PathBuf {
+    pub(super) fn database(&self, name: &str) -> PathBuf {
         self.ledger(name).join("local").join("tickets.db")
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    pub(super) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rs-tickets"));
         command.arg("--json").args(args).env("RS_TICKETS_NOW", NOW);
         isolate(&mut command, self.home.path());
@@ -99,21 +99,21 @@ impl Machine {
         command
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    pub(super) fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
     }
 
-    fn on(&self, name: &str, args: &[&str]) -> Output {
+    pub(super) fn on(&self, name: &str, args: &[&str]) -> Output {
         let mut all = vec!["--store", name];
         all.extend_from_slice(args);
         self.run(&all)
     }
 
-    fn ok(&self, name: &str, args: &[&str]) -> Value {
+    pub(super) fn ok(&self, name: &str, args: &[&str]) -> Value {
         json(&self.on(name, args))
     }
 
-    fn init(&self, name: &str, remote: Option<&Remote>) -> Value {
+    pub(super) fn init(&self, name: &str, remote: Option<&Remote>) -> Value {
         let url = remote.map(Remote::url);
         let mut args = vec!["store", "init", name];
         if let Some(url) = &url {
@@ -122,44 +122,44 @@ impl Machine {
         json(&self.run(&args))
     }
 
-    fn clone_from(&self, name: &str, remote: &Remote) -> Value {
+    pub(super) fn clone_from(&self, name: &str, remote: &Remote) -> Value {
         json(&self.run(&["store", "clone", name, &remote.url()]))
     }
 
-    fn sync(&self, name: &str) -> Value {
+    pub(super) fn sync(&self, name: &str) -> Value {
         self.ok(name, &["sync"])
     }
 
-    fn git(&self, name: &str, args: &[&str]) -> Output {
+    pub(super) fn git(&self, name: &str, args: &[&str]) -> Output {
         let mut command = Command::new("git");
         command.current_dir(self.ledger(name)).args(args);
         isolate_git(&mut command, &git_config(self.home.path()));
         command.output().unwrap()
     }
 
-    fn git_text(&self, name: &str, args: &[&str]) -> String {
+    pub(super) fn git_text(&self, name: &str, args: &[&str]) -> String {
         let output = self.git(name, args);
         assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
-    fn commits(&self, name: &str) -> u64 {
+    pub(super) fn commits(&self, name: &str) -> u64 {
         self.git_text(name, &["rev-list", "--count", "HEAD"]).parse().unwrap()
     }
 
-    fn replica(&self, name: &str) -> String {
+    pub(super) fn replica(&self, name: &str) -> String {
         Connection::open(self.database(name))
             .unwrap()
             .query_row("SELECT replica_id FROM local_replica", [], |row| row.get(0))
             .unwrap()
     }
 
-    fn canonical(&self, name: &str) -> String {
+    pub(super) fn canonical(&self, name: &str) -> String {
         let connection = Connection::open(self.database(name)).unwrap();
         rs_tickets::store::sqlite_canonical_json(&connection).unwrap()
     }
 
-    fn assert_verified(&self, name: &str) {
+    pub(super) fn assert_verified(&self, name: &str) {
         let output = self.on(name, &["sync", "verify"]);
         let value: Value =
             serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("verify printed no JSON: {}", String::from_utf8_lossy(&output.stderr)));
@@ -168,7 +168,7 @@ impl Machine {
     }
 }
 
-fn ok(output: &Output) {
+pub(super) fn ok(output: &Output) {
     assert!(
         output.status.success(),
         "{}{}",
@@ -177,23 +177,23 @@ fn ok(output: &Output) {
     );
 }
 
-fn json(output: &Output) -> Value {
+pub(super) fn json(output: &Output) -> Value {
     ok(output);
     serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stdout)))
 }
 
-fn stderr(output: &Output) -> String {
+pub(super) fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn create(machine: &Machine, name: &str, summary: &str) -> String {
+pub(super) fn create(machine: &Machine, name: &str, summary: &str) -> String {
     machine.ok(name, &["create", "--project", "DEMO", "--type", "Task", "--summary", summary])["key"]
         .as_str()
         .unwrap()
         .to_owned()
 }
 
-fn summaries(machine: &Machine, name: &str) -> Vec<String> {
+pub(super) fn summaries(machine: &Machine, name: &str) -> Vec<String> {
     let value = machine.ok(name, &["list"]);
     let mut summaries = value["issues"]
         .as_array()
@@ -206,7 +206,7 @@ fn summaries(machine: &Machine, name: &str) -> Vec<String> {
 }
 
 /// Waits for `condition` for at most `limit`.
-fn wait_for(limit: Duration, mut condition: impl FnMut() -> bool) -> bool {
+pub(super) fn wait_for(limit: Duration, mut condition: impl FnMut() -> bool) -> bool {
     let started = Instant::now();
     while started.elapsed() < limit {
         if condition() {
@@ -243,7 +243,13 @@ fn two_machines_write_and_converge_through_a_bare_remote() {
     let a_synced = a.sync("personal");
     assert_eq!(a_synced["imported_groups"], 1, "{a_synced}");
     let b_synced = b.sync("personal");
-    assert_eq!(b_synced["imported_groups"], 1, "{b_synced}");
+    // Both took key DEMO-2 offline; if A's issue lost it, A's sync renumbered it (P4, 05 §6.2) and
+    // B imports that renumbering too.
+    let a_rekeys = a_synced["rekeyed"].as_array().map_or(0, Vec::len);
+    assert_eq!(b_synced["imported_groups"], 1 + a_rekeys, "{b_synced}");
+    // B's sync may have renumbered B's issue (P4, 05 §6.2): A takes that in too, so that neither
+    // side has operations the other lacks.
+    a.sync("personal");
 
     let expected = ["again from a", "from a", "from b"];
     assert_eq!(summaries(&a, "personal"), expected);
@@ -297,6 +303,9 @@ fn a_push_that_lost_the_race_is_retried_from_the_fetch() {
     assert_eq!(synced["push_attempts"], 2, "{synced}");
     assert_eq!(synced["imported_groups"], 1, "{synced}");
     a.sync("personal");
+    // A's sync may have renumbered A's issue (P4, 05 §6.2): B takes that in too, so that neither
+    // side has operations the other lacks.
+    b.sync("personal");
 
     let expected = ["a wrote", "b wrote"];
     assert_eq!(summaries(&a, "personal"), expected);

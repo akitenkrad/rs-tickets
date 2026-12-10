@@ -187,13 +187,13 @@ pub fn build(store: &Store) -> AppResult<Snapshot> {
         })
         .collect::<AppResult<Vec<_>>>()?;
 
-    let mut sprint_statement = connection.prepare("SELECT seq FROM sprints ORDER BY project_key, seq, id")?;
+    let mut sprint_statement = connection.prepare("SELECT id FROM sprints ORDER BY project_key, seq, id")?;
     let sprint_ids = sprint_statement
         .query_map([], |row| row.get::<_, i64>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     let sprints = sprint_ids
         .into_iter()
-        .map(|id| store.sprint(id, false).map(|view| snapshot_sprint(view.sprint)))
+        .map(|row| store.sprint_by_row(row, false).map(|view| snapshot_sprint(view.sprint)))
         .collect::<AppResult<Vec<_>>>()?;
 
     let mut link_statement = connection.prepare("SELECT link_type, source_key, target_key FROM links ORDER BY link_type, source_key, target_key")?;

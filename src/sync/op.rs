@@ -74,6 +74,11 @@ pub enum Operation {
     SprintSet {
         fields: BTreeMap<String, Value>,
     },
+    /// The sprint number given anew to a sprint that lost its number to another (05 §6.2), issued
+    /// only by the replica that created the sprint.
+    SprintRekey {
+        seq: u64,
+    },
     SprintDelete,
     SprintMemberAdd {
         issue: EntityUid,
@@ -283,6 +288,10 @@ impl Operation {
                 data.clone_from(fields);
                 "sprint.set"
             }
+            Self::SprintRekey { seq } => {
+                insert(&mut data, "seq", seq);
+                "sprint.rekey"
+            }
             Self::SprintDelete => "sprint.delete",
             Self::SprintMemberAdd { issue } => {
                 insert(&mut data, "issue", issue);
@@ -370,6 +379,9 @@ impl Operation {
             },
             "sprint.set" => Self::SprintSet {
                 fields: std::mem::take(&mut data),
+            },
+            "sprint.rekey" => Self::SprintRekey {
+                seq: take(kind, &mut data, "seq")?,
             },
             "sprint.delete" => Self::SprintDelete,
             "sprint.member.add" => Self::SprintMemberAdd {

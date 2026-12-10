@@ -612,18 +612,33 @@ impl Store {
     }
 }
 
+/// Resolves a key typed by the user: an issue's current key first, then an alias. A key that was
+/// renumbered (05 §6.2) is an alias `<key>~xxxx`; the bare `<key>` also finds it when no issue
+/// holds that key now. When it could mean two or more issues, the candidates are listed and
+/// nothing is chosen.
 pub(crate) fn resolve_issue_key(connection: &Connection, key: &str) -> AppResult<String> {
-    connection
-        .query_row(
-            "SELECT key FROM issues WHERE key = ?1
-             UNION ALL
-             SELECT issue_key FROM issue_key_aliases WHERE alias = ?1
-             LIMIT 1",
-            [key],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| AppError::NotFound(format!("issue {key}")))
+    let current = connection
+        .query_row("SELECT key FROM issues WHERE key = ?1", [key], |row| row.get::<_, String>(0))
+        .optional()?;
+    if let Some(current) = current {
+        return Ok(current);
+    }
+    let mut candidates = connection
+        .prepare(
+            "SELECT DISTINCT issue_key FROM issue_key_aliases
+             WHERE alias = ?1 OR (instr(?1,'~') = 0 AND substr(alias,1,length(?1)+1) = ?1||'~')
+             ORDER BY issue_key",
+        )?
+        .query_map([key], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    match candidates.len() {
+        0 => Err(AppError::NotFound(format!("issue {key}"))),
+        1 => Ok(candidates.remove(0)),
+        _ => Err(AppError::Invalid(format!(
+            "issue key {key} is ambiguous: it was the key of {} (renumbered); use one of them",
+            candidates.join(", ")
+        ))),
+    }
 }
 
 fn raw_issue(connection: &Connection, key: &str) -> AppResult<RawIssue> {

@@ -11,7 +11,7 @@ const LINK_TYPE_COUNT: u8 = 2;
 const SPRINT_COUNT: u8 = 2;
 const LABEL_COUNT: u8 = 2;
 const DATE_COUNT: u8 = 2;
-const OPERATION_KIND_COUNT: usize = 21;
+const OPERATION_KIND_COUNT: usize = 22;
 const PROJECT_COUNT: u8 = 3;
 
 fn issue(index: u8) -> EntityUid {
@@ -127,6 +127,7 @@ enum ActionSpec {
     LinkRemove { issue: u8, link_type: u8, link: u8 },
     SprintCreate { sprint: u8, seq: u8, value: u16 },
     SprintSet { sprint: u8, field: u8, value: u16 },
+    SprintRekey { sprint: u8, seq: u8 },
     SprintDelete { sprint: u8 },
     SprintMemberAdd { sprint: u8, issue: u8 },
     SprintMemberRemove { sprint: u8, issue: u8, retract: bool },
@@ -168,6 +169,7 @@ fn action_strategy() -> BoxedStrategy<ActionSpec> {
         (any::<u8>(), any::<u8>(), any::<u8>()).prop_map(|(issue, link_type, link)| ActionSpec::LinkRemove { issue, link_type, link }),
         (any::<u8>(), 1_u8..=3, any::<u16>()).prop_map(|(sprint, seq, value)| ActionSpec::SprintCreate { sprint, seq, value }),
         (any::<u8>(), any::<u8>(), any::<u16>()).prop_map(|(sprint, field, value)| ActionSpec::SprintSet { sprint, field, value }),
+        (any::<u8>(), 1_u8..=3).prop_map(|(sprint, seq)| ActionSpec::SprintRekey { sprint, seq }),
         any::<u8>().prop_map(|sprint| ActionSpec::SprintDelete { sprint }),
         (any::<u8>(), any::<u8>()).prop_map(|(sprint, issue)| ActionSpec::SprintMemberAdd { sprint, issue }),
         (any::<u8>(), any::<u8>(), any::<bool>()).prop_map(|(sprint, issue, retract)| ActionSpec::SprintMemberRemove { sprint, issue, retract }),
@@ -334,6 +336,9 @@ fn coverage_steps() -> Vec<Step> {
                 value: 11,
             },
         ),
+        // Sprint 0 takes sprint 1's number: a conflict of sprint numbers.
+        local(0, SprintRekey { sprint: 0, seq: 2 }),
+        sync_all(0, 2),
         sync_all(1, 2),
         local(2, SprintDelete { sprint: 1 }),
         local(0, SprintMemberAdd { sprint: 0, issue: 0 }),
@@ -596,6 +601,10 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
                 )
             }
         }
+        ActionSpec::SprintRekey { sprint: index, seq } => (
+            observed_sprint(state, index).unwrap_or_else(|| sprint(index)),
+            Operation::SprintRekey { seq: u64::from(seq) },
+        ),
         ActionSpec::SprintDelete { sprint: index } => {
             if let Some(target) = observed_sprint(state, index) {
                 (target, Operation::SprintDelete)
@@ -888,6 +897,7 @@ fn operation_kind(operation: &Operation) -> &'static str {
         Operation::LinkRemove { .. } => "link.remove",
         Operation::SprintCreate { .. } => "sprint.create",
         Operation::SprintSet { .. } => "sprint.set",
+        Operation::SprintRekey { .. } => "sprint.rekey",
         Operation::SprintDelete => "sprint.delete",
         Operation::SprintMemberAdd { .. } => "sprint.member.add",
         Operation::SprintMemberRemove { .. } => "sprint.member.remove",
@@ -990,6 +1000,8 @@ proptest! {
             .map(|index| (issue(index), reference.display_key(issue(index))))
             .collect();
         let expected_duplicates = reference.duplicate_occurrences();
+        let expected_sprint_conflicts = reference.sprint_seq_conflicts();
+        let expected_aliases = reference.rekey_aliases();
         for replica in &replicas {
             prop_assert_eq!(canonical_json(&replica.state), expected_json.as_str());
             prop_assert_eq!(replica.state.seq_conflicts(), expected_conflicts.clone());
@@ -998,6 +1010,8 @@ proptest! {
                 .collect();
             prop_assert_eq!(keys, expected_keys.clone());
             prop_assert_eq!(replica.state.duplicate_occurrences(), expected_duplicates.clone());
+            prop_assert_eq!(replica.state.sprint_seq_conflicts(), expected_sprint_conflicts.clone());
+            prop_assert_eq!(replica.state.rekey_aliases(), expected_aliases.clone());
         }
     }
 }

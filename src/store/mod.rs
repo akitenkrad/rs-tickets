@@ -18,6 +18,7 @@ pub mod paths;
 pub mod projects;
 pub mod query;
 pub mod recur;
+pub mod rekey;
 pub mod sprints;
 mod sync_applier;
 mod sync_canonical;

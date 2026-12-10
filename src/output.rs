@@ -268,13 +268,18 @@ pub fn pick(pick: &PickView, lang: Lang) -> String {
     crate::text::format_table(&rows).join("\n")
 }
 
+/// The sprint's number, or `12~xxxx` while another sprint keeps the number (05 §6.2).
+fn sprint_label(sprint: &crate::store::sprints::SprintData) -> String {
+    sprint.provisional_id.clone().unwrap_or_else(|| sprint.id.to_string())
+}
+
 pub fn sprint(sprint: &SprintView, lang: Lang) -> String {
     let value = &sprint.sprint;
     let (project, state, start, end, goal, created, completed, days_left, issues) = match lang {
         Lang::En => ("Project", "State", "Start", "End", "Goal", "Created", "Completed", "Days left", "Issues"),
         Lang::Ja => ("プロジェクト", "状態", "開始日", "終了日", "ゴール", "作成", "完了", "残り日数", "課題"),
     };
-    let mut lines = vec![format!("{}  {}", value.id, value.name)];
+    let mut lines = vec![format!("{}  {}", sprint_label(value), value.name)];
     lines.extend(crate::text::format_table(&[
         vec![
             project.into(),
@@ -334,7 +339,7 @@ pub fn sprints(sprints: &SprintList, lang: Lang) -> String {
     } else {
         rows.extend(sprints.sprints.iter().map(|sprint| {
             vec![
-                sprint.id.to_string(),
+                sprint_label(sprint),
                 sprint.name.clone(),
                 localized_sprint_state(lang, &sprint.state).to_owned(),
                 optional(sprint.start.as_deref()).to_owned(),
@@ -404,7 +409,7 @@ pub fn notes(notes: &IssueNotes, lang: Lang) -> String {
 }
 
 pub fn burndown(burndown: &BurndownView, lang: Lang) -> String {
-    let mut lines = vec![format!("{}  {}", burndown.sprint.id, burndown.sprint.name)];
+    let mut lines = vec![format!("{}  {}", sprint_label(&burndown.sprint), burndown.sprint.name)];
     let mut rows = vec![match lang {
         Lang::En => vec![
             "Date".into(),

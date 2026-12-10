@@ -6,7 +6,8 @@
 //! <ledger>/local/sync.again       "go round once more", left by a sync that found the lock taken
 //! <ledger>/local/sync.log         one line per sync round, commit failure, or busy start
 //! <ledger>/local/sync-state.json  last success and last failure
-//! <ledger>/local/config.toml      [sync] auto = false turns the background sync off
+//! <ledger>/local/config.toml      [sync] auto = false turns the background sync off;
+//!                                 [sync] create_fetch_timeout_ms limits the fetch before a create
 //! ```
 
 use std::ffi::OsString;
@@ -22,6 +23,7 @@ use crate::git::{GitFailure, Repo};
 use crate::sync::LedgerWrite;
 
 use super::Store;
+use super::rekey::Rekeyed;
 
 pub const LOCK_FILE: &str = "sync.lock";
 pub const AGAIN_FILE: &str = "sync.again";
@@ -34,6 +36,10 @@ const MAX_ROUNDS: usize = 5;
 const MAX_PUSH_ATTEMPTS: usize = 3;
 const LOG_LIMIT: u64 = 1 << 20;
 const REMOTE_BRANCH: &str = "refs/remotes/origin/main";
+/// Default limit of the fetch before a create (05 §6.1).
+pub const DEFAULT_CREATE_FETCH_TIMEOUT_MS: u64 = 3_000;
+/// Renumberings kept for `sync status`.
+const RECENT_REKEYS: usize = 50;
 
 fn local(root: &Path) -> PathBuf {
     root.join("local")
@@ -79,6 +85,15 @@ pub struct SyncEvent {
     pub message: String,
 }
 
+/// One renumbering as recorded for `sync status` (05 §6.2, step 5).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RekeyRecord {
+    pub at: String,
+    pub kind: String,
+    pub old: String,
+    pub new: String,
+}
+
 /// `local/sync-state.json`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SyncState {
@@ -87,6 +102,12 @@ pub struct SyncState {
     /// Whether the last sync failed (its failure is newer than the last success).
     #[serde(default)]
     pub failing: bool,
+    /// The latest renumberings, newest last.
+    #[serde(default)]
+    pub recent_rekeys: Vec<RekeyRecord>,
+    /// Renumberings made by background syncs that no command has announced yet.
+    #[serde(default)]
+    pub unannounced_rekeys: usize,
 }
 
 pub fn read_state(root: &Path) -> SyncState {
@@ -152,6 +173,40 @@ pub fn record_failure(root: &Path, message: &str) {
     let _ = write_state(root, &state);
 }
 
+/// Records renumberings (05 §6.2, step 5): one line in `sync.log`, the list for `sync status`,
+/// and, for a background sync, the count the next command announces once.
+pub fn record_rekeys(root: &Path, rekeyed: &[Rekeyed], background: bool) {
+    if rekeyed.is_empty() {
+        return;
+    }
+    append_log(root, "rekey", &rekeyed.iter().map(Rekeyed::line).collect::<Vec<_>>().join(", "));
+    let mut state = read_state(root);
+    let at = wall_clock();
+    state.recent_rekeys.extend(rekeyed.iter().map(|rekeyed| RekeyRecord {
+        at: at.clone(),
+        kind: rekeyed.kind.clone(),
+        old: rekeyed.old.clone(),
+        new: rekeyed.new.clone(),
+    }));
+    let excess = state.recent_rekeys.len().saturating_sub(RECENT_REKEYS);
+    state.recent_rekeys.drain(..excess);
+    if background {
+        state.unannounced_rekeys += rekeyed.len();
+    }
+    let _ = write_state(root, &state);
+}
+
+/// The renumberings of background syncs not announced yet; they count as announced from now on.
+pub fn take_unannounced_rekeys(root: &Path) -> usize {
+    let mut state = read_state(root);
+    let count = state.unannounced_rekeys;
+    if count > 0 {
+        state.unannounced_rekeys = 0;
+        let _ = write_state(root, &state);
+    }
+    count
+}
+
 /// The failure to warn about on the command line: the last sync failed and none has succeeded
 /// since.
 pub fn current_failure(root: &Path) -> Option<SyncEvent> {
@@ -174,6 +229,29 @@ pub fn auto_enabled(root: &Path) -> bool {
         .and_then(|sync| sync.get("auto"))
         .and_then(|auto| auto.as_bool())
         .unwrap_or(true)
+}
+
+/// `[sync] create_fetch_timeout_ms` of `local/config.toml`: how long a create waits for the fetch
+/// before it (05 §6.1); 3 seconds when absent or unreadable.
+pub fn create_fetch_timeout(root: &Path) -> std::time::Duration {
+    let millis = fs::read_to_string(local(root).join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|document| {
+            document
+                .get("sync")
+                .and_then(|sync| sync.get("create_fetch_timeout_ms"))
+                .and_then(|value| value.as_integer())
+        })
+        .and_then(|millis| u64::try_from(millis).ok())
+        .unwrap_or(DEFAULT_CREATE_FETCH_TIMEOUT_MS);
+    std::time::Duration::from_millis(millis)
+}
+
+/// Whether writes sync by themselves: `[sync] auto` is not false and `RS_TICKETS_NO_AUTO_SYNC` is
+/// not set.
+fn auto_sync(root: &Path) -> bool {
+    !std::env::var_os(NO_AUTO_SYNC).is_some_and(|value| !value.is_empty() && value != "0") && auto_enabled(root)
 }
 
 fn remote_url(repo: &Repo) -> AppResult<Option<String>> {
@@ -334,6 +412,8 @@ pub struct SyncReport {
     pub pushed_commits: u64,
     /// Whether writes left uncommitted were committed first.
     pub committed_pending: bool,
+    /// Issues and sprints this replica renumbered (05 §6.2).
+    pub rekeyed: Vec<Rekeyed>,
 }
 
 impl SyncReport {
@@ -353,7 +433,9 @@ impl SyncReport {
 /// fetch again when the push lost a race (at most 3 pushes) — once more whenever `sync.again`
 /// appeared meanwhile (at most 5 rounds). Every round is recorded in `sync.log` and
 /// `sync-state.json`; a failure is also returned as the error.
-pub fn sync(database: &Path) -> AppResult<SyncReport> {
+/// `background` marks the sync a write started: its renumberings are announced by the next
+/// command instead of on standard error. `actor` writes the renumbering group.
+pub fn sync(database: &Path, actor: &str, background: bool) -> AppResult<SyncReport> {
     let root = super::ledger::root_of_database(database).ok_or_else(|| crate::commands::not_a_ledger("sync"))?;
     let info = super::ledger::read_ledger(&root)?;
     if !crate::git::available() {
@@ -382,7 +464,7 @@ pub fn sync(database: &Path) -> AppResult<SyncReport> {
         let mut store = Store::open(database)?;
         loop {
             report.rounds += 1;
-            match round(&mut store, &root, &mut report) {
+            match round(&mut store, &root, &mut report, actor) {
                 Ok(()) => record_success(&root, &report.summary()),
                 Err(error) => {
                     record_failure(&root, &error.to_string());
@@ -413,6 +495,7 @@ pub fn sync(database: &Path) -> AppResult<SyncReport> {
             }
         }
     })();
+    record_rekeys(&root, &report.rekeyed, background);
     match result {
         Ok(()) => Ok(report),
         Err(error) => {
@@ -425,7 +508,23 @@ pub fn sync(database: &Path) -> AppResult<SyncReport> {
     }
 }
 
-fn round(store: &mut Store, root: &Path, report: &mut SyncReport) -> AppResult<()> {
+/// Renumbers what this replica lost after an import (05 §6.2) and commits the renumbering, so that
+/// the round pushes it.
+fn rekey_and_commit(store: &mut Store, root: &Path, report: &mut SyncReport, actor: &str) -> AppResult<()> {
+    let rekeyed = store.rekey_losers(actor)?;
+    if rekeyed.is_empty() {
+        return Ok(());
+    }
+    let writes = store.take_ledger_writes();
+    if let CommitOutcome::Failed(message) = commit_writes(root, &writes) {
+        // The group is in the log; the next round's commit of leftovers commits it.
+        append_log(root, "commit-failed", &message);
+    }
+    report.rekeyed.extend(rekeyed);
+    Ok(())
+}
+
+fn round(store: &mut Store, root: &Path, report: &mut SyncReport, actor: &str) -> AppResult<()> {
     let replica = own_replica(store)?;
     let repo = Repo::new(root).with_identity(replica.as_deref().unwrap_or("local"));
     if let Some(replica) = &replica
@@ -436,6 +535,8 @@ fn round(store: &mut Store, root: &Path, report: &mut SyncReport) -> AppResult<(
     if remote_url(&repo)?.is_none() {
         report.remote = false;
         report.imported_groups += store.catch_up_ledger()?;
+        rekey_and_commit(store, root, report, actor)?;
+        // A renumbering commit is a write like any other; without a remote, committing is all.
         return Ok(());
     }
     report.remote = true;
@@ -446,6 +547,7 @@ fn round(store: &mut Store, root: &Path, report: &mut SyncReport) -> AppResult<(
             merge(&repo)?;
         }
         report.imported_groups += store.catch_up_ledger()?;
+        rekey_and_commit(store, root, report, actor)?;
         let ahead = unpushed(&repo, tracked)?;
         if ahead == 0 {
             return Ok(());
@@ -524,10 +626,7 @@ fn unpushed(repo: &Repo, tracked: bool) -> AppResult<u64> {
 /// child's standard streams are null; this process does not wait for it. Returns whether it was
 /// started.
 pub fn spawn_background(root: &Path, selector: &[OsString]) -> bool {
-    if std::env::var_os(NO_AUTO_SYNC).is_some_and(|value| !value.is_empty() && value != "0") {
-        return false;
-    }
-    if !auto_enabled(root) || !crate::git::available() {
+    if !auto_sync(root) || !crate::git::available() {
         return false;
     }
     let repo = Repo::new(root);
@@ -561,6 +660,62 @@ pub fn spawn_background(root: &Path, selector: &[OsString]) -> bool {
     }
 }
 
+// --- the fetch before a create -----------------------------------------------------------
+
+/// Before a create (05 §6.1): when the ledger syncs by itself and has a remote, fetches, merges and
+/// imports what the other machines pushed, so that the new issue or sprint takes a number above
+/// theirs. The fetch is cut at `[sync] create_fetch_timeout_ms`; when another sync holds the lock,
+/// nothing is fetched. Whatever happens, the create goes ahead: the outcome is only written to
+/// `sync.log`. Returns the number of groups imported.
+pub fn fetch_before_create(store: &mut Store) -> usize {
+    let Some(root) = store.ledger_root().map(Path::to_owned) else {
+        return 0;
+    };
+    if !auto_sync(&root) || !crate::git::available() {
+        return 0;
+    }
+    let replica = own_replica(store).ok().flatten();
+    let repo = Repo::new(&root).with_identity(replica.as_deref().unwrap_or("local"));
+    if !repo.is_repository() || !matches!(remote_url(&repo), Ok(Some(_))) {
+        return 0;
+    }
+    let limit = create_fetch_timeout(&root);
+    let deadline = std::time::Instant::now() + limit;
+    let result = (|| -> AppResult<Option<usize>> {
+        let Some(_lock) = SyncLock::acquire(&root)? else {
+            append_log(&root, "prefetch-skipped", "another sync holds the lock");
+            return Ok(None);
+        };
+        match repo.run_until(&["fetch", "-q", "origin"], deadline)? {
+            None => {
+                append_log(
+                    &root,
+                    "prefetch-timeout",
+                    &format!("the fetch before a create took longer than {} ms; created without it", limit.as_millis()),
+                );
+                return Ok(None);
+            }
+            Some(Err(failure)) => return Err(failure.into()),
+            Some(Ok(_)) => {}
+        }
+        if repo.succeeds(&["rev-parse", "-q", "--verify", REMOTE_BRANCH])? {
+            merge(&repo)?;
+        }
+        Ok(Some(store.catch_up_ledger()?))
+    })();
+    match result {
+        Ok(Some(imported)) => {
+            append_log(&root, "prefetch", &format!("imported {imported} groups before a create"));
+            imported
+        }
+        Ok(None) => 0,
+        Err(error) => {
+            append_log(&root, "prefetch-failed", &error.to_string());
+            0
+        }
+    }
+}
+
 // --- sync status ---------------------------------------------------------------------------
 
 #[derive(Debug, Serialize)]
@@ -586,6 +741,8 @@ pub struct StatusReport {
     pub last_failure: Option<SyncEvent>,
     pub failing: bool,
     pub replicas: Vec<ReplicaRow>,
+    /// The latest renumberings (05 §6.2, step 5), newest last.
+    pub recent_rekeys: Vec<RekeyRecord>,
 }
 
 /// `sync status` (05 §7.3).
@@ -664,5 +821,6 @@ pub fn status(store: &Store) -> AppResult<StatusReport> {
         last_failure: state.last_failure,
         failing: state.failing,
         replicas,
+        recent_rekeys: state.recent_rekeys,
     })
 }

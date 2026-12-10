@@ -74,11 +74,12 @@ fn execute(cli: Cli) -> AppResult<ExitCode> {
         match arguments.command {
             None if arguments.background => {
                 // The outcome is in local/sync.log and sync-state.json; nobody reads the output.
-                let _ = git_sync::sync(&path);
+                let _ = git_sync::sync(&path, &cli.actor, true);
                 return Ok(ExitCode::SUCCESS);
             }
             None => {
-                let report = git_sync::sync(&path)?;
+                let report = git_sync::sync(&path, &cli.actor, false)?;
+                announce_rekeys(&report.rekeyed);
                 return print(&commands::sync_report(&report, cli.json, cli.lang)?);
             }
             Some(SyncCommand::Rebuild) => {
@@ -93,6 +94,14 @@ fn execute(cli: Cli) -> AppResult<ExitCode> {
         && let Some(failure) = git_sync::current_failure(&root)
     {
         eprintln!("{}", rs_tickets::i18n::sync_failing_warning(cli.lang, &failure.at, &failure.message));
+    }
+    if !matches!(cli.command, Command::Tui(_) | Command::Sync(_))
+        && let Some(root) = ledger::root_of_database(&path)
+    {
+        let renumbered = git_sync::take_unannounced_rekeys(&root);
+        if renumbered > 0 {
+            eprintln!("{}", rs_tickets::i18n::rekeys_announcement(cli.lang, renumbered));
+        }
     }
     if let Command::Tui(arguments) = &cli.command {
         rs_tickets::tui::run(&path, arguments.jql.clone(), arguments.graphics, cli.lang)?;
@@ -114,6 +123,20 @@ fn execute(cli: Cli) -> AppResult<ExitCode> {
         None => vec!["--db".into(), path.clone().into_os_string()],
     };
     let writes_database = commands::writes_database(&cli.command);
+    if writes_database && let Some(root) = store.ledger_root().map(std::path::Path::to_owned) {
+        if commands::creates_numbered_entity(&cli.command) {
+            git_sync::fetch_before_create(&mut store);
+        }
+        // Renumbering is a write: only writing commands (and sync) make it, after the import of
+        // opening the ledger (05 §6.2). Its failure does not stop the command.
+        match store.rekey_losers(&cli.actor) {
+            Ok(rekeyed) => {
+                announce_rekeys(&rekeyed);
+                git_sync::record_rekeys(&root, &rekeyed, false);
+            }
+            Err(error) => git_sync::append_log(&root, "rekey-failed", &error.to_string()),
+        }
+    }
     let result = commands::execute(&mut store, cli.command, &cli.actor, cli.json, cli.lang);
     // Whatever the command returned, what it wrote to the ledger's log is committed and synced.
     commit_and_sync(&mut store, &selector, cli.lang);
@@ -137,6 +160,13 @@ fn commit_and_sync(store: &mut Store, selector: &[OsString], lang: Lang) {
         git_sync::CommitOutcome::Committed | git_sync::CommitOutcome::Failed(_) => {
             git_sync::spawn_background(&root, selector);
         }
+    }
+}
+
+/// One line per renumbering on standard error (05 §6.2, step 5).
+fn announce_rekeys(rekeyed: &[rs_tickets::store::rekey::Rekeyed]) {
+    for rekeyed in rekeyed {
+        eprintln!("{}", rekeyed.line());
     }
 }
 

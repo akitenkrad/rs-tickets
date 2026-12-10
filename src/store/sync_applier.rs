@@ -297,7 +297,7 @@ fn missing_dependency(transaction: &Transaction<'_>, operation: &Op) -> AppResul
             needed.push(issue(link.to_string()));
         }
         Operation::SprintCreate { project, .. } => needed.push((project.clone(), "projects")),
-        Operation::SprintSet { .. } => needed.push((operation.target.to_string(), "sprints")),
+        Operation::SprintSet { .. } | Operation::SprintRekey { .. } => needed.push((operation.target.to_string(), "sprints")),
         Operation::SprintMemberAdd { issue: member } | Operation::SprintMemberRemove { issue: member, .. } => {
             needed.push((operation.target.to_string(), "sprints"));
             needed.push(issue(member.to_string()));
@@ -402,6 +402,7 @@ fn apply_one(transaction: &Transaction<'_>, operation: &Op, group: &[Op]) -> App
             external_id,
         } => apply_sprint_create(transaction, operation, project, *seq, fields, external_id.as_deref()),
         Operation::SprintSet { fields } => apply_sprint_set(transaction, operation, fields),
+        Operation::SprintRekey { seq } => apply_sprint_rekey(transaction, operation, *seq),
         Operation::SprintDelete => apply_sprint_delete(transaction, operation),
         Operation::SprintMemberAdd { issue } => apply_sprint_member_add(transaction, operation, *issue, group),
         Operation::SprintMemberRemove { issue, tags, retract } => apply_sprint_member_remove(transaction, operation, *issue, tags, *retract),
@@ -733,6 +734,17 @@ fn recompute_project_keys(transaction: &Transaction<'_>) -> AppResult<()> {
     }
     let renamed = changes.into_iter().map(|(_, _, new)| new).collect::<BTreeSet<_>>();
     recompute_issue_keys(transaction, &KeyScope::Projects(&renamed))?;
+    for project in &renamed {
+        let issues = transaction
+            .prepare("SELECT uid FROM issues WHERE project_key=?1 AND uid IS NOT NULL ORDER BY uid")?
+            .query_map([project], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for uid in issues {
+            if let Ok(uid) = uid.parse() {
+                materialize_rekey_aliases(transaction, uid)?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1018,6 +1030,11 @@ fn materialize_aliases(transaction: &Transaction<'_>) -> AppResult<()> {
     let claimed = owners.keys().cloned().collect::<BTreeSet<_>>();
     let mut existing_aliases = BTreeMap::new();
     for (alias, row, project) in current {
+        if alias.contains('~') {
+            // A renumbering's alias (05 §6.2), kept by `materialize_rekey_aliases`.
+            existing_aliases.insert(alias, row);
+            continue;
+        }
         let prefix = alias.rsplit_once('-').map_or(alias.as_str(), |(prefix, _)| prefix);
         let managed = project.is_some_and(|project| managed_projects.contains(&project)) || claimed.contains(prefix);
         if managed && !desired.contains_key(&alias) {
@@ -1154,6 +1171,7 @@ fn apply_issue_create(
         }
     }
     claim_sequence(transaction, operation.target, seq)?;
+    record_claim(transaction, operation.target, seq, operation.hlc)?;
     touch_issue(transaction, operation)?;
     let groups = before
         .into_iter()
@@ -1173,8 +1191,81 @@ fn apply_issue_create(
         materialize_project_settings(transaction, project)?;
     }
     materialize_issue_aliases(transaction, &groups)?;
+    materialize_rekey_aliases(transaction, operation.target)?;
     materialize_occurrences_of_issue(transaction, operation.target)?;
     Ok(ApplyOutcome::Applied)
+}
+
+/// Records that an issue claimed a sequence number (`$claim:<seq>` in `field_clock`, keeping the
+/// earliest claim), as the reference model's `issue_claims`.
+fn record_claim(transaction: &Transaction<'_>, issue: EntityUid, seq: u64, clock: Hlc) -> AppResult<()> {
+    set_clock_if_earlier(transaction, issue, &format!("$claim:{seq}"), clock)?;
+    Ok(())
+}
+
+/// The aliases a renumbering left on an issue (05 §6.2, step 4): `<project key>-<seq>~<uid
+/// suffix>` for every number it claimed other than its current one, as the reference model's
+/// `rekey_aliases`. Written from the claims alone, so every replica gets the same rows whatever
+/// the order the operations arrived in.
+fn materialize_rekey_aliases(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<()> {
+    let Some((key, project, seq)) = transaction
+        .prepare_cached("SELECT key,project_key,seq FROM issues WHERE uid=?1")?
+        .query_row([uid.to_string()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))
+        })
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let claims = transaction
+        .prepare_cached("SELECT field,hlc FROM field_clock WHERE entity_uid=?1 AND substr(field,1,7)='$claim:' ORDER BY field")?
+        .query_map([uid.to_string()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let suffix = uid.suffix4();
+    let mut desired = BTreeMap::new();
+    for (field, clock) in claims {
+        let Ok(claimed) = field["$claim:".len()..].parse::<i64>() else {
+            continue;
+        };
+        if claimed == seq {
+            continue;
+        }
+        let at = match clock.parse::<Hlc>() {
+            Ok(clock) => timestamp(clock.wall_ms)?,
+            Err(_) => timestamp(0)?,
+        };
+        desired.insert(format!("{project}-{claimed}~{suffix}"), at);
+    }
+    let current = transaction
+        .prepare_cached("SELECT alias FROM issue_key_aliases WHERE issue_key=?1 AND instr(alias,'~')>0")?
+        .query_map([&key], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for alias in current.iter().filter(|alias| !desired.contains_key(*alias)) {
+        transaction
+            .prepare_cached("DELETE FROM issue_key_aliases WHERE alias=?1")?
+            .execute([alias])?;
+    }
+    for (alias, at) in desired {
+        let holder: Option<(String, Option<String>)> = transaction
+            .prepare_cached("SELECT a.issue_key,i.uid FROM issue_key_aliases a LEFT JOIN issues i ON i.key=a.issue_key WHERE a.alias=?1")?
+            .query_row([&alias], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        if let Some((holder_key, holder_uid)) = &holder
+            && *holder_key != key
+            && holder_uid.as_deref().is_some_and(|holder| holder < uid.to_string().as_str())
+        {
+            // Two issues would get the same alias: the smaller uid keeps it.
+            continue;
+        }
+        transaction
+            .prepare_cached(
+                "INSERT INTO issue_key_aliases(alias,issue_key,created_at) VALUES (?1,?2,?3)
+                 ON CONFLICT(alias) DO UPDATE SET issue_key=excluded.issue_key,created_at=excluded.created_at
+                 WHERE issue_key<>excluded.issue_key OR created_at<>excluded.created_at",
+            )?
+            .execute(params![alias, key, at])?;
+    }
+    Ok(())
 }
 
 /// The project key, status and issue type of an issue.
@@ -1341,6 +1432,30 @@ fn apply_issue_rekey(transaction: &Transaction<'_>, operation: &Op, seq: u64) ->
     let Some(before) = issue_group(transaction, operation.target)? else {
         return Ok(ApplyOutcome::Pending);
     };
+    // A database built before claims were recorded lacks the claim of the current number; the
+    // operation that set it claimed it, so the claim is recorded with its clock.
+    let current_claim = format!("$claim:{}", before.1);
+    let has_current_claim = transaction
+        .query_row(
+            "SELECT 1 FROM field_clock WHERE entity_uid=?1 AND field=?2",
+            params![operation.target.to_string(), current_claim],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if !has_current_claim
+        && let Some(clock) = transaction
+            .query_row(
+                "SELECT hlc FROM field_clock WHERE entity_uid=?1 AND field='$seq'",
+                [operation.target.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|clock| clock.parse::<Hlc>().ok())
+    {
+        set_clock(transaction, operation.target, &current_claim, clock)?;
+    }
+    record_claim(transaction, operation.target, seq, operation.hlc)?;
     if set_clock_if_newer(transaction, operation.target, "$seq", operation.hlc)? {
         let old: i64 = transaction.query_row("SELECT seq FROM issues WHERE uid=?1", [operation.target.to_string()], |row| row.get(0))?;
         let new = u64_to_i64(seq)?;
@@ -1367,6 +1482,7 @@ fn apply_issue_rekey(transaction: &Transaction<'_>, operation: &Op, seq: u64) ->
         .collect::<BTreeSet<_>>();
     recompute_issue_keys(transaction, &KeyScope::Groups(&groups))?;
     materialize_issue_aliases(transaction, &groups)?;
+    materialize_rekey_aliases(transaction, operation.target)?;
     materialize_occurrences_of_issue(transaction, operation.target)?;
     Ok(ApplyOutcome::Applied)
 }
@@ -1873,7 +1989,10 @@ fn apply_sprint_create(
         )?;
     } else if create_wins {
         transaction.execute(
-            "UPDATE sprints SET project_key=?2,seq=?3,created_at=?4,external_id=?5 WHERE uid=?1",
+            "UPDATE sprints SET project_key=?2,
+                    seq=CASE WHEN EXISTS(SELECT 1 FROM field_clock WHERE entity_uid=?1 AND field='$rekey') THEN seq ELSE ?3 END,
+                    created_at=?4,external_id=?5
+             WHERE uid=?1",
             params![
                 operation.target.to_string(),
                 project_key,
@@ -1887,6 +2006,23 @@ fn apply_sprint_create(
         apply_sprint_field(transaction, operation, field, value, !exists)?;
     }
     materialize_sprint_members(transaction, operation.target)?;
+    Ok(ApplyOutcome::Applied)
+}
+
+/// `sprint.rekey`: the latest renumbering of a sprint gives its number (05 §6.2).
+fn apply_sprint_rekey(transaction: &Transaction<'_>, operation: &Op, seq: u64) -> AppResult<ApplyOutcome> {
+    if has_tombstone(transaction, operation.target)? {
+        return Ok(ApplyOutcome::Applied);
+    }
+    if !row_exists(transaction, "sprints", &operation.target.to_string())? {
+        return Ok(ApplyOutcome::Pending);
+    }
+    if set_clock_if_newer(transaction, operation.target, "$rekey", operation.hlc)? {
+        transaction.execute(
+            "UPDATE sprints SET seq=?2 WHERE uid=?1",
+            params![operation.target.to_string(), u64_to_i64(seq)?],
+        )?;
+    }
     Ok(ApplyOutcome::Applied)
 }
 
@@ -3114,6 +3250,7 @@ fn operation_kind(operation: &Operation) -> &'static str {
         Operation::LinkRemove { .. } => "unlink",
         Operation::SprintCreate { .. } => "sprint.create",
         Operation::SprintSet { .. } => "sprint.set",
+        Operation::SprintRekey { .. } => "sprint.rekey",
         Operation::SprintDelete => "sprint.delete",
         Operation::SprintMemberAdd { .. } => "sprint.member.add",
         Operation::SprintMemberRemove { .. } => "sprint.member.remove",
