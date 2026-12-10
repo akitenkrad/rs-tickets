@@ -254,6 +254,18 @@ fn auto_sync(root: &Path) -> bool {
     !std::env::var_os(NO_AUTO_SYNC).is_some_and(|value| !value.is_empty() && value != "0") && auto_enabled(root)
 }
 
+/// The `origin` URL of a ledger's repository (`store list`), when git and a remote are there.
+pub fn remote_of(root: &Path) -> Option<String> {
+    if !crate::git::available() {
+        return None;
+    }
+    let repo = Repo::new(root);
+    if !repo.is_repository() {
+        return None;
+    }
+    remote_url(&repo).ok().flatten()
+}
+
 fn remote_url(repo: &Repo) -> AppResult<Option<String>> {
     Ok(repo.run(&["remote", "get-url", "origin"])?.ok().map(|url| url.trim().to_owned()))
 }

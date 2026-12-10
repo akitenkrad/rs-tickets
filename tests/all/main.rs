@@ -52,6 +52,7 @@ mod sync_p2_ledger;
 mod sync_p2_origin;
 mod sync_p3_git;
 mod sync_p4_rekey;
+mod sync_p5_stores;
 mod sync_r2_determinism;
 mod sync_r3_review;
 mod sync_sqlite_equivalence;

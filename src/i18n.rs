@@ -1388,3 +1388,113 @@ pub fn sync_status_labels(lang: Lang) -> SyncStatusLabels {
         },
     }
 }
+
+// --- several ledgers (05 §9) ---------------------------------------------------------------
+
+/// How the current ledger was chosen, in words (`store list`, `store which`).
+pub fn store_source(lang: Lang, selection: &crate::store::selection::Selection) -> String {
+    use crate::store::selection::Source;
+    let file = selection.file.as_ref().map(|file| file.display().to_string()).unwrap_or_default();
+    match (lang, selection.source) {
+        (_, Source::DbFlag) => "--db".to_owned(),
+        (_, Source::StoreFlag) => "--store".to_owned(),
+        (Lang::En, Source::Key) => "the ledger name in the key".to_owned(),
+        (Lang::Ja, Source::Key) => "キーに付いた台帳名".to_owned(),
+        (Lang::En, Source::DbEnv) => "the environment variable RS_TICKETS_DB".to_owned(),
+        (Lang::Ja, Source::DbEnv) => "環境変数 RS_TICKETS_DB".to_owned(),
+        (Lang::En, Source::StoreEnv) => "the environment variable RS_TICKETS_STORE".to_owned(),
+        (Lang::Ja, Source::StoreEnv) => "環境変数 RS_TICKETS_STORE".to_owned(),
+        (Lang::En, Source::ProjectFile) => format!("store in {file}"),
+        (Lang::Ja, Source::ProjectFile) => format!("{file} の store"),
+        (Lang::En, Source::Default) => format!("default in {file}"),
+        (Lang::Ja, Source::Default) => format!("{file} の default"),
+        (Lang::En, Source::SingleFile) => "no ledger is named, so the single file in the data directory".to_owned(),
+        (Lang::Ja, Source::SingleFile) => "台帳の指定が無いため，データディレクトリの単一ファイル".to_owned(),
+    }
+}
+
+/// `store which`.
+pub fn store_which(lang: Lang, selection: &crate::store::selection::Selection) -> String {
+    let source = store_source(lang, selection);
+    let database = selection.database.display();
+    match (lang, &selection.store) {
+        (Lang::En, Some(name)) => format!("Ledger: {name}\nDatabase: {database}\nChosen by: {source}"),
+        (Lang::En, None) => format!("Ledger: none (a single file)\nDatabase: {database}\nChosen by: {source}"),
+        (Lang::Ja, Some(name)) => format!("台帳: {name}\nDB: {database}\n決まり方: {source}"),
+        (Lang::Ja, None) => format!("台帳: なし（単一ファイル）\nDB: {database}\n決まり方: {source}"),
+    }
+}
+
+/// The last line of `store list`.
+pub fn store_list_current(lang: Lang, selection: Result<&crate::store::selection::Selection, &str>) -> String {
+    match (lang, selection) {
+        (Lang::En, Ok(selection)) => format!(
+            "Current: {} (chosen by {})",
+            selection
+                .store
+                .clone()
+                .unwrap_or_else(|| format!("the single file {}", selection.database.display())),
+            store_source(lang, selection)
+        ),
+        (Lang::Ja, Ok(selection)) => format!(
+            "現在の台帳: {}（決まり方: {}）",
+            selection
+                .store
+                .clone()
+                .unwrap_or_else(|| format!("単一ファイル {}", selection.database.display())),
+            store_source(lang, selection)
+        ),
+        (Lang::En, Err(error)) => format!("Current: cannot be chosen: {error}"),
+        (Lang::Ja, Err(error)) => format!("現在の台帳: 決められません: {error}"),
+    }
+}
+
+pub fn store_list_empty(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "No ledgers are registered.",
+        Lang::Ja => "登録された台帳はありません．",
+    }
+}
+
+pub fn store_default_word(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "default",
+        Lang::Ja => "既定",
+    }
+}
+
+pub fn store_default_set(lang: Lang, name: &str) -> String {
+    match lang {
+        Lang::En => format!("The default ledger is now {name}"),
+        Lang::Ja => format!("既定の台帳を {name} にしました"),
+    }
+}
+
+pub fn store_removed(lang: Lang, name: &str, path: &str, was_default: bool) -> String {
+    let mut text = match lang {
+        Lang::En => format!("Removed ledger {name} from stores.toml; its directory {path} was not deleted"),
+        Lang::Ja => format!("台帳 {name} の登録を stores.toml から外しました．ディレクトリ {path} は消していません"),
+    };
+    if was_default {
+        text.push_str(match lang {
+            Lang::En => "\nIt was the default ledger; no ledger is the default now",
+            Lang::Ja => "\n既定の台帳だったため，既定の指定も外しました",
+        });
+    }
+    text
+}
+
+/// One line for a ledger that `--all-stores` could not open.
+pub fn all_stores_skipped(lang: Lang, name: &str, error: &str) -> String {
+    match lang {
+        Lang::En => format!("warning: ledger {name} was skipped: {error}"),
+        Lang::Ja => format!("警告: 台帳 {name} を開けないため飛ばしました: {error}"),
+    }
+}
+
+pub fn all_stores_total(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "total",
+        Lang::Ja => "合計",
+    }
+}

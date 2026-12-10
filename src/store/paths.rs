@@ -15,18 +15,10 @@ pub fn database_path(cli_path: Option<&Path>) -> AppResult<PathBuf> {
     Ok(default_data_dir()?.join("tickets.db"))
 }
 
-/// The database a command opens (05 §9.2, the part P2 implements): `--db`, else `--store`
-/// (`<ledger>/local/tickets.db` of the ledger registered under that name), else
-/// `RS_TICKETS_DB`, else the single file in the data directory. `--db` and `--store` together are
-/// an error.
+/// The database a command opens (05 §9.2): see [`super::selection::select`], which also says how
+/// it was chosen.
 pub fn resolve_database(cli_path: Option<&Path>, store: Option<&str>) -> AppResult<PathBuf> {
-    match (cli_path, store) {
-        (Some(_), Some(_)) => Err(AppError::Invalid(
-            "--db and --store cannot be used together: --db names a single file that does not sync".to_owned(),
-        )),
-        (None, Some(name)) => Ok(super::ledger::database_of(&super::ledger::lookup_store(name)?)),
-        (path, None) => database_path(path),
-    }
+    Ok(super::selection::select(cli_path, store, None)?.database)
 }
 
 pub fn default_data_dir() -> AppResult<PathBuf> {

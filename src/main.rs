@@ -8,7 +8,7 @@ use rs_tickets::cli::{Cli, Command, StoreCommand, SyncCommand};
 use rs_tickets::commands;
 use rs_tickets::error::{AppError, AppResult};
 use rs_tickets::i18n::Lang;
-use rs_tickets::store::{Store, git_sync, ledger, paths};
+use rs_tickets::store::{Store, git_sync, ledger, selection};
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -59,17 +59,35 @@ fn requested_output() -> (bool, Lang) {
     (json, if japanese { Lang::Ja } else { Lang::En })
 }
 
-fn execute(cli: Cli) -> AppResult<ExitCode> {
+fn execute(mut cli: Cli) -> AppResult<ExitCode> {
     if let Command::Store(arguments) = &cli.command {
         let output = match &arguments.command {
             StoreCommand::Init { name, from, remote } => {
                 commands::store_init(name, from.as_deref(), remote.as_deref(), &cli.actor, cli.json, cli.lang)?
             }
             StoreCommand::Clone { name, url } => commands::store_clone(name, url, cli.json, cli.lang)?,
+            StoreCommand::List => commands::store_list(selection::select(cli.db.as_deref(), cli.store.as_deref(), None), cli.json, cli.lang)?,
+            StoreCommand::Default { name } => commands::store_default(name, cli.json, cli.lang)?,
+            StoreCommand::Remove { name } => commands::store_remove(name, cli.json, cli.lang)?,
+            StoreCommand::Which => {
+                let chosen = selection::select(cli.db.as_deref(), cli.store.as_deref(), None)?;
+                commands::store_which(&chosen, cli.json, cli.lang)?
+            }
         };
         return print(&output);
     }
-    let path = paths::resolve_database(cli.db.as_deref(), cli.store.as_deref())?;
+    if commands::wants_all_stores(&cli.command) {
+        if cli.db.is_some() || cli.store.is_some() {
+            return Err(AppError::Invalid(
+                "--all-stores reads every registered ledger and cannot be used with --db or --store".to_owned(),
+            ));
+        }
+        return print(&commands::all_stores(&cli.command, cli.json, cli.lang)?);
+    }
+    // A key with a ledger name (`work:TASK-12`) chooses the ledger before the other stages (05 §9.3).
+    let key_store = commands::take_ledger_names(&mut cli.command)?;
+    let chosen = selection::select(cli.db.as_deref(), cli.store.as_deref(), key_store.as_deref())?;
+    let path = chosen.database.clone();
     if let Command::Sync(arguments) = &cli.command {
         match arguments.command {
             None if arguments.background => {
@@ -117,8 +135,8 @@ fn execute(cli: Cli) -> AppResult<ExitCode> {
         writeln!(io::stdout().lock(), "{output}").map_err(AppError::from)?;
         return Ok(if same { ExitCode::SUCCESS } else { ExitCode::from(1) });
     }
-    // How a background sync finds this ledger again.
-    let selector: Vec<OsString> = match &cli.store {
+    // How a background sync finds this ledger again: by its name, whichever stage chose it.
+    let selector: Vec<OsString> = match &chosen.store {
         Some(name) => vec!["--store".into(), name.into()],
         None => vec!["--db".into(), path.clone().into_os_string()],
     };

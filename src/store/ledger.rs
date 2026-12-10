@@ -104,13 +104,83 @@ fn registered_path(document: &toml_edit::DocumentMut, name: &str) -> Option<Stri
     document.get("stores")?.get(name)?.get("path")?.as_str().map(str::to_owned)
 }
 
-/// The directory of the ledger registered as `name` in `stores.toml`.
-pub fn lookup_store(name: &str) -> AppResult<PathBuf> {
-    validate_name(name)?;
+/// A ledger registered in `stores.toml`.
+#[derive(Clone, Debug)]
+pub struct RegisteredStore {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// `stores.toml`: the registered ledgers (in name order) and the default one.
+#[derive(Clone, Debug)]
+pub struct Registry {
+    pub file: PathBuf,
+    pub default: Option<String>,
+    pub stores: Vec<RegisteredStore>,
+}
+
+/// Reads `stores.toml` (05 §9.1). A missing file is an empty registry.
+pub fn read_registry() -> AppResult<Registry> {
     let file = stores_file()?;
     let document = read_stores(&file)?;
-    let path = registered_path(&document, name).ok_or_else(|| AppError::NotFound(format!("ledger {name} in {}", file.display())))?;
-    Ok(expand_home(&path))
+    let default = match document.get("default") {
+        None => None,
+        Some(item) => Some(
+            item.as_str()
+                .ok_or_else(|| AppError::Invalid(format!("{}: default is not a string", file.display())))?
+                .to_owned(),
+        ),
+    };
+    let mut stores = Vec::new();
+    if let Some(item) = document.get("stores") {
+        let table = item
+            .as_table_like()
+            .ok_or_else(|| AppError::Invalid(format!("{}: stores is not a table", file.display())))?;
+        for (name, entry) in table.iter() {
+            let path = entry
+                .get("path")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| AppError::Invalid(format!("{}: stores.{name} has no path", file.display())))?;
+            stores.push(RegisteredStore {
+                name: name.to_owned(),
+                path: expand_home(path),
+            });
+        }
+    }
+    stores.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(Registry { file, default, stores })
+}
+
+/// `store default <name>`: makes a registered ledger the default. The file is replaced
+/// atomically.
+pub fn set_default(name: &str) -> AppResult<Registry> {
+    validate_name(name)?;
+    let file = stores_file()?;
+    let mut document = read_stores(&file)?;
+    if registered_path(&document, name).is_none() {
+        return Err(AppError::Invalid(format!("ledger {name} is not registered in {}", file.display())));
+    }
+    document.insert("default", toml_edit::value(name));
+    write_atomically(&file, document.to_string().as_bytes())?;
+    read_registry()
+}
+
+/// `store remove <name>`: removes the registration, and `default` when it named this ledger. The
+/// ledger's directory is left where it is. Returns the directory and whether it was the default.
+pub fn unregister(name: &str) -> AppResult<(PathBuf, bool)> {
+    validate_name(name)?;
+    let file = stores_file()?;
+    let mut document = read_stores(&file)?;
+    let path = registered_path(&document, name).ok_or_else(|| AppError::Invalid(format!("ledger {name} is not registered in {}", file.display())))?;
+    if let Some(stores) = document.get_mut("stores").and_then(|item| item.as_table_like_mut()) {
+        stores.remove(name);
+    }
+    let was_default = document.get("default").and_then(|value| value.as_str()) == Some(name);
+    if was_default {
+        document.remove("default");
+    }
+    write_atomically(&file, document.to_string().as_bytes())?;
+    Ok((expand_home(&path), was_default))
 }
 
 fn expand_home(path: &str) -> PathBuf {

@@ -6,6 +6,8 @@ use tempfile::TempDir;
 
 use rs_tickets::store::paths::resolve_default_data_dir;
 
+use super::sync_test_env::isolate;
+
 fn binary() -> &'static str {
     env!("CARGO_BIN_EXE_rs-tickets")
 }
@@ -16,11 +18,12 @@ fn run_doctor(db: Option<&Path>, environment_db: Option<&Path>, home: &Path) -> 
         command.arg("--db").arg(db);
     }
     command.args(["--json", "doctor"]);
-    if cfg!(target_os = "windows") {
-        command.env("APPDATA", home);
-    } else {
-        command.env("HOME", home);
-    }
+    // HOME / APPDATA point at `home`, and neither the developer's RS_TICKETS_STORE nor a
+    // .rs-tickets.toml above the checkout can choose another ledger.
+    isolate(&mut command, home);
+    let cwd = home.join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    command.current_dir(cwd);
     match environment_db {
         Some(path) => {
             command.env("RS_TICKETS_DB", path);

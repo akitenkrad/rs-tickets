@@ -142,6 +142,20 @@ pub enum StoreCommand {
         /// git URL of the ledger's repository.
         url: String,
     },
+    /// List the registered ledgers, marking the current one and how it was chosen.
+    List,
+    /// Make a registered ledger the default.
+    Default {
+        /// Ledger name.
+        name: String,
+    },
+    /// Remove a ledger from stores.toml. Its directory is kept.
+    Remove {
+        /// Ledger name.
+        name: String,
+    },
+    /// Show the ledger chosen in the current directory, and why.
+    Which,
 }
 
 /// Without a subcommand, `sync` synchronizes the ledger with its remote: commit, fetch, merge,
@@ -528,6 +542,9 @@ pub struct ListArgs {
     /// Project containing --view; required when the name is not unique.
     #[arg(long, requires = "view")]
     pub project: Option<String>,
+    /// List the issues of every registered ledger, with keys prefixed by the ledger's name.
+    #[arg(long, conflicts_with_all = ["tree", "view"])]
+    pub all_stores: bool,
 }
 
 #[derive(Debug, Args)]
@@ -587,6 +604,9 @@ pub enum ViewCommand {
 pub struct StatsArgs {
     #[arg(long, default_value = "")]
     pub jql: String,
+    /// Count the issues of every registered ledger: per ledger and in total.
+    #[arg(long)]
+    pub all_stores: bool,
 }
 
 #[derive(Debug, Args)]
@@ -594,6 +614,9 @@ pub struct PickArgs {
     pub text: String,
     #[arg(long, default_value_t = 20)]
     pub limit: usize,
+    /// Search every registered ledger, with keys prefixed by the ledger's name.
+    #[arg(long)]
+    pub all_stores: bool,
 }
 
 #[derive(Debug, Args)]

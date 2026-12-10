@@ -134,6 +134,13 @@ pub struct PickIssue {
     pub category: String,
     pub sprint: Option<SprintReference>,
     pub closed_sprints: Vec<i64>,
+    /// What the pick order needs to merge several ledgers (`--all-stores`); not in the output.
+    #[serde(skip)]
+    pub(crate) updated: String,
+    #[serde(skip)]
+    pub(crate) project: String,
+    #[serde(skip)]
+    pub(crate) seq: i64,
 }
 
 #[derive(Clone)]
@@ -401,7 +408,8 @@ impl Store {
     }
 
     pub fn pick_issues(&self, text: &str, limit: usize) -> AppResult<PickView> {
-        let sql = "SELECT i.key, i.summary, i.issue_type, i.status, s.category, i.parent_key, it.hierarchy
+        let sql = "SELECT i.key, i.summary, i.issue_type, i.status, s.category, i.parent_key, it.hierarchy,
+                          i.updated_at, i.project_key, i.seq
                    FROM issues i
                    JOIN issue_types it ON it.project_key = i.project_key AND it.name = i.issue_type
                    JOIN statuses s ON s.project_key = i.project_key AND s.name = i.status
@@ -427,6 +435,9 @@ impl Store {
                         category: row.get(4)?,
                         sprint: None,
                         closed_sprints: Vec::new(),
+                        updated: row.get(7)?,
+                        project: row.get(8)?,
+                        seq: row.get(9)?,
                     },
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, i64>(6)?,
@@ -652,4 +663,138 @@ fn update_latest(latest: &mut Option<String>, candidate: &str) {
     if latest.as_ref().is_none_or(|current| candidate > current.as_str()) {
         *latest = Some(candidate.to_owned());
     }
+}
+
+// --- merging the answers of several ledgers (`--all-stores`, 05 §9.4) -------------------------
+
+/// Merges lists that are each in the order of `jql` into one list in that order. Ties (and fields
+/// that cannot be compared across ledgers, such as a status's position) keep the order of the
+/// inputs: the ledgers in the order given, and each ledger's own order.
+pub fn merge_lists<T>(jql: &str, lists: Vec<(T, Vec<ListIssue>)>) -> AppResult<Vec<(T, ListIssue)>>
+where
+    T: Clone,
+{
+    let orders = query::parse(jql)?.orders;
+    Ok(merge_by(lists, |left, right| compare_listed(&orders, left, right)))
+}
+
+/// Merges pick answers in the pick order: open before done, then the most recently updated, then
+/// project and number.
+pub fn merge_picks<T>(lists: Vec<(T, Vec<PickIssue>)>) -> Vec<(T, PickIssue)>
+where
+    T: Clone,
+{
+    merge_by(lists, |left, right| {
+        (left.category == "done")
+            .cmp(&(right.category == "done"))
+            .then_with(|| right.updated.cmp(&left.updated))
+            .then_with(|| left.project.cmp(&right.project))
+            .then_with(|| left.seq.cmp(&right.seq))
+    })
+}
+
+/// A stable k-way merge: each list is already sorted by `compare`; on a tie the earlier list
+/// goes first.
+fn merge_by<T, I>(lists: Vec<(T, Vec<I>)>, compare: impl Fn(&I, &I) -> std::cmp::Ordering) -> Vec<(T, I)>
+where
+    T: Clone,
+{
+    let mut queues = lists
+        .into_iter()
+        .map(|(label, items)| (label, std::collections::VecDeque::from(items)))
+        .collect::<Vec<_>>();
+    let mut merged = Vec::new();
+    loop {
+        let mut best: Option<usize> = None;
+        for index in 0..queues.len() {
+            let Some(candidate) = queues[index].1.front() else {
+                continue;
+            };
+            let better = match best {
+                None => true,
+                Some(best) => {
+                    let current = queues[best].1.front().expect("the best queue has a head");
+                    compare(candidate, current) == std::cmp::Ordering::Less
+                }
+            };
+            if better {
+                best = Some(index);
+            }
+        }
+        let Some(best) = best else {
+            return merged;
+        };
+        let item = queues[best].1.pop_front().expect("the best queue has a head");
+        merged.push((queues[best].0.clone(), item));
+    }
+}
+
+/// The order `query::compile_order` gives in SQL, for issues of different databases.
+fn compare_listed(orders: &[query::Order], left: &ListIssue, right: &ListIssue) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    fn directed(ordering: Ordering, direction: query::Direction) -> Ordering {
+        match direction {
+            query::Direction::Asc => ordering,
+            query::Direction::Desc => ordering.reverse(),
+        }
+    }
+    // `x IS NULL ASC, x <direction>`: missing values last in either direction.
+    fn nulls_last(left: Option<&str>, right: Option<&str>, direction: query::Direction) -> Ordering {
+        match (left, right) {
+            (Some(left), Some(right)) => directed(left.cmp(right), direction),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        }
+    }
+    fn priority_rank(priority: Option<&str>) -> Option<i32> {
+        match priority? {
+            "Highest" => Some(5),
+            "High" => Some(4),
+            "Medium" => Some(3),
+            "Low" => Some(2),
+            "Lowest" => Some(1),
+            _ => None,
+        }
+    }
+    fn category_rank(category: &str) -> Option<i32> {
+        match category {
+            "new" => Some(0),
+            "indeterminate" => Some(1),
+            "done" => Some(2),
+            _ => None,
+        }
+    }
+
+    let mut ordering = Ordering::Equal;
+    for order in orders {
+        let direction = order.direction;
+        ordering = ordering.then_with(|| match order.field {
+            query::OrderField::Key => directed(left.project.cmp(&right.project).then_with(|| left.seq.cmp(&right.seq)), direction),
+            query::OrderField::Due => nulls_last(left.due.as_deref(), right.due.as_deref(), direction),
+            query::OrderField::Start => nulls_last(left.start.as_deref(), right.start.as_deref(), direction),
+            query::OrderField::Resolved => nulls_last(left.resolved.as_deref(), right.resolved.as_deref(), direction),
+            query::OrderField::Created => directed(left.created.cmp(&right.created), direction),
+            query::OrderField::Updated => directed(left.updated.cmp(&right.updated), direction),
+            query::OrderField::Priority => left.priority.is_none().cmp(&right.priority.is_none()).then_with(|| {
+                // SQL sorts an unknown priority (CASE … END is NULL) first in ascending order.
+                directed(
+                    priority_rank(left.priority.as_deref()).cmp(&priority_rank(right.priority.as_deref())),
+                    direction,
+                )
+            }),
+            // The status's position belongs to its project in one ledger; only the category is compared.
+            query::OrderField::Status => directed(category_rank(&left.category).cmp(&category_rank(&right.category)), direction),
+            // SQLite's LOWER only folds ASCII.
+            query::OrderField::Summary => directed(left.summary.to_ascii_lowercase().cmp(&right.summary.to_ascii_lowercase()), direction),
+            query::OrderField::IssueType => directed(
+                left.issue_type.to_ascii_lowercase().cmp(&right.issue_type.to_ascii_lowercase()),
+                direction,
+            ),
+        });
+    }
+    ordering
+        .then_with(|| left.project.cmp(&right.project))
+        .then_with(|| left.seq.cmp(&right.seq))
 }

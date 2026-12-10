@@ -1,5 +1,9 @@
 //! Application command dispatch.
 
+mod ledgers;
+
+pub use ledgers::{all_stores, store_default, store_list, store_remove, store_which, take_ledger_names, wants_all_stores};
+
 use std::io::{self, Read as _};
 use std::path::Path;
 
