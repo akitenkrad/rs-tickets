@@ -251,6 +251,31 @@ fn concurrent_opens_of_a_v2_database_all_succeed() {
 }
 
 #[test]
+fn an_old_database_locked_past_the_busy_timeout_is_opened_once_the_lock_is_released() {
+    // On a slow disk several commands opening the same old database can keep it locked for longer
+    // than the 5-second busy timeout; opening must wait and try again rather than fail.
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("tickets.db");
+    let holder = Connection::open(&path).unwrap();
+    holder.execute_batch(include_str!("../../src/store/schema_v1.sql")).unwrap();
+    holder.execute_batch(include_str!("../../src/store/schema_v2.sql")).unwrap();
+    holder.pragma_update(None, "user_version", 2).unwrap();
+    holder.pragma_update(None, "journal_mode", "WAL").unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let opener = {
+        let path = path.clone();
+        std::thread::spawn(move || Store::open(&path).map(|_| ()).map_err(|error| error.to_string()))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(6_500));
+    holder.execute_batch("COMMIT").unwrap();
+    drop(holder);
+
+    opener.join().unwrap().unwrap();
+    assert_eq!(user_version(&path), 6);
+}
+
+#[test]
 fn opening_v5_database_migrates_to_v6_and_backfills_sync_metadata_idempotently() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");

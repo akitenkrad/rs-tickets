@@ -68,11 +68,40 @@ impl LedgerNames {
 
 /// Opens a database file, migrating it to the current schema (with a pre-migration backup in
 /// `backups/` next to it).
+///
+/// A database another process holds past the busy timeout (several commands started at once on a
+/// slow disk, one of them migrating) is opened again after a pause, for up to `OPEN_RETRY_FOR` in all.
 pub(crate) fn open_connection(path: &Path) -> AppResult<Connection> {
     let needs_pre_migrate_backup = path.metadata().is_ok_and(|metadata| metadata.len() > 0);
     if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
+    let deadline = std::time::Instant::now() + OPEN_RETRY_FOR;
+    let mut pause = Duration::from_millis(50);
+    loop {
+        match open_connection_once(path, needs_pre_migrate_backup) {
+            Err(error) if is_busy(&error) && std::time::Instant::now() + pause < deadline => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_secs(1));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// How long `open_connection` keeps trying a database that stays locked.
+const OPEN_RETRY_FOR: Duration = Duration::from_secs(60);
+
+/// Whether an error is SQLite's "database is locked" (`SQLITE_BUSY` and its extended codes).
+fn is_busy(error: &AppError) -> bool {
+    matches!(
+        error,
+        AppError::Database(rusqlite::Error::SqliteFailure(failure, _))
+            if failure.code == rusqlite::ErrorCode::DatabaseBusy
+    )
+}
+
+fn open_connection_once(path: &Path, needs_pre_migrate_backup: bool) -> AppResult<Connection> {
     let mut connection = Connection::open(path)?;
     connection.busy_timeout(Duration::from_millis(5_000))?;
     connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
