@@ -133,20 +133,24 @@ More detail, including how the TUI chooses a type for new child issues, is in [P
 
 ## status
 
-Add statuses and change their pinned flag.
+Add and remove statuses and change their pinned flag.
 
 ```text
 rs-tickets status add <KEY> <NAME> --category <new|indeterminate|done> [--pinned] [--position <N>]
 rs-tickets status pin <KEY> <NAME>
 rs-tickets status unpin <KEY> <NAME>
+rs-tickets status remove <KEY> <NAME>
 ```
 
 `<KEY>` is the project key. Without `--position`, the status is placed after the existing ones; `--position` sets the sort position directly and does not renumber other statuses. A pinned status is marked with `▶` in the TUI, sorts first on the sprint screen, and is counted by `stats` as `pinned_open`.
+
+`remove` deletes a status. It is refused (exit status 1, code `invalid`) when the status does not exist, when any issue of the project is in it (archived issues included), when a workflow rule names it as `--from` or `--to`, or when it is the last status of category `new` or `done`. The other statuses keep their positions. Like the other project configuration commands, `remove` is recorded but cannot be undone; add the status again instead. A project created before the operation log (in a database migrated from before schema v6 and not made into a ledger) cannot remove statuses.
 
 ```sh
 rs-tickets status add DEMO "In Review" --category indeterminate
 rs-tickets status add DEMO Today --category indeterminate --pinned
 rs-tickets status unpin DEMO Today
+rs-tickets status remove DEMO "In Review"
 ```
 
 ## workflow

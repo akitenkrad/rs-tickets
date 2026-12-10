@@ -316,6 +316,80 @@ impl Store {
         self.project(&key)
     }
 
+    /// Removes status `name` from the project by writing its status list without it, as one
+    /// `project_config` operation. Refused while an issue (archived ones included) or a workflow
+    /// rule uses the status, or when the project would be left without a `new` or a `done` status.
+    /// The positions of the remaining statuses are kept; only their order matters.
+    pub fn remove_status(&mut self, key: &str, name: &str, actor: &str) -> AppResult<ProjectView> {
+        let key = self.resolve_project_key(key)?;
+        let now = clock::now()?;
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_project(&transaction, &key)?;
+        let Some((name, category)) = status(&transaction, &key, name)? else {
+            return Err(AppError::Invalid(format!("status {name} does not exist in {key}")));
+        };
+        // The status rows of a project that never received its key through the log (one from
+        // before the operation log) are not rebuilt from its status list, so the write would not
+        // remove the row.
+        let managed = transaction
+            .query_row(
+                "SELECT 1 FROM project_values v JOIN projects p ON p.uid = v.entity_uid WHERE p.key = ?1 AND v.field = 'key'",
+                [&key],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !managed {
+            return Err(AppError::Invalid(format!(
+                "project {key} predates the operation log; its statuses cannot be removed"
+            )));
+        }
+        let used: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM issues WHERE project_key = ?1 AND status = ?2",
+            params![key, name],
+            |row| row.get(0),
+        )?;
+        if used > 0 {
+            return Err(AppError::Invalid(format!(
+                "status {name} is used by {used} issue(s) in {key}, archived ones included"
+            )));
+        }
+        let rules: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM transitions WHERE project_key = ?1 AND (from_status = ?2 OR to_status = ?2)",
+            params![key, name],
+            |row| row.get(0),
+        )?;
+        if rules > 0 {
+            return Err(AppError::Invalid(format!(
+                "status {name} is named by {rules} workflow rule(s) in {key}; remove them first (rs-tickets workflow clear)"
+            )));
+        }
+        let mut statuses = statuses_value(&transaction, &key)?;
+        statuses.retain(|status| status.get("name").and_then(Value::as_str) != Some(name.as_str()));
+        if matches!(category.as_str(), "new" | "done")
+            && !statuses
+                .iter()
+                .any(|status| status.get("category").and_then(Value::as_str) == Some(category.as_str()))
+        {
+            return Err(AppError::Invalid(format!(
+                "status {name} is the last status of category {category} in {key}; add another one first"
+            )));
+        }
+        write_project_fields(
+            transaction,
+            self.sink.as_mut(),
+            ProjectCommand {
+                actor,
+                now,
+                kind: "project_config",
+                summary: format!("project remove status {key} {name}"),
+            },
+            &key,
+            BTreeMap::from([("statuses".to_owned(), Value::Array(statuses))]),
+        )?;
+        self.project(&key)
+    }
+
     pub fn pin_status(&mut self, key: &str, name: &str, pinned: bool, actor: &str) -> AppResult<ProjectView> {
         let key = self.resolve_project_key(key)?;
         let now = clock::now()?;

@@ -133,20 +133,24 @@ TUI が子課題の種類をどう選ぶかを含む詳細は，[プロジェク
 
 ## status
 
-ステータスを追加し，固定表示を切り替えます．
+ステータスを追加・削除し，固定表示を切り替えます．
 
 ```text
 rs-tickets status add <KEY> <NAME> --category <new|indeterminate|done> [--pinned] [--position <N>]
 rs-tickets status pin <KEY> <NAME>
 rs-tickets status unpin <KEY> <NAME>
+rs-tickets status remove <KEY> <NAME>
 ```
 
 `<KEY>` はプロジェクトキーです．`--position` を省くと既存のステータスの後に置きます．`--position` は並び位置を直接設定し，他のステータスの位置は振り直しません．固定表示のステータスは TUI で `▶` が付き，スプリント画面で先頭に並び，`stats` の `pinned_open` で数えられます．
+
+`remove` はステータスを削除します．ステータスが存在しないとき，プロジェクトの課題（アーカイブ済みを含む）がそのステータスにあるとき，ワークフローの規則が `--from` か `--to` でそのステータスを指しているとき，カテゴリ `new` または `done` の最後の 1 つであるときは拒否します（終了コード 1，コード `invalid`）．残ったステータスの位置は変えません．他のプロジェクト設定のコマンドと同じく，`remove` は記録されますが取り消せません．戻すときはステータスを追加し直してください．操作ログより前に作られたプロジェクト（schema v6 より前から移行し，台帳にしていないデータベースのもの）ではステータスを削除できません．
 
 ```sh
 rs-tickets status add DEMO "In Review" --category indeterminate
 rs-tickets status add DEMO Today --category indeterminate --pinned
 rs-tickets status unpin DEMO Today
+rs-tickets status remove DEMO "In Review"
 ```
 
 ## workflow

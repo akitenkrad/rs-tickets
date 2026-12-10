@@ -41,6 +41,7 @@ mod sprint_lifecycle;
 mod sprint_membership;
 mod sprint_query;
 mod stats;
+mod status_remove;
 mod support;
 mod sync_convergence;
 mod sync_hlc;

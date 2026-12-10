@@ -324,6 +324,15 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                     Ok(i18n::status_pinned(lang, &key, &name, false))
                 }
             }
+            StatusCommand::Remove { key, name } => {
+                let key = store.resolve_project_key(&key)?;
+                let project = store.remove_status(&key, &name, actor)?;
+                if json {
+                    output::json_line(&project)
+                } else {
+                    Ok(i18n::status_removed(lang, &key, &name))
+                }
+            }
         },
         Command::Workflow(arguments) => match arguments.command {
             WorkflowCommand::Allow { key, to, from, name } => {

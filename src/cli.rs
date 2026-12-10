@@ -825,6 +825,10 @@ pub enum StatusCommand {
         key: String,
         name: String,
     },
+    Remove {
+        key: String,
+        name: String,
+    },
 }
 
 #[derive(Debug, Args)]

@@ -933,6 +933,13 @@ pub fn status_added(lang: Lang, key: &str, name: &str) -> String {
     }
 }
 
+pub fn status_removed(lang: Lang, key: &str, name: &str) -> String {
+    match lang {
+        Lang::En => format!("Removed status {name} from {key}"),
+        Lang::Ja => format!("{key} からステータスを削除しました: {name}"),
+    }
+}
+
 pub fn status_pinned(lang: Lang, key: &str, name: &str, pinned: bool) -> String {
     match (lang, pinned) {
         (Lang::En, true) => format!("Pinned status {name} in {key}"),
