@@ -69,11 +69,13 @@ fn export_restore_export_is_byte_identical_and_preserves_real_values() {
     assert_eq!(report["schema_version"], 6);
     assert_eq!(report["tables"]["issues"], 2);
     let issues = fs::read_to_string(first.join("issues.jsonl")).unwrap();
-    assert!(issues
-        .lines()
-        .next()
-        .unwrap()
-        .starts_with(r#"{"key":"DEMO-1","project_key":"DEMO","seq":1"#));
+    assert!(
+        issues
+            .lines()
+            .next()
+            .unwrap()
+            .starts_with(r#"{"key":"DEMO-1","project_key":"DEMO","seq":1"#)
+    );
     assert!(issues.contains(r#""story_points":1.25"#));
 
     json(&run(&restored, &["restore", first.to_str().unwrap()]));

@@ -5,15 +5,15 @@ use std::fmt;
 use std::process::Command;
 
 use chrono::{DateTime, Duration, Local, SecondsFormat, Utc};
-use rusqlite::{params, OptionalExtension as _, TransactionBehavior};
+use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::clock;
 use crate::error::{AppError, AppResult};
 use crate::markdown::adf::{find_lossy, imported_markdown};
-use crate::store::operations::insert_operation;
 use crate::store::Store;
+use crate::store::operations::insert_operation;
 
 /// A replaceable Jira transport. It returns parsed JSON and never exposes credentials.
 pub trait JiraClient {

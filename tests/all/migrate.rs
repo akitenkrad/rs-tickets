@@ -3,7 +3,7 @@ use std::fs::File;
 use std::path::Path;
 use std::process::Command;
 
-use rs_tickets::store::{ensure_sync_metadata, Store};
+use rs_tickets::store::{Store, ensure_sync_metadata};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -116,13 +116,15 @@ fn opening_v4_database_migrates_to_v6_without_losing_data() {
         "Kept"
     );
     for table in ["recur_rules", "recur_occurrences"] {
-        assert!(connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-                [table],
-                |row| row.get::<_, bool>(0)
-            )
-            .unwrap());
+        assert!(
+            connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                    [table],
+                    |row| row.get::<_, bool>(0)
+                )
+                .unwrap()
+        );
     }
 }
 
