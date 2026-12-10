@@ -904,6 +904,7 @@ fn init_git(root: &Path, name: &str, remote: Option<&str>, replica: &str) -> App
     };
     if let Some(remote) = remote {
         repo.check(&["remote", "add", "origin", remote])?;
+        repo.check(&["config", "http.postBuffer", HTTP_POST_BUFFER])?;
         report.remote = Some(remote.to_owned());
         match repo.run(&["push", "-q", "-u", "origin", "main"])? {
             Ok(_) => {
@@ -938,6 +939,10 @@ pub struct CloneReport {
 /// `<data>/stores/<name>`, builds `local/tickets.db` from the whole log, and registers it. This
 /// machine's replica id is created by its first write in the ledger. A failure removes what was
 /// made.
+/// Large first pushes over HTTPS (the genesis is about 10 MB for a few thousand issues) fail
+/// with "RPC failed; HTTP 400" under git's 1 MiB default, so ledgers raise the buffer.
+const HTTP_POST_BUFFER: &str = "524288000";
+
 pub fn clone(name: &str, url: &str) -> AppResult<CloneReport> {
     validate_name(name)?;
     let started = Instant::now();
@@ -956,6 +961,7 @@ pub fn clone(name: &str, url: &str) -> AppResult<CloneReport> {
     fs::create_dir_all(data.join("stores"))?;
     let result = (|| -> AppResult<CloneReport> {
         crate::git::Repo::clone_into(url, "main", &root)??;
+        crate::git::Repo::new(&root).check(&["config", "http.postBuffer", HTTP_POST_BUFFER])?;
         let info = read_ledger(&root)?;
         fs::create_dir_all(root.join("local"))?;
         let rebuilt = rebuild(&root)?;
