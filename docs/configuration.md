@@ -2,22 +2,26 @@
 
 # Configuration
 
-`rs-tickets` keeps all data in one SQLite file. Optional settings live in a `config.toml` next to that file.
+`rs-tickets` keeps its data in one SQLite file, or in [ledgers](sync.md) that sync through git. Optional settings live in `config.toml` files: next to a single file, and split between the data directory and the ledger for a ledger.
 
 ## Database location
 
-The database is chosen in this order:
+Without ledgers, the database is chosen in this order:
 
 1. `--db PATH`.
 2. The `RS_TICKETS_DB` environment variable.
 3. `$HOME/.local/share/rs-tickets/tickets.db` on Linux and macOS, or `%APPDATA%\rs-tickets\tickets.db` on Windows.
 
+Once ledgers exist, `--store`, keys such as `work:TASK-12`, `RS_TICKETS_STORE`, `.rs-tickets.toml`, and the default in `stores.toml` take part in the choice as well. The full order is in [Which ledger a command uses](sync.md#which-ledger-a-command-uses); `rs-tickets store which` shows the result in the current directory.
+
 The file and its parent directory are created on first use. The default data directory is `$HOME/.local/share/rs-tickets/` on Linux and macOS and `%APPDATA%\rs-tickets\` on Windows. It contains:
 
 ```text
 rs-tickets/
-├── tickets.db        # the database (SQLite, WAL mode)
+├── tickets.db        # the single-file database (SQLite, WAL mode)
 ├── config.toml       # optional settings
+├── stores.toml       # registered ledgers and the default (when ledgers exist)
+├── stores/           # one directory per ledger, see docs/sync.md
 └── backups/          # `backup` output and pre-migration copies
 ```
 
@@ -25,7 +29,7 @@ When the program opens a database with an older schema, it first writes a copy t
 
 ## config.toml
 
-The configuration file is always `config.toml` in the same directory as the selected database. With `--db ./work/tickets.db`, it is `./work/config.toml`. A missing file means every setting has its default. An invalid file, or a value of the wrong type, makes every command that reads it fail with an `invalid` error that names the key.
+For a single file, the configuration file is `config.toml` in the same directory as the database. With `--db ./work/tickets.db`, it is `./work/config.toml`. A ledger splits its configuration into two files; see [Configuration of a ledger](#configuration-of-a-ledger). A missing file means every setting has its default. An invalid file, or a value of the wrong type, makes every command that reads it fail with an `invalid` error that names the key.
 
 All keys are optional:
 
@@ -54,7 +58,49 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 
 Relative paths in `snapshot.path`, `backup.mirrors`, and `render.font` are resolved against the current working directory of the command, not the directory of `config.toml`. Use absolute paths.
 
-The file is read on every command; there is nothing to reload. The only setting the program writes itself is `tui.editor`, from the TUI's settings screen. That write keeps comments, formatting, and unknown sections.
+The file is read on every command; there is nothing to reload. The program writes settings only from the TUI's settings screen (`tui.editor`) and from [`rs-tickets config`](#rs-tickets-config). These writes keep comments, formatting, and unknown sections.
+
+## Configuration of a ledger
+
+In a [ledger](sync.md), settings that belong to the ledger on this machine and settings that do not depend on the ledger are kept apart:
+
+| File | Shared through git | Holds |
+|---|:---:|---|
+| `<data directory>/config.toml` | no | `[tui]`, `[render]`, `[obsidian]`: the same for every ledger |
+| `<ledger>/local/config.toml` | no | `[snapshot]`, `[backup]`, `[sync]` of this ledger on this machine |
+| `<data directory>/stores.toml` | no | the registered ledgers and the default (see [Managing ledgers](sync.md#managing-ledgers)) |
+| `<ledger>/ledger.toml` | yes | the ledger's id, name, and format version; written by `store init` |
+
+For a ledger, `[snapshot]` and `[backup]` in the data directory's `config.toml` are not read, and `[tui]`, `[render]`, and `[obsidian]` in the ledger's `local/config.toml` are not read. For a single file, one `config.toml` beside it holds every section; `[sync]` has no meaning there.
+
+`[sync]` keys:
+
+| Key | Type | Used by | Default |
+|---|---|---|---|
+| `sync.auto` | boolean | Whether writes, creates, and the TUI start a background sync | `true` |
+| `sync.tui_fetch_minutes` | integer | Minutes between the TUI's background syncs; `0` turns them off | `5` |
+| `sync.create_fetch_timeout_ms` | integer | Upper bound in milliseconds of the fetch before creating an issue or sprint | `3000` |
+
+They are described in [Synchronization](sync.md#settings).
+
+## rs-tickets config
+
+`rs-tickets config` reads and changes settings of the configuration file that the current ledger or single file uses, without opening the database:
+
+```text
+rs-tickets config get <KEY>
+rs-tickets config set <KEY> <VALUE>
+rs-tickets config unset <KEY>
+```
+
+| Key | Value | Where it is written |
+|---|---|---|
+| `snapshot.path` | a non-empty path | the ledger's `local/config.toml`, or the `config.toml` beside a single file |
+| `sync.auto` | `true` or `false` | the ledger's `local/config.toml` (ledgers only) |
+| `sync.tui_fetch_minutes` | a whole number, 0 or more | the ledger's `local/config.toml` (ledgers only) |
+| `sync.create_fetch_timeout_ms` | a whole number, 0 or more | the ledger's `local/config.toml` (ledgers only) |
+
+Every command prints the key, its value, and the file, for example `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`. A key that is not set is shown as `(not set)` (`null` in JSON, `rs-tickets.config/v1`); its default then applies. `unset` removes the key. Other keys, such as `tui.editor` or `backup.mirrors`, are edited in the file itself. A `sync.*` key on a single file is an error. The ledger is chosen as for any other command, so `rs-tickets --store work config set sync.auto false` changes the ledger `work`.
 
 ### tui
 
@@ -75,7 +121,7 @@ The settings screen of the TUI (`4`) edits `[tui] editor`. It refuses a program 
 
 ### snapshot
 
-`path` is where the dashboard snapshot (`rs-tickets.snapshot/v1`, see the [JSON output contract](json.md)) is written. When it is set, every successful command that changes the database, and every write from the TUI, rewrites the snapshot. The file is written to a temporary file in the same directory and renamed into place. The directory must exist. A failure is reported as a warning and does not undo the change.
+`path` is where the dashboard snapshot (`rs-tickets.snapshot/v1`, see the [JSON output contract](json.md)) is written. When it is set, every successful command that changes the database, and every write from the TUI, rewrites the snapshot. In a ledger, `path` is read from the ledger's `local/config.toml`, so every ledger writes its own snapshot, a machine without `path` writes none, and a sync that imported or renumbered anything rewrites it too. The file is written to a temporary file in the same directory and renamed into place. The directory must exist. A failure is reported as a warning and does not undo the change.
 
 ### backup
 
@@ -91,7 +137,13 @@ Retention, applied to the backup directory and to each mirror, keeps:
 
 Only files named `tickets-YYYYMMDD.db` and directories named `jsonl-YYYYMMDD` are considered; anything else in the directory is left alone. A second backup on the same day replaces that day's files.
 
-The backup directory itself is set with `backup --dir`; without it, the directory is `backups/` under the platform data directory, even when `--db` points elsewhere.
+The backup directory itself is set with `backup --dir`. Without it, a ledger uses its own `local/backups/`, and a single file uses `backups/` under the platform data directory, even when `--db` points elsewhere. In a ledger, `mirrors` is read from the ledger's `local/config.toml`. The file names do not include the ledger's name, so give each ledger mirror directories of its own:
+
+```toml
+# ~/.local/share/rs-tickets/stores/personal/local/config.toml
+[backup]
+mirrors = ["/Volumes/backup/rs-tickets-backups/personal"]
+```
 
 ### render
 
@@ -132,7 +184,9 @@ schtasks /Create /SC DAILY /ST 06:00 /TN "rs-tickets recur" /TR "rs-tickets --db
 
 | Variable | Meaning |
 |---|---|
-| `RS_TICKETS_DB` | Database path when `--db` is not given. |
+| `RS_TICKETS_DB` | Path of a single-file database when neither `--db`, `--store`, nor a key with a ledger name is given. |
+| `RS_TICKETS_STORE` | Name of the ledger to use when the command line names none and `RS_TICKETS_DB` is unset. See [Which ledger a command uses](sync.md#which-ledger-a-command-uses). |
+| `RS_TICKETS_NO_AUTO_SYNC` | When set to anything but empty or `0`, writes, creates, and the TUI start no background sync, as with `[sync] auto = false`. |
 | `HOME` | Base of the default database path and default backup directory on Linux and macOS. |
 | `APPDATA` | Base of the default database path and default backup directory on Windows. |
 | `WINDIR` | Base of the Windows font candidates; defaults to `C:\Windows`. |
@@ -155,3 +209,5 @@ opener = ""
 ```
 
 `vault_name` builds wikilink URIs. `vault_path` enables recursive frontmatter lookup and expands `~`. The shown `frontmatter_keys` and `exclude` values are the defaults. Directories whose names start with `.` are always skipped, independently of `exclude`. An empty `opener` uses the platform default: `open` on macOS, `xdg-open` on Linux and `explorer` on Windows. The opener is started directly, never through a shell, and only plain `obsidian://` URIs without whitespace, control characters or quotes are passed to it. `RS_TICKETS_OPENER` overrides it and receives the URI as one argument. Without this section, existing `obsidian://` description links can still open; wikilinks are displayed without an openable URI.
+
+With ledgers, a frontmatter value such as `TASK-12` names an issue of the default ledger (a single file also reads such values), and `work:TASK-12` names an issue of the ledger `work`. Each ledger shows only the notes that name its own issues.

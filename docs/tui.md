@@ -2,7 +2,7 @@
 
 # Terminal UI
 
-Start the interactive browser like any other command. It uses the same database selection (`--db`, `RS_TICKETS_DB`, or the default path):
+Start the interactive browser like any other command. It uses the same database selection as other commands (`--db`, `--store`, `RS_TICKETS_DB`, `RS_TICKETS_STORE`, `.rs-tickets.toml`, the default ledger, or the default path; see [Which ledger a command uses](sync.md#which-ledger-a-command-uses)):
 
 ```sh
 rs-tickets tui
@@ -38,6 +38,8 @@ These work on the Issues, Sprint, WBS, and Settings screens when no dialog is op
 | `1` `2` `3` `4` | Show Issues, Sprint, WBS, or Settings |
 | `Tab` | Next screen (Issues → Sprint → WBS → Settings → Issues) |
 | `u` | Confirm and undo the newest undoable operation |
+| `L` | Choose a ledger, or the view of every ledger (see [Ledgers](#ledgers)) |
+| `A` | Show the issues of every ledger, or return to the current ledger |
 | `?` | Show key help; `Esc` or `q` closes it |
 | `r` | Reload now (not on Settings) |
 | `q` | Quit |
@@ -226,13 +228,30 @@ rs-tickets render burndown 1 --out burndown.png --width 960
 font = "/path/to/font.ttc"
 ```
 
+## Ledgers
+
+When [ledgers](sync.md) are registered, the TUI opens the ledger chosen as for any other command and can switch between them. With a single file, `L` and `A` only report that there are no ledgers.
+
+**Switching (`L`).** A list of the registered ledgers, the default marked `(default)` and the shown one `*`, followed by "All ledgers". `↑` `↓` select and `Enter` opens. The ledger opens with its own `[tui] default_jql` or default query, and the filters, sort, and view of the previous ledger are reset.
+
+**Every ledger (`A`).** The Issues screen lists the unfinished issues of every ledger as a tree, with keys such as `work:TASK-12`. In this view:
+
+- `x` shows or hides completed issues, and `Z` opens every branch.
+- `Enter`, `s`, `d`, `m`, and `O` act on the selected issue in its own ledger, so changes are written there.
+- Query, filter, sort, saved views, backlog, creating issues, and `u` are not available; the status line says so. Press `A` again to leave the view.
+- Moving to the Sprint, Planning, WBS, or Settings screen leaves the view, since those screens show one ledger.
+
+**Sync.** Writes from the TUI are committed and start a background sync, as on the command line, and creating an issue or sprint fetches first. The TUI also starts a background sync of the ledgers it shows when it opens and then every `[sync] tui_fetch_minutes` (5 minutes by default; `0` turns the periodic sync off). When a sync imports something, the revision check below reloads the screen. See [Synchronization](sync.md#synchronization).
+
+**Status line.** In a ledger, the right end of the status line shows the ledger's name (or "all ledgers"), the number of commits not yet pushed (`unpushed N`) when the ledger has a remote, and `sync failing` while the last sync failed. It is refreshed every 30 seconds.
+
 ## Marks and refresh
 
 `!` marks an overdue issue, `*` an issue due today, and `▶` beside a status a pinned status. These marks remain meaningful without color. Branch rows use `▶` and `▼`; leaf rows use `·`.
 
-Every two seconds, the TUI checks only the monotonic event/operation revision in the database. It reloads after that revision changes, for example after a CLI command in another terminal, and keeps the selected issue and the open branches. `r` reloads immediately.
+Every two seconds, the TUI checks only the monotonic event/operation revision in the database (of every ledger shown, in the view of every ledger). It reloads after that revision changes, for example after a CLI command in another terminal, and keeps the selected issue and the open branches. `r` reloads immediately.
 
-All writes use the same operations as the CLI, record the actor `tui`, and pass the displayed issue version. If the issue changed elsewhere in the meantime, the TUI reports it and reloads the issue instead of writing. A successful write also writes the configured snapshot; a snapshot failure appears as a warning and does not undo the change.
+All writes use the same operations as the CLI, record the actor `tui`, and pass the displayed issue version. If the issue changed elsewhere in the meantime, the TUI reports it and reloads the issue instead of writing. A successful write also writes the configured snapshot; a snapshot failure appears as a warning and does not undo the change. In a ledger, a write is then committed and a background sync is started.
 
 ## Sprint planning
 

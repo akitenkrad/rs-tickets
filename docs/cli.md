@@ -4,7 +4,7 @@
 
 This page describes every command listed by `rs-tickets --help`. Output schemas for `--json` are defined in the [JSON output contract](json.md) and are not repeated here. Queries passed to `--jql` use the language described in [Query language](query.md).
 
-The examples use a project with the key `DEMO`. They omit `--db`, so they act on the default database; add `--db PATH` to work on another file.
+The examples use a project with the key `DEMO`. They omit `--db` and `--store`, so they act on the default database or ledger; add `--db PATH` to work on another file, or `--store NAME` to work in another [ledger](sync.md).
 
 ## Contents
 
@@ -18,6 +18,7 @@ The examples use a project with the key `DEMO`. They omit `--db`, so they act on
 - Sprints: [`sprint`](#sprint)
 - Data: [`export`](#export), [`restore`](#restore), [`backup`](#backup), [`import`](#import), [`snapshot`](#snapshot), [`doctor`](#doctor)
 - Interactive and charts: [`tui`](#tui), [`render`](#render)
+- Ledgers and sync: [`store`](#store), [`sync`](#sync), [`config`](#config)
 
 ## Global options
 
@@ -25,14 +26,17 @@ Global options may be written before or after the command name.
 
 | Option | Meaning |
 |---|---|
-| `--db <DB>` | SQLite database path. Overrides `RS_TICKETS_DB`. Without either, `$HOME/.local/share/rs-tickets/tickets.db` is used on Linux and macOS, or `%APPDATA%\rs-tickets\tickets.db` on Windows. The file and its parent directory are created if missing. |
+| `--db <DB>` | SQLite database path: a single file that does not sync. Overrides every other way of choosing the database. Without any of them, `$HOME/.local/share/rs-tickets/tickets.db` is used on Linux and macOS, or `%APPDATA%\rs-tickets\tickets.db` on Windows. The file and its parent directory are created if missing. Cannot be combined with `--store`. |
+| `--store <STORE>` | Ledger to open, by its name in `stores.toml`. Overrides `RS_TICKETS_DB`, `RS_TICKETS_STORE`, `.rs-tickets.toml`, and the default ledger. See [Which ledger a command uses](sync.md#which-ledger-a-command-uses). |
 | `--json` | Print one compact JSON object on standard output instead of human-readable text. Errors become JSON on standard error. |
 | `--lang <LANG>` | Language of human-readable output and error messages: `en` (default) or `ja`. |
 | `--actor <ACTOR>` | Name recorded in the history of write operations. Default `cli`. The TUI always records `tui`. |
 | `-h`, `--help` | Print help for the command. |
 | `-V`, `--version` | Print the version. |
 
-The database path also decides where `config.toml` is read: it is the file next to the database. See [Configuration](configuration.md).
+The database path also decides where `config.toml` is read: for a single file, it is the file next to the database; for a ledger, it is split between the data directory and the ledger. See [Configuration](configuration.md). `rs-tickets store which` shows which ledger or file the current directory uses.
+
+In a ledger, every successful write is also committed to the ledger's git repository and a background sync is started; see [Synchronization](sync.md#synchronization). While syncing keeps failing, every command prints one warning line on standard error.
 
 After every successful command that changes the database, `rs-tickets` writes the configured dashboard snapshot, if `[snapshot] path` is set. A snapshot failure is printed as a warning on standard error and does not undo the change or alter the exit status.
 
@@ -88,6 +92,10 @@ Read the current version from `show --json` (`version`) and retry with it.
 **Required fields.** A project can require fields per issue type. The field names are `due_date`, `start_date`, `priority`, `story_points`, and `description`. A new project requires nothing. When a field is required, `create` refuses an issue without it, and `edit` refuses to clear it; `edit` does not reject an issue that was already missing the field before the edit. Missing fields are reported with the `missing_fields` code in the order listed above. The current settings appear as `required_fields` in `project show --json`, for example `[{"type":"Task","field":"due_date"}]`.
 
 **Aliases after a rename.** `project rename` keeps the former project key and every former issue key as aliases. Commands that take a project or issue key accept them, and so do the `project`, `key`, and `parent` query fields. Output always shows the current key. See [Projects, keys, and issue types](projects.md).
+
+**Keys with a ledger name.** Every issue key argument may be written as `work:TASK-12`: the key `TASK-12` in the ledger `work`, which also selects that ledger. One command cannot name keys of two ledgers. See [Keys with a ledger name](sync.md#keys-with-a-ledger-name).
+
+**Provisional keys.** When two machines created issues with the same number, one of them is shown as `TASK-12~7Q2C` until it is renumbered; that key, and the old key after renumbering, can be used like any other. See [Renumbered keys and sprints](sync.md#renumbered-keys-and-sprints).
 
 **Text arguments from files.** `--description-file` and `--body-file` read a file; the value `-` reads standard input.
 
@@ -177,7 +185,7 @@ rs-tickets undo --list [--limit N]
 
 Without an ID, `undo` selects the newest operation that is undoable and has not already been undone. Without `--yes`, it prints the operation and affected issue/sprint counts and changes nothing. `--list` shows the id, local time, actor, summary, and undone/undoable state. Project and issue-type administration, imports, and undo operations are recorded but cannot be undone.
 
-Undo is refused with exit status 2 if a later operation changed any of the same issues, sprints, or saved view; undo the named blocking operation first. Legacy events recorded before schema v3 are not offered. An undo increases affected issue versions and updates their timestamps, and the configured dashboard snapshot is written after a successful undo.
+Undo is refused with exit status 2 if a later operation changed any of the same issues, sprints, or saved view; undo the named blocking operation first. Legacy events recorded before schema v3 are not offered, and operations recorded before the schema v6 migration are listed as not undoable. In a ledger, undo appends the inverse operations as a new write, which syncs like any other; undoing an issue creation archives the issue. An undo increases affected issue versions and updates their timestamps, and the configured dashboard snapshot is written after a successful undo.
 
 ```sh
 rs-tickets undo
@@ -314,7 +322,7 @@ rs-tickets unlink DEMO-4 --blocks DEMO-2
 List issues that match a query.
 
 ```text
-rs-tickets list [--jql <QUERY>] [--view <NAME> [--project <PROJECT>]] [--tree] [--limit <N>] [--include-archived]
+rs-tickets list [--jql <QUERY>] [--view <NAME> [--project <PROJECT>]] [--tree] [--limit <N>] [--include-archived] [--all-stores]
 ```
 
 - Without `--jql`, every issue is listed in key order.
@@ -322,6 +330,7 @@ rs-tickets list [--jql <QUERY>] [--view <NAME> [--project <PROJECT>]] [--tree] [
 - `--limit` caps the number of issues; the JSON `total` still counts every match.
 - Archived issues are excluded unless `--include-archived` is given. Issues become archived only through the Jira import.
 - `--view NAME` applies a saved view. Without `--project`, the name must be unique across projects. When `--jql` is also present, its filter is combined with the view using `AND`; a saved sort remains authoritative.
+- `--all-stores` lists the issues of every registered ledger, with keys prefixed by the ledger's name. The lists are merged before `--limit` applies; in JSON, each issue gets a `store` field. It cannot be combined with `--db` or `--store`. See [Reading across ledgers](sync.md#reading-across-ledgers).
 
 ```sh
 rs-tickets list --jql "project = DEMO AND statusCategory != Done ORDER BY due"
@@ -353,10 +362,10 @@ rs-tickets list --view "Urgent backlog" --project DEMO
 Count issues that match a query.
 
 ```text
-rs-tickets stats [--jql <QUERY>]
+rs-tickets stats [--jql <QUERY>] [--all-stores]
 ```
 
-Prints the number of matching issues per status category (`by_category`). Two further counts consider only unfinished issues below hierarchy level 1 (tasks, bugs, subtasks): `pinned_open` counts those in a pinned status, and `due_open` counts those that are overdue or due today.
+Prints the number of matching issues per status category (`by_category`). Two further counts consider only unfinished issues below hierarchy level 1 (tasks, bugs, subtasks): `pinned_open` counts those in a pinned status, and `due_open` counts those that are overdue or due today. With `--all-stores`, the counts are printed per ledger and in total (`rs-tickets.stats-all-stores/v1` in JSON).
 
 ```sh
 rs-tickets stats --jql "project = DEMO"
@@ -367,10 +376,10 @@ rs-tickets stats --jql "project = DEMO"
 Find issues quickly by key prefix or summary text.
 
 ```text
-rs-tickets pick <TEXT> [--limit <N>]
+rs-tickets pick <TEXT> [--limit <N>] [--all-stores]
 ```
 
-Matches issues whose key (or a former key) starts with `TEXT`, or whose summary contains it, case-insensitively. Unfinished issues come first, then the most recently updated. The default limit is 20. Archived issues are excluded.
+Matches issues whose key (or a former key) starts with `TEXT`, or whose summary contains it, case-insensitively. Unfinished issues come first, then the most recently updated. The default limit is 20. Archived issues are excluded. `--all-stores` searches every registered ledger and prefixes keys with the ledger's name.
 
 ```sh
 rs-tickets pick DEMO-
@@ -475,7 +484,7 @@ Load an export into an empty database.
 rs-tickets restore <DIRECTORY>
 ```
 
-The target database must contain no user data; otherwise the command fails with `restore requires an empty database`.
+The target database must contain no user data; otherwise the command fails with `restore requires an empty database`. `restore` is refused in a ledger, because it writes outside the operation log; restore into a single file with `--db`.
 
 ```sh
 rs-tickets --db restored.db restore export
@@ -489,7 +498,7 @@ Write a dated online backup and a JSON Lines export, then apply retention.
 rs-tickets backup [--dir <DIR>]
 ```
 
-Each run writes `tickets-YYYYMMDD.db` and `jsonl-YYYYMMDD/` into the directory, replacing the files of the same day. Without `--dir`, it uses `backups/` under the platform data directory, whichever database is selected. Retention keeps the 14 most recent dates and the earliest date of each of the 12 most recent months, and deletes only files with these names. Mirrors configured in `config.toml` receive a copy; see [Configuration](configuration.md#backup).
+Each run writes `tickets-YYYYMMDD.db` and `jsonl-YYYYMMDD/` into the directory, replacing the files of the same day. Without `--dir`, it uses the ledger's `local/backups/` in a ledger, and `backups/` under the platform data directory for a single file (wherever `--db` points). Retention keeps the 14 most recent dates and the earliest date of each of the 12 most recent months, and deletes only files with these names. Mirrors configured in `config.toml` receive a copy; see [Configuration](configuration.md#backup). In a ledger, mirrors are read from its `local/config.toml`; since the file names do not include the ledger's name, point each ledger's mirrors at a directory of its own.
 
 ```sh
 rs-tickets --json backup --dir backups
@@ -505,7 +514,7 @@ rs-tickets import jira --site <SITE> --project <PROJECT> [--phase <fetch|convert
 rs-tickets import verify --site <SITE> --project <PROJECT>
 ```
 
-Credentials, the fetch/convert phases, conflict handling, and verification are described in [Jira import, export, and backup](import.md). Jira network support is disabled by default; enable it with `cargo install rs-tickets --features jira-import`. Without the feature, the command remains available and `--phase convert` still converts already-fetched data, while fetch, `--phase all`, and verify print the installation instruction.
+Credentials, the fetch/convert phases, conflict handling, and verification are described in [Jira import, export, and backup](import.md). Jira network support is disabled by default; enable it with `cargo install rs-tickets --features jira-import`. Without the feature, the command remains available and `--phase convert` still converts already-fetched data, while fetch, `--phase all`, and verify print the installation instruction. `import jira` is refused in a ledger (except `--phase convert --dry-run`); import into a single file with `--db`.
 
 ## snapshot
 
@@ -515,7 +524,7 @@ Write the dashboard snapshot (`rs-tickets.snapshot/v1`).
 rs-tickets snapshot [--out <PATH>]
 ```
 
-Without `--out`, the path comes from `[snapshot] path` in `config.toml`; if neither is set, the command fails. The file is written to a temporary file in the same directory and renamed into place. The directory must already exist.
+Without `--out`, the path comes from `[snapshot] path` in `config.toml` (for a ledger, its `local/config.toml`); if neither is set, the command fails. A snapshot written from a ledger records the ledger's name in `store`. The file is written to a temporary file in the same directory and renamed into place. The directory must already exist.
 
 ```sh
 rs-tickets snapshot --out snap.json
@@ -537,7 +546,7 @@ integrity: ok
 foreign key violations: 0
 ```
 
-Opening a database whose schema is older than the program migrates it, after writing a copy to `backups/pre-migrate-v<N>-<time>.db` next to the database. A database with a newer schema is refused.
+Opening a database whose schema is older than the program migrates it, after writing a copy to `backups/pre-migrate-v<N>-<time>.db` next to the database. A database with a newer schema is refused. When present, `doctor` also reports operations of the log that failed when they were applied again and were set aside, and numbers or names that should be unique but are shared, such as two issues with one number while one waits to be renumbered.
 
 ## tui
 
@@ -566,6 +575,79 @@ rs-tickets render burndown <SPRINT_ID> --out <PATH> [--width <PX>]
 ```sh
 rs-tickets render wbs --out charts/wbs.png --jql "project = DEMO" --all --width 1200
 rs-tickets render burndown 1 --out charts/burndown.png
+```
+
+## store
+
+Create, get, and manage ledgers.
+
+```text
+rs-tickets store init <NAME> [--from <DB>] [--remote <URL>]
+rs-tickets store clone <NAME> <URL>
+rs-tickets store list
+rs-tickets store default <NAME>
+rs-tickets store remove <NAME>
+rs-tickets store which
+```
+
+| Subcommand | What it does |
+|---|---|
+| `init` | Creates a ledger at `<data directory>/stores/<NAME>` as a git repository and registers it. `--from` makes the whole state of an existing database (which is only read) the ledger's genesis; `--remote` adds `origin` and pushes the first commit. |
+| `clone` | Clones a ledger from its remote, builds its database, and registers it. Requires git. |
+| `list` | Lists the registered ledgers, marking with `*` the one the current directory uses and saying how it was chosen. |
+| `default` | Makes a registered ledger the default. |
+| `remove` | Removes a ledger from `stores.toml`. Its directory is kept. |
+| `which` | Shows the ledger or file chosen in the current directory, and why, without opening it. |
+
+Names match `[a-z][a-z0-9-]*`. `init` and `clone` do not change the default. Details and a migration walkthrough are in [Ledgers and git sync](sync.md).
+
+```sh
+rs-tickets store init personal --from ~/.local/share/rs-tickets/tickets.db --remote git@github.com:me/tickets.git
+rs-tickets store default personal
+rs-tickets store which
+```
+
+## sync
+
+Synchronize the current ledger through git, or check or rebuild its database.
+
+```text
+rs-tickets sync
+rs-tickets sync status
+rs-tickets sync verify
+rs-tickets sync rebuild
+```
+
+| Subcommand | What it does |
+|---|---|
+| (none) | Commits leftover writes, fetches, merges, applies other machines' operations, renumbers what this machine has to, and pushes, retrying from the fetch up to three pushes. Reports `busy` when another sync of the ledger is running. Without a remote it only commits. |
+| `status` | Shows the remote, unpushed commits, the last success and failure, recent renumberings, and the known replicas. |
+| `verify` | Rebuilds a temporary database from the operation log and compares it with the local one. Exit status 1 when they differ. |
+| `rebuild` | Replaces the local database with one rebuilt from the operation log, keeping the old one in `local/backups/`. |
+
+These commands need a ledger: `--db` and `RS_TICKETS_DB` name a single file, which does not sync. See [Synchronization](sync.md#synchronization).
+
+```sh
+rs-tickets sync
+rs-tickets --store work sync status
+```
+
+## config
+
+Read or change a setting of the configuration file of the current ledger or single file.
+
+```text
+rs-tickets config get <KEY>
+rs-tickets config set <KEY> <VALUE>
+rs-tickets config unset <KEY>
+```
+
+The keys are `snapshot.path`, `sync.auto`, `sync.tui_fetch_minutes`, and `sync.create_fetch_timeout_ms`; the `sync.*` keys exist only in a ledger. In a ledger, they are written to its `local/config.toml`. See [`rs-tickets config`](configuration.md#rs-tickets-config).
+
+```sh
+rs-tickets config set snapshot.path ~/dashboard/rs-tickets.snapshot.json
+rs-tickets --store work config set sync.auto false
+rs-tickets config get sync.tui_fetch_minutes
 ```
 
 ## Sprint velocity

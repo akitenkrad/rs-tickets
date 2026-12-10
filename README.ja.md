@@ -4,7 +4,7 @@
 
 # rs-tickets
 
-`rs-tickets` は，端末で使うローカルファーストの課題管理ツールです．プロジェクト・課題・スプリントとその変更履歴は，利用者が所有する1個の SQLite ファイルに保存され，サーバーもアカウントも要りません．操作には，安定した JSON 出力を備えたスクリプト向けのコマンドライン，JQL に似た検索言語，そして課題ツリー・スプリントボード・WBS ガントチャートを持つ対話的な端末 UI を使います．
+`rs-tickets` は，端末で使うローカルファーストの課題管理ツールです．プロジェクト・課題・スプリントとその変更履歴は，利用者が所有する1個の SQLite ファイルに保存され，サーバーもアカウントも要りません．同じチケットを複数のマシンで使うときは，利用者が選んだ git リポジトリで同期する台帳に置きます．操作には，安定した JSON 出力を備えたスクリプト向けのコマンドライン，JQL に似た検索言語，そして課題ツリー・スプリントボード・WBS ガントチャートを持つ対話的な端末 UI を使います．
 
 ## 主な機能
 
@@ -20,6 +20,7 @@
 - CLI（`undo`）と TUI（`u`）から使える，競合検査付きのトランザクション取消
 - スクリプト向けの安定した JSON 出力（`--json`）と終了コード
 - 世代管理とミラーを備えたオンラインバックアップ，決定的な JSON Lines の書き出しと復元，ダッシュボード用スナップショット
+- git で同期する台帳（任意）．macOS・Linux・Windows で使え，マージの衝突が起きず，オフラインでも書ける．互いに独立した台帳を複数並べて持てる
 - 英語と日本語の表示（`--lang ja`），`jira-import` フィーチャーで任意に有効化できる Jira Cloud からの取り込み
 
 ## インストール
@@ -40,7 +41,7 @@ cargo install rs-tickets --locked --features jira-import
 
 ## クイックスタート
 
-DB は初回の実行時に，Linux と macOS では `$HOME/.local/share/rs-tickets/tickets.db`，Windows では `%APPDATA%\rs-tickets\tickets.db` に作られます．別のファイルを使うときは `--db PATH` を付けます．
+DB は初回の実行時に，Linux と macOS では `$HOME/.local/share/rs-tickets/tickets.db`，Windows では `%APPDATA%\rs-tickets\tickets.db` に作られます．別のファイルを使うときは `--db PATH` を付けます．マシン間で同期するときは[台帳と git 同期](docs/sync.ja.md)を参照してください．
 
 ```sh
 rs-tickets project create DEMO --name "Demo"
@@ -56,6 +57,7 @@ rs-tickets tui
 - [検索言語](docs/query.ja.md)
 - [端末 UI](docs/tui.ja.md)
 - [設定](docs/configuration.ja.md)
+- [台帳と git 同期](docs/sync.ja.md)
 - [プロジェクト，キー，課題の種類](docs/projects.ja.md)
 - [Jira の取り込み・書き出し・バックアップ](docs/import.ja.md)
 - [JSON 出力契約](docs/json.ja.md)

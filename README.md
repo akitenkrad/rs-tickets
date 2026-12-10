@@ -4,7 +4,7 @@
 
 # rs-tickets
 
-`rs-tickets` is a local-first issue tracker for the terminal. Projects, issues, sprints, and their full history live in a single SQLite file that you own; there is no server and no account. You work with it through a scriptable command-line interface with stable JSON output, a JQL-like query language, and an interactive terminal UI with an issue tree, a sprint board, and a WBS Gantt chart.
+`rs-tickets` is a local-first issue tracker for the terminal. Projects, issues, sprints, and their full history live in a single SQLite file that you own; there is no server and no account. To use the same tickets on several machines, keep them in a ledger that syncs through a git repository you choose. You work with it through a scriptable command-line interface with stable JSON output, a JQL-like query language, and an interactive terminal UI with an issue tree, a sprint board, and a WBS Gantt chart.
 
 ## Features
 
@@ -20,6 +20,7 @@
 - Transactional undo from the CLI (`undo`) and TUI (`u`), with conflict detection
 - Stable JSON output (`--json`) and exit statuses for scripts
 - Online backups with retention and mirrors, deterministic JSON Lines export and restore, and dashboard snapshots
+- Optional ledgers that sync through git across macOS, Linux, and Windows, without merge conflicts and usable offline, with several independent ledgers side by side
 - English and Japanese output (`--lang ja`) and optional Jira Cloud import through the `jira-import` feature
 
 ## Install
@@ -40,7 +41,7 @@ cargo install rs-tickets --locked --features jira-import
 
 ## Quick start
 
-The database is created on first use at `$HOME/.local/share/rs-tickets/tickets.db` on Linux and macOS, or `%APPDATA%\rs-tickets\tickets.db` on Windows. Pass `--db PATH` to use another file.
+The database is created on first use at `$HOME/.local/share/rs-tickets/tickets.db` on Linux and macOS, or `%APPDATA%\rs-tickets\tickets.db` on Windows. Pass `--db PATH` to use another file. To sync between machines, see [Ledgers and git sync](docs/sync.md).
 
 ```sh
 rs-tickets project create DEMO --name "Demo"
@@ -56,6 +57,7 @@ rs-tickets tui
 - [Query language](docs/query.md)
 - [Terminal UI](docs/tui.md)
 - [Configuration](docs/configuration.md)
+- [Ledgers and git sync](docs/sync.md)
 - [Projects, keys, and issue types](docs/projects.md)
 - [Jira import, export, and backup](docs/import.md)
 - [JSON output contract](docs/json.md)

@@ -4,7 +4,7 @@
 
 このページでは，`rs-tickets --help` に並ぶすべてのコマンドを説明します．`--json` の出力スキーマは [JSON 出力契約](json.ja.md)で定めており，ここでは繰り返しません．`--jql` に渡す検索条件は[検索言語](query.ja.md)で説明します．
 
-例ではプロジェクトキー `DEMO` を使います．例では `--db` を省いているため，既定の DB を操作します．別のファイルを操作するときは `--db PATH` を付けてください．
+例ではプロジェクトキー `DEMO` を使います．例では `--db` と `--store` を省いているため，既定の DB または台帳を操作します．別のファイルを操作するときは `--db PATH` を，別の[台帳](sync.ja.md)を操作するときは `--store NAME` を付けてください．
 
 ## 目次
 
@@ -18,6 +18,7 @@
 - スプリント: [`sprint`](#sprint)
 - データ: [`export`](#export)，[`restore`](#restore)，[`backup`](#backup)，[`import`](#import)，[`snapshot`](#snapshot)，[`doctor`](#doctor)
 - 対話画面と図: [`tui`](#tui)，[`render`](#render)
+- 台帳と同期: [`store`](#store)，[`sync`](#sync)，[`config`](#config)
 
 ## 共通オプション
 
@@ -25,14 +26,17 @@
 
 | オプション | 意味 |
 |---|---|
-| `--db <DB>` | SQLite DB のパス．`RS_TICKETS_DB` より優先します．どちらも無い場合，Linux と macOS では `$HOME/.local/share/rs-tickets/tickets.db`，Windows では `%APPDATA%\rs-tickets\tickets.db` を使います．ファイルと親ディレクトリが無ければ作ります． |
+| `--db <DB>` | SQLite DB のパス．同期しない単一ファイルを指します．DB を選ぶほかのどの方法よりも優先します．どれも無い場合，Linux と macOS では `$HOME/.local/share/rs-tickets/tickets.db`，Windows では `%APPDATA%\rs-tickets\tickets.db` を使います．ファイルと親ディレクトリが無ければ作ります．`--store` とは併用できません． |
+| `--store <STORE>` | 開く台帳．`stores.toml` に登録した名前で指定します．`RS_TICKETS_DB`・`RS_TICKETS_STORE`・`.rs-tickets.toml`・既定の台帳より優先します．[コマンドが使う台帳の決まり方](sync.ja.md#コマンドが使う台帳の決まり方)を参照してください． |
 | `--json` | 人向けの文章の代わりに，コンパクトな JSON オブジェクトを1個，標準出力へ書きます．エラーは標準エラー出力へ JSON で書きます． |
 | `--lang <LANG>` | 人向けの出力とエラーメッセージの言語．`en`（既定）または `ja`． |
 | `--actor <ACTOR>` | 書き込み操作の履歴に記録する名前．既定は `cli`．TUI は常に `tui` を記録します． |
 | `-h`，`--help` | コマンドのヘルプを表示します． |
 | `-V`，`--version` | バージョンを表示します． |
 
-DB のパスは，`config.toml` を読む場所も決めます．DB と同じディレクトリにある `config.toml` を読みます．[設定](configuration.ja.md)を参照してください．
+DB のパスは，`config.toml` を読む場所も決めます．単一ファイルでは DB と同じディレクトリにある `config.toml` を読み，台帳ではデータディレクトリと台帳の 2 か所に分けて読みます．[設定](configuration.ja.md)を参照してください．現在のディレクトリでどの台帳またはファイルが使われるかは，`rs-tickets store which` で確かめられます．
+
+台帳では，書き込みが成功するたびに台帳の git リポジトリへ commit し，背景の同期を起動します．[同期](sync.ja.md#同期)を参照してください．同期が失敗し続けている間は，どのコマンドも標準エラー出力に 1 行の警告を表示します．
 
 DB を変更するコマンドが成功するたびに，`[snapshot] path` が設定されていれば，ダッシュボード用スナップショットを書き出します．スナップショットの失敗は標準エラー出力への警告になるだけで，変更を取り消さず，終了コードも変えません．
 
@@ -88,6 +92,10 @@ $ echo $?
 **必須項目．** プロジェクトでは，課題の種類ごとに必須項目を決められます．項目名は `due_date`，`start_date`，`priority`，`story_points`，`description` です．新しいプロジェクトには必須項目がありません．必須にした項目は，`create` では欠けていると拒否され，`edit` では消そうとすると拒否されます．`edit` は，編集前から欠けていた課題までは拒否しません．不足した項目はコード `missing_fields` で，上に挙げた順に報告されます．現在の設定は `project show --json` の `required_fields` に，たとえば `[{"type":"Task","field":"due_date"}]` のように現れます．
 
 **改名後の別名．** `project rename` は，旧プロジェクトキーと旧課題キーをすべて別名として残します．プロジェクトキーや課題キーを受け取るコマンドは別名も受け付け，検索条件の `project`，`key`，`parent` も同様です．出力には常に現在のキーを使います．[プロジェクト，キー，課題の種類](projects.ja.md)を参照してください．
+
+**台帳名付きのキー．** 課題キーの引数は，どれも `work:TASK-12` の形で書けます．台帳 `work` のキー `TASK-12` を指し，その台帳の選択も兼ねます．1 つのコマンドで 2 つの台帳のキーは指定できません．[台帳名付きのキー](sync.ja.md#台帳名付きのキー)を参照してください．
+
+**仮のキー．** 2 台のマシンが同じ番号の課題を作った場合，一方は振り直されるまで `TASK-12~7Q2C` と表示されます．このキーも，振り直した後の旧キーも，ほかのキーと同じように使えます．[課題キーとスプリント番号の振り直し](sync.ja.md#課題キーとスプリント番号の振り直し)を参照してください．
 
 **ファイルからの文章．** `--description-file` と `--body-file` はファイルを読みます．値に `-` を渡すと標準入力を読みます．
 
@@ -177,7 +185,7 @@ rs-tickets undo --list [--limit N]
 
 ID を省くと，取り消せる未取消操作のうち最新のものを選びます．`--yes` を付けない場合は，対象操作と課題・スプリント件数を表示するだけで変更しません．`--list` は ID，ローカル時刻，実行者，概要，取消済み・取消可能状態を表示します．プロジェクト・課題種類の管理，取り込み，取消操作自体は記録されますが，取り消せません．
 
-同じ課題・スプリント・保存ビューを後の操作が変更している場合は，終了コード2で拒否し，先に取り消す操作を示します．スキーマ版3より前のイベントは候補にしません．取消後は対象課題の版と更新時刻を進め，設定済みのダッシュボードスナップショットも更新します．
+同じ課題・スプリント・保存ビューを後の操作が変更している場合は，終了コード2で拒否し，先に取り消す操作を示します．スキーマ版3より前のイベントは候補にしません．スキーマ版6への移行より前に記録された操作は，取り消し不可と表示します．台帳では，取り消しは逆の操作を新しい書き込みとして追記し，ほかの書き込みと同じように同期されます．課題の作成を取り消すと，その課題はアーカイブされます．取消後は対象課題の版と更新時刻を進め，設定済みのダッシュボードスナップショットも更新します．
 
 ```sh
 rs-tickets undo
@@ -314,7 +322,7 @@ rs-tickets unlink DEMO-4 --blocks DEMO-2
 検索条件に合う課題を一覧します．
 
 ```text
-rs-tickets list [--jql <QUERY>] [--view <NAME> [--project <PROJECT>]] [--tree] [--limit <N>] [--include-archived]
+rs-tickets list [--jql <QUERY>] [--view <NAME> [--project <PROJECT>]] [--tree] [--limit <N>] [--include-archived] [--all-stores]
 ```
 
 - `--jql` を省くと，すべての課題をキー順に一覧します．
@@ -322,6 +330,7 @@ rs-tickets list [--jql <QUERY>] [--view <NAME> [--project <PROJECT>]] [--tree] [
 - `--limit` は課題の件数の上限です．JSON の `total` は上限に関係なく合致した件数を数えます．
 - アーカイブ済みの課題は，`--include-archived` を付けない限り除外します．課題がアーカイブ済みになるのは Jira の取り込みによってだけです．
 - `--view NAME` は保存ビューを適用します．`--project` を省く場合，その名前は全プロジェクトで一意でなければなりません．`--jql` も指定すると，その絞り込みをビューへ `AND` で加えます．保存済みの並び順が優先されます．
+- `--all-stores` は，登録済みのすべての台帳の課題を，台帳名付きのキーで一覧します．一覧を合わせてから `--limit` を適用します．JSON では各課題に `store` 欄が付きます．`--db`・`--store` とは併用できません．[台帳をまたいで読む](sync.ja.md#台帳をまたいで読む)を参照してください．
 
 ```sh
 rs-tickets list --jql "project = DEMO AND statusCategory != Done ORDER BY due"
@@ -353,10 +362,10 @@ rs-tickets list --view "緊急バックログ" --project DEMO
 検索条件に合う課題を数えます．
 
 ```text
-rs-tickets stats [--jql <QUERY>]
+rs-tickets stats [--jql <QUERY>] [--all-stores]
 ```
 
-合致した課題の件数をステータスのカテゴリごとに表示します（`by_category`）．残りの2つの件数は，階層レベル1より下（タスク・バグ・サブタスク）の未完了の課題だけを対象にします．`pinned_open` は固定表示のステータスにあるもの，`due_open` は期限切れか今日が期限のものを数えます．
+合致した課題の件数をステータスのカテゴリごとに表示します（`by_category`）．残りの2つの件数は，階層レベル1より下（タスク・バグ・サブタスク）の未完了の課題だけを対象にします．`pinned_open` は固定表示のステータスにあるもの，`due_open` は期限切れか今日が期限のものを数えます．`--all-stores` を付けると，台帳ごとの件数と合計を表示します（JSON では `rs-tickets.stats-all-stores/v1`）．
 
 ```sh
 rs-tickets stats --jql "project = DEMO"
@@ -367,10 +376,10 @@ rs-tickets stats --jql "project = DEMO"
 キーの先頭部分や件名の文字列で，課題をすばやく探します．
 
 ```text
-rs-tickets pick <TEXT> [--limit <N>]
+rs-tickets pick <TEXT> [--limit <N>] [--all-stores]
 ```
 
-キー（または旧キー）が `TEXT` で始まる課題と，件名に `TEXT` を含む課題を，大文字小文字を区別せずに探します．未完了の課題を先に，次に更新の新しい順に並べます．既定の上限は20件です．アーカイブ済みの課題は除外します．
+キー（または旧キー）が `TEXT` で始まる課題と，件名に `TEXT` を含む課題を，大文字小文字を区別せずに探します．未完了の課題を先に，次に更新の新しい順に並べます．既定の上限は20件です．アーカイブ済みの課題は除外します．`--all-stores` は登録済みのすべての台帳を探し，キーに台帳名を付けて表示します．
 
 ```sh
 rs-tickets pick DEMO-
@@ -475,7 +484,7 @@ rs-tickets export --format jsonl --out export
 rs-tickets restore <DIRECTORY>
 ```
 
-読み込み先の DB に利用者のデータがあってはいけません．あれば `restore requires an empty database` で失敗します．
+読み込み先の DB に利用者のデータがあってはいけません．あれば `restore requires an empty database` で失敗します．`restore` は操作ログを通さずに書くため，台帳では使えません．`--db` で単一ファイルへ読み込んでください．
 
 ```sh
 rs-tickets --db restored.db restore export
@@ -489,7 +498,7 @@ rs-tickets --db restored.db restore export
 rs-tickets backup [--dir <DIR>]
 ```
 
-実行するたびに `tickets-YYYYMMDD.db` と `jsonl-YYYYMMDD/` をディレクトリに書き，同じ日のものは置き換えます．`--dir` を省くと，どの DB を選んでいても，OS ごとのデータディレクトリにある `backups/` を使います．世代の整理では，直近14日分の日付と，直近12か月それぞれの最初の日付を残し，これらの名前のファイルだけを削除します．`config.toml` に設定したミラーにも写しを置きます．[設定](configuration.ja.md#backup)を参照してください．
+実行するたびに `tickets-YYYYMMDD.db` と `jsonl-YYYYMMDD/` をディレクトリに書き，同じ日のものは置き換えます．`--dir` を省くと，台帳ではその `local/backups/` を，単一ファイルでは（`--db` がどこを指していても）OS ごとのデータディレクトリにある `backups/` を使います．世代の整理では，直近14日分の日付と，直近12か月それぞれの最初の日付を残し，これらの名前のファイルだけを削除します．`config.toml` に設定したミラーにも写しを置きます．[設定](configuration.ja.md#backup)を参照してください．台帳ではミラーをその `local/config.toml` から読みます．ファイル名に台帳の名前は入らないので，各台帳のミラーは台帳ごとに別のディレクトリを指すようにしてください．
 
 ```sh
 rs-tickets --json backup --dir backups
@@ -505,7 +514,7 @@ rs-tickets import jira --site <SITE> --project <PROJECT> [--phase <fetch|convert
 rs-tickets import verify --site <SITE> --project <PROJECT>
 ```
 
-認証情報，取得と変換の段階，競合の扱い，検証は [Jira の取り込み・書き出し・バックアップ](import.ja.md)で説明します．Jira のネットワーク機能は既定では無効です．`cargo install rs-tickets --features jira-import` で有効にしてください．フィーチャーが無くてもコマンドは存在し，`--phase convert` は取得済みデータを変換できます．fetch，`--phase all`，verify はインストール方法を表示します．
+認証情報，取得と変換の段階，競合の扱い，検証は [Jira の取り込み・書き出し・バックアップ](import.ja.md)で説明します．Jira のネットワーク機能は既定では無効です．`cargo install rs-tickets --features jira-import` で有効にしてください．フィーチャーが無くてもコマンドは存在し，`--phase convert` は取得済みデータを変換できます．fetch，`--phase all`，verify はインストール方法を表示します．`import jira` は台帳では使えません（`--phase convert --dry-run` を除く）．`--db` で単一ファイルへ取り込んでください．
 
 ## snapshot
 
@@ -515,7 +524,7 @@ rs-tickets import verify --site <SITE> --project <PROJECT>
 rs-tickets snapshot [--out <PATH>]
 ```
 
-`--out` を省くと，`config.toml` の `[snapshot] path` を使います．どちらも無ければ失敗します．同じディレクトリの一時ファイルへ書いてから名前を付け替えます．ディレクトリは既に存在している必要があります．
+`--out` を省くと，`config.toml`（台帳ではその `local/config.toml`）の `[snapshot] path` を使います．どちらも無ければ失敗します．台帳から書き出したスナップショットは，`store` に台帳の名前を記録します．同じディレクトリの一時ファイルへ書いてから名前を付け替えます．ディレクトリは既に存在している必要があります．
 
 ```sh
 rs-tickets snapshot --out snap.json
@@ -537,7 +546,7 @@ integrity: ok
 foreign key violations: 0
 ```
 
-プログラムより古いスキーマの DB を開くと，DB と同じディレクトリの `backups/pre-migrate-v<N>-<時刻>.db` に写しを書いてから移行します．新しいスキーマの DB は開きません．
+プログラムより古いスキーマの DB を開くと，DB と同じディレクトリの `backups/pre-migrate-v<N>-<時刻>.db` に写しを書いてから移行します．新しいスキーマの DB は開きません．該当するものがあれば，`doctor` は，再適用で失敗して隔離された操作ログの操作と，一意であるべきなのに重複している番号や名前（振り直しを待つ間，2 つの課題が同じ番号を持つ場合など）も報告します．
 
 ## tui
 
@@ -566,6 +575,79 @@ rs-tickets render burndown <SPRINT_ID> --out <PATH> [--width <PX>]
 ```sh
 rs-tickets render wbs --out charts/wbs.png --jql "project = DEMO" --all --width 1200
 rs-tickets render burndown 1 --out charts/burndown.png
+```
+
+## store
+
+台帳を作る・取ってくる・管理します．
+
+```text
+rs-tickets store init <NAME> [--from <DB>] [--remote <URL>]
+rs-tickets store clone <NAME> <URL>
+rs-tickets store list
+rs-tickets store default <NAME>
+rs-tickets store remove <NAME>
+rs-tickets store which
+```
+
+| サブコマンド | 働き |
+|---|---|
+| `init` | `<データディレクトリ>/stores/<NAME>` に git リポジトリとして台帳を作り，登録します．`--from` は既存の DB（読むだけ）の全状態を台帳の genesis にします．`--remote` は `origin` を登録して最初の commit を push します． |
+| `clone` | 台帳を remote から clone し，DB を作って登録します．git が必要です． |
+| `list` | 登録済みの台帳を一覧します．現在のディレクトリで使われる台帳に `*` を付け，その決まり方を示します． |
+| `default` | 登録済みの台帳を既定にします． |
+| `remove` | 台帳を `stores.toml` から外します．ディレクトリは残します． |
+| `which` | 現在のディレクトリで選ばれる台帳またはファイルと，その理由を表示します．DB は開きません． |
+
+名前は `[a-z][a-z0-9-]*` に限ります．`init` と `clone` は既定を変えません．詳しい説明と移行の手順は[台帳と git 同期](sync.ja.md)にあります．
+
+```sh
+rs-tickets store init personal --from ~/.local/share/rs-tickets/tickets.db --remote git@github.com:me/tickets.git
+rs-tickets store default personal
+rs-tickets store which
+```
+
+## sync
+
+現在の台帳を git で同期する，またはその DB を検査・再構築します．
+
+```text
+rs-tickets sync
+rs-tickets sync status
+rs-tickets sync verify
+rs-tickets sync rebuild
+```
+
+| サブコマンド | 働き |
+|---|---|
+| （なし） | 残った書き込みを commit し，fetch・merge して他のマシンの操作を反映し，このマシンが受け持つ振り直しを行い，push します．push は fetch からやり直して 3 回まで試みます．同じ台帳の別の同期が実行中なら `busy` と報告します．remote が無ければ commit だけを行います． |
+| `status` | remote，未 push の commit，最後の成功と失敗，最近の振り直し，既知のレプリカを表示します． |
+| `verify` | 操作ログから一時 DB を作り直し，手元の DB と比べます．違いがあれば終了コード 1． |
+| `rebuild` | 手元の DB を，操作ログから作り直したものに置き換えます．古い DB は `local/backups/` に残します． |
+
+これらのコマンドには台帳が必要です．`--db` と `RS_TICKETS_DB` は同期しない単一ファイルを指します．[同期](sync.ja.md#同期)を参照してください．
+
+```sh
+rs-tickets sync
+rs-tickets --store work sync status
+```
+
+## config
+
+現在の台帳または単一ファイルの設定ファイルの設定を読む・変えます．
+
+```text
+rs-tickets config get <KEY>
+rs-tickets config set <KEY> <VALUE>
+rs-tickets config unset <KEY>
+```
+
+キーは `snapshot.path`，`sync.auto`，`sync.tui_fetch_minutes`，`sync.create_fetch_timeout_ms` です．`sync.*` は台帳にだけあります．台帳では，その `local/config.toml` に書きます．[`rs-tickets config`](configuration.ja.md#rs-tickets-config) を参照してください．
+
+```sh
+rs-tickets config set snapshot.path ~/dashboard/rs-tickets.snapshot.json
+rs-tickets --store work config set sync.auto false
+rs-tickets config get sync.tui_fetch_minutes
 ```
 
 ## スプリント velocity

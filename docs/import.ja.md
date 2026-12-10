@@ -44,7 +44,7 @@ rs-tickets --db ./tickets.db --json export --format jsonl --out ./export
 rs-tickets --db ./restored.db --json restore ./export
 ```
 
-復元先には利用者データが無い DB が必要です．`project_aliases.jsonl`，`issue_key_aliases.jsonl`，`operations.jsonl`，`views.jsonl`，`recur_rules.jsonl`，`recur_occurrences.jsonl` を含め，各テーブルを1つの JSON Lines ファイルへ書き，`manifest.json` にスキーマ版5と行数を記録します．スキーマ版1から4の書き出しも現在の DB へ復元でき，後から追加されたテーブルのデータは空の状態になります．
+復元先には利用者データが無い DB が必要です．`project_aliases.jsonl`，`issue_key_aliases.jsonl`，`operations.jsonl`，`views.jsonl`，`recur_rules.jsonl`，`recur_occurrences.jsonl` を含め，各テーブルを1つの JSON Lines ファイルへ書き，`manifest.json` にスキーマ版6と行数を記録します．スキーマ版1から5の書き出しも現在の DB へ復元でき，後から追加されたテーブルのデータは空の状態になります．
 
 ## バックアップと写し先
 
@@ -52,7 +52,7 @@ rs-tickets --db ./restored.db --json restore ./export
 rs-tickets --db ./tickets.db --json backup --dir ./backups
 ```
 
-`--dir` を省くと，OS ごとのデータディレクトリ（Linux と macOS では `$HOME/.local/share/rs-tickets/`，Windows では `%APPDATA%\rs-tickets\`）の `backups/` へ保存します．各実行では SQLite のオンラインバックアップによる `tickets-YYYYMMDD.db` と，`jsonl-YYYYMMDD/` を作ります．直近 14 世代の日次と，直近 12 か月の各月で最初の世代を残します．
+`--dir` を省くと，単一ファイルは OS ごとのデータディレクトリ（Linux と macOS では `$HOME/.local/share/rs-tickets/`，Windows では `%APPDATA%\rs-tickets\`）の `backups/` へ，[台帳](sync.ja.md)はその `local/backups/` へ保存します．各実行では SQLite のオンラインバックアップによる `tickets-YYYYMMDD.db` と，`jsonl-YYYYMMDD/` を作ります．直近 14 世代の日次と，直近 12 か月の各月で最初の世代を残します．
 
 DB と同じディレクトリの `config.toml` で，任意の写し先を指定できます．
 

@@ -12,6 +12,7 @@
 | `rs-tickets.list/v1` | `schema`, `query`, `total`, `issues` | `list` |
 | `rs-tickets.tree/v1` | `schema`, `query`, `groups` | `list --tree` |
 | `rs-tickets.stats/v1` | `schema`, `by_category`, `pinned_open`, `due_open` | `stats` |
+| `rs-tickets.stats-all-stores/v1` | `schema`, `stores`, `total` | `stats --all-stores` |
 | `rs-tickets.pick/v1` | `schema`, `issues` | `pick` |
 | `rs-tickets.transitions/v1` | `schema`, `key`, `current`, `available` | `transitions` |
 | `rs-tickets.project/v1` | `schema`, `key`, `name`, `next_seq`, `issue_types`, `statuses`, `transitions`, `required_fields` | project の設定コマンド |
@@ -19,14 +20,14 @@
 | `rs-tickets.sprint/v1` | `schema`, `id`, `project`, `name`, `state`, `start`, `end`, `goal`, `created`, `completed`, `days_left`, `issues?` | sprint の作成・表示・編集・開始・完了・追加 |
 | `rs-tickets.sprints/v1` | `schema`, `sprints` | `sprint list` |
 | `rs-tickets.burndown/v1` | `schema`, `sprint`, `days` | `sprint burndown` |
-| `rs-tickets.snapshot/v1` | `schema`, `generated_at`, `revision`, `today`, `projects`, `issues`, `sprints`, `links`, `views` | `snapshot` と自動スナップショット |
+| `rs-tickets.snapshot/v1` | `schema`, `generated_at`, `revision`, `today`, `projects`, `issues`, `sprints`, `links`, `views`, `store`, `default_store` | `snapshot` と自動スナップショット |
 | `rs-tickets.view/v1` | `schema`, `project`, `name`, `definition`, `resulting_jql`, `created`, `updated`, `warnings` | `view save`，`view show`，`view rename` |
 | `rs-tickets.views/v1` | `schema`, `views` | `view list` |
 | `rs-tickets.view-deleted/v1` | `schema`, `project`, `name`, `definition`, `deleted` | `view delete` |
 | `rs-tickets.import-report/v1` | `schema`, `issue_types?`, `categories?`, `sprints?`, `comments?`, `links?`, `lossy_adf?`, `unmapped_priorities?`, `unmapped_link_types?`, `missing_parents?`, `browse_links?`, `local_conflicts?`, `deleted?`, `unchanged?`, `phase?`, `project?` | `import jira` |
 | `rs-tickets.import-verify/v1` | `schema`, `project`, `jira_total`, `database_total`, `jira_done`, `database_done`, `matches` | `import verify` |
 | `rs-tickets.export/v1` | `schema`, `schema_version`, `tables` | `export`，`restore` |
-| `rs-tickets.doctor/v1` | `schema`, `db`, `schema_version`, `integrity`, `foreign_key_violations` | `doctor` |
+| `rs-tickets.doctor/v1` | `schema`, `db`, `schema_version`, `integrity`, `foreign_key_violations`, `quarantined_ops?`, `duplicates?` | `doctor` |
 | `rs-tickets.error/v1` | `schema`, `code`, `message`, `details` | reportable import differences 以外の失敗 |
 | `rs-tickets.projects/v1` | `schema`, `projects` | `project list` |
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
@@ -38,6 +39,17 @@
 | `rs-tickets.recur-run/v1` | `schema`, `today`, `dry_run`, `created` | `recur run` |
 | `rs-tickets.operations/v1` | `schema`, `operations` | `undo --list` |
 | `rs-tickets.undo/v1` | `schema`, `operation`, `affected_issues`, `affected_sprints`, `undone` | `undo` |
+| `rs-tickets.store-init/v1` | `schema`, `name`, `path`, `ledger_id`, `replica`, `from`, `genesis`, `comparison`, `source_changes`, `git`, `seconds` | `store init` |
+| `rs-tickets.store-clone/v1` | `schema`, `name`, `path`, `url`, `ledger_id`, `groups`, `operations`, `seconds` | `store clone` |
+| `rs-tickets.store-list/v1` | `schema`, `stores`, `current`, `error` | `store list` |
+| `rs-tickets.store-which/v1` | `schema`, `store`, `database`, `source`, `file`, `variable` | `store which` |
+| `rs-tickets.store-default/v1` | `schema`, `default`, `file` | `store default` |
+| `rs-tickets.store-remove/v1` | `schema`, `name`, `path`, `was_default`, `directory_kept` | `store remove` |
+| `rs-tickets.sync/v1` | `schema`, `ledger`, `status`, `remote`, `rounds`, `push_attempts`, `imported_groups`, `pushed_commits`, `committed_pending`, `rekeyed` | `sync` |
+| `rs-tickets.sync-status/v1` | `schema`, `ledger`, `git`, `remote`, `unpushed`, `last_success`, `last_failure`, `failing`, `replicas`, `recent_rekeys` | `sync status` |
+| `rs-tickets.sync-verify/v1` | `schema`, `ledger`, `groups`, `operations`, `same`, `comparison`, `seconds` | `sync verify` |
+| `rs-tickets.sync-rebuild/v1` | `schema`, `ledger`, `groups`, `operations`, `backup`, `replica`, `carried`, `changes`, `seconds` | `sync rebuild` |
+| `rs-tickets.config/v1` | `schema`, `file`, `key`, `value` | `config get`，`config set`，`config unset` |
 
 この表は CLI が出力するすべての JSON スキーマを記載しています．
 
@@ -136,10 +148,12 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `sprints` | sprint[] | 不可 | プロジェクト，id 順．issues は含めない |
 | `links` | object[] | 不可 | `{type,source,target}`，type/source/target 順 |
 | `views` | object[] | 不可 | `{project,name,jql}`，プロジェクト・名前の順 |
+| `store` | string | 可 | スナップショットを書き出した台帳．単一ファイルでは `null` |
+| `default_store` | string | 可 | 書き出した時点の `stores.toml` の `default`．無ければ `null`（単一ファイルでは常に `null`） |
 
 スナップショットの課題は `schema: "rs-tickets.issue/v1"` を残し，`description` を含まず，`aliases: string[]`，`due_state: string`，`note_links: string[]`，`has_description: boolean`，`comment_count: integer` を加えます．`sprint` と `closed_sprints` は残します．aliases は並べ替えます．スプリントは `schema: "rs-tickets.sprint/v1"` を残します．`due_state` は `none`，`overdue`，`today`，`soon`，`later` のいずれかです．
 
-例: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05.678Z","revision":0,"today":"2026-12-02","projects":[],"issues":[],"sprints":[],"links":[],"views":[]}`．
+例: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05.678Z","revision":0,"today":"2026-12-02","projects":[],"issues":[],"sprints":[],"links":[],"views":[],"store":null,"default_store":null}`．
 
 ### 保存ビューのスキーマ
 
@@ -152,8 +166,10 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `import-report/v1` | map: `issue_types`，`categories`，`sprints`．integer: `comments`，`links`，`browse_links`，`unchanged`．array: `lossy_adf`，`unmapped_priorities`，`unmapped_link_types`，`missing_parents`，`local_conflicts`，`deleted` | キーが条件つき | convert/all の報告 |
 | `import-report/v1` | `phase: string`，`project: string` | キーが条件つき | fetch だけの報告 |
 | `import-verify/v1` | `project: string`，`jira_total: integer`，`database_total: integer`，`jira_done: integer`，`database_done: integer`，`matches: boolean` | 不可 | 件数の照合 |
-| `export/v1` | `schema_version: integer`，`tables: object<string,integer>` | 不可 | 決定的なテーブル行数．現在の書き出しは版5，復元は版1から5に対応 |
-| `doctor/v1` | `db: string`，`schema_version: integer`，`integrity: string`，`foreign_key_violations: integer` | 不可 | DB の検査結果．現在の DB はスキーマ版5 |
+| `export/v1` | `schema_version: integer`，`tables: object<string,integer>` | 不可 | 決定的なテーブル行数．現在の書き出しは版6，復元は版1から6に対応 |
+| `doctor/v1` | `db: string`，`schema_version: integer`，`integrity: string`，`foreign_key_violations: integer` | 不可 | DB の検査結果．現在の DB はスキーマ版6 |
+
+`doctor/v1` は，適用に失敗して隔離された操作ログの操作があるときだけ `quarantined_ops: integer` を，一意であるべき値が重複しているときだけ `duplicates: {kind,project,value,count}[]` を加えます（`kind` は `issue_seq`，`sprint_seq`，`active_sprint`，`view_name`，`recur_name` のいずれか）．
 
 例: `{"schema":"rs-tickets.import-verify/v1","project":"DEMO","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`．
 
@@ -189,6 +205,58 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `recur-run/v1` | `today:string`，`dry_run:boolean`，`created:{key,project,rule,occurrence_date,seq,summary,start,due,parent}[]` | 各項目の `parent` | プロジェクト・ルール内では occurrence 日付順 |
 | `operations/v1` | `operations: Operation[]` | 不可 | 各操作は `id`，`at`，`actor`，`kind`，`summary`，`undone`，`undoable` を持つ |
 | `undo/v1` | `operation: Operation`，`affected_issues: integer`，`affected_sprints: integer`，`undone: boolean` | 不可 | 確認時は `undone` が false，`--yes` で実行した後は true |
+
+### 台帳と同期のスキーマ
+
+[台帳と同期](sync.ja.md)のコマンドが出力するスキーマです．パスは絶対パスの文字列です．`seconds` はコマンドの所要時間で，実行ごとに変わります．
+
+| スキーマ | キー | 型 | NULL | 説明・例 |
+|---|---|---|:---:|---|
+| `store-which/v1` | `store` | string | 可 | 台帳の名前．単一ファイルでは `null` |
+| `store-which/v1` | `database` | string | 不可 | コマンドが開く DB |
+| `store-which/v1` | `source` | string | 不可 | `db-flag`，`store-flag`，`key`，`db-env`，`store-env`，`project-file`，`default`，`single-file` のいずれか |
+| `store-which/v1` | `file` | string | 可 | 台帳を指定した `.rs-tickets.toml` または `stores.toml` |
+| `store-which/v1` | `variable` | string | 可 | 決め手が環境変数のときの `RS_TICKETS_DB` または `RS_TICKETS_STORE` |
+| `store-list/v1` | `stores` | object[] | 不可 | `{name,path,default,current,remote}`，名前順．`remote` は null になりうる |
+| `store-list/v1` | `current` | store-which オブジェクト | 可 | 現在の台帳の決まり方．決められなかったときは `null` |
+| `store-list/v1` | `error` | string | 可 | 決められなかった理由 |
+| `store-default/v1` | `default`，`file` | string | 不可 | 新しい既定と `stores.toml` のパス |
+| `store-remove/v1` | `name`，`path` | string | 不可 | 外した登録とそのディレクトリ |
+| `store-remove/v1` | `was_default`，`directory_kept` | boolean | 不可 | `directory_kept` は常に `true` |
+| `store-init/v1` | `name`，`path`，`ledger_id`，`replica` | string | 不可 | 新しい台帳と，このマシンのレプリカ ID |
+| `store-init/v1` | `from` | string | 可 | `--from` の DB |
+| `store-init/v1` | `genesis` | object | 不可 | `{file,groups,operations,bytes}` |
+| `store-init/v1` | `comparison`，`source_changes` | 比較 | 不可 | 台帳の DB と genesis から作り直した DB の比較（常に `same: true`），および元の DB を台帳にしたことで変わったもの |
+| `store-init/v1` | `git` | object | 不可 | `{repository,remote,pushed,warning}`．`remote` と `warning` は null になりうる |
+| `store-clone/v1` | `name`，`path`，`url`，`ledger_id` | string | 不可 | clone した台帳 |
+| `store-clone/v1`，`sync-verify/v1`，`sync-rebuild/v1` | `groups`，`operations` | integer | 不可 | ログから読んだ操作グループと操作の数 |
+| `sync/v1` | `ledger`，`status` | string | 不可 | `status` は `ok`，または別の同期がロックを持っていたときの `busy` |
+| `sync/v1` | `remote`，`committed_pending` | boolean | 不可 | 台帳に remote があるか．残っていた書き込みを先に commit したか |
+| `sync/v1` | `rounds`，`push_attempts`，`imported_groups`，`pushed_commits` | integer | 不可 | `imported_groups` は反映した他のレプリカのグループ数 |
+| `sync/v1` | `rekeyed` | object[] | 不可 | `{kind,old,new}`．`kind` は `issue` か `sprint`．例 `{"kind":"issue","old":"DEMO-2~D7E3","new":"DEMO-3"}` |
+| `sync-status/v1` | `ledger` | string | 不可 | 台帳の名前 |
+| `sync-status/v1` | `git`，`failing` | boolean | 不可 | git とリポジトリが使えるか．直近の同期が失敗したか |
+| `sync-status/v1` | `remote` | string | 可 | `origin` の URL |
+| `sync-status/v1` | `unpushed` | integer | 可 | remote の `main` に無い commit の数．remote が無ければ `null` |
+| `sync-status/v1` | `last_success`，`last_failure` | object | 可 | `{at,message}` |
+| `sync-status/v1` | `replicas` | object[] | 不可 | `{replica,host,created_at,last_hlc,own}`．`host`，`created_at`，`last_hlc` は null になりうる |
+| `sync-status/v1` | `recent_rekeys` | object[] | 不可 | `{at,kind,old,new}`，新しいものが最後 |
+| `sync-verify/v1` | `same` | boolean | 不可 | 2 つの DB が一致するか．一致しなければ終了コードは 1 |
+| `sync-verify/v1` | `comparison` | 比較 | 不可 | 下記を参照 |
+| `sync-rebuild/v1` | `backup`，`replica` | string | 可 | 置き換えた DB の写し．このマシンのレプリカ ID |
+| `sync-rebuild/v1` | `carried` | object | 不可 | `{import_raw,events,operations}`．古い DB から引き継いだ行数 |
+| `sync-rebuild/v1` | `changes` | 比較 | 可 | 作り直した DB と，置き換えた DB の比較 |
+| `config/v1` | `file` | string | 不可 | 読んだ，または書いた設定ファイル |
+| `config/v1` | `key` | string | 不可 | `snapshot.path`，`sync.auto`，`sync.tui_fetch_minutes`，`sync.create_fetch_timeout_ms` のいずれか |
+| `config/v1` | `value` | string，boolean，integer のいずれか | 可 | コマンド実行後の値．設定されていなければ `null` |
+| `stats-all-stores/v1` | `stores` | object[] | 不可 | `store` 欄を加えた `stats/v1` オブジェクト．台帳ごとに 1 つ |
+| `stats-all-stores/v1` | `total` | `stats/v1` オブジェクト | 不可 | 全台帳の合計 |
+
+比較は `{same,canonical_same,differing_rows,differing_columns,differences}` です．`same` と `canonical_same` は真偽値，`differing_rows` は整数，`differing_columns` は `{table,column,rows,left_only,right_only}[]`（列名 `*` は片方にしか無い行），`differences` は最大 20 件の例 `{table,row,column,left,right}` です．`left` と `right` は null になりえます．
+
+`--all-stores` を付けた `list/v1` と `pick/v1` は形を変えず，各課題の末尾に `store: string` 欄を加えます（台帳が登録されておらず単一ファイルを読んだときは `null`）．課題の `key` は台帳名なしのままです．
+
+例: `{"schema":"rs-tickets.store-which/v1","store":"personal","database":"/home/me/.local/share/rs-tickets/stores/personal/local/tickets.db","source":"default","file":"/home/me/.local/share/rs-tickets/stores.toml","variable":null}`，`{"schema":"rs-tickets.config/v1","file":"/home/me/.local/share/rs-tickets/stores/personal/local/config.toml","key":"sync.auto","value":null}`．
 
 ## スプリント velocity
 

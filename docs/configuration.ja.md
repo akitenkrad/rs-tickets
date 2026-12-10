@@ -2,22 +2,26 @@
 
 # 設定
 
-`rs-tickets` はすべてのデータを1個の SQLite ファイルに保存します．任意の設定は，そのファイルの隣にある `config.toml` に書きます．
+`rs-tickets` はデータを1個の SQLite ファイル，または git で同期する[台帳](sync.ja.md)に保存します．任意の設定は `config.toml` に書きます．単一ファイルではその隣に置き，台帳ではデータディレクトリと台帳の 2 か所に分けて置きます．
 
 ## DB の場所
 
-DB は次の優先順で選びます．
+台帳が無い場合，DB は次の優先順で選びます．
 
 1. `--db PATH`．
 2. 環境変数 `RS_TICKETS_DB`．
 3. Linux と macOS では `$HOME/.local/share/rs-tickets/tickets.db`，Windows では `%APPDATA%\rs-tickets\tickets.db`．
 
+台帳を作ると，`--store`，`work:TASK-12` のようなキー，`RS_TICKETS_STORE`，`.rs-tickets.toml`，`stores.toml` の既定も選択に加わります．全体の順序は[コマンドが使う台帳の決まり方](sync.ja.md#コマンドが使う台帳の決まり方)にあります．現在のディレクトリでの結果は `rs-tickets store which` で確かめられます．
+
 ファイルと親ディレクトリは，最初に使うときに作られます．既定のデータディレクトリは，Linux と macOS では `$HOME/.local/share/rs-tickets/`，Windows では `%APPDATA%\rs-tickets\` です．内容は次のようになります．
 
 ```text
 rs-tickets/
-├── tickets.db        # the database (SQLite, WAL mode)
+├── tickets.db        # the single-file database (SQLite, WAL mode)
 ├── config.toml       # optional settings
+├── stores.toml       # registered ledgers and the default (when ledgers exist)
+├── stores/           # one directory per ledger, see docs/sync.md
 └── backups/          # `backup` output and pre-migration copies
 ```
 
@@ -25,7 +29,7 @@ rs-tickets/
 
 ## config.toml
 
-設定ファイルは，常に選んだ DB と同じディレクトリにある `config.toml` です．`--db ./work/tickets.db` なら `./work/config.toml` です．ファイルが無ければ，すべての設定が既定値になります．ファイルが不正な場合や値の型が違う場合，そのファイルを読むコマンドは，キー名を示す `invalid` エラーで失敗します．
+単一ファイルでは，設定ファイルは DB と同じディレクトリにある `config.toml` です．`--db ./work/tickets.db` なら `./work/config.toml` です．台帳では設定を 2 つのファイルに分けます．[台帳の設定](#台帳の設定)を参照してください．ファイルが無ければ，すべての設定が既定値になります．ファイルが不正な場合や値の型が違う場合，そのファイルを読むコマンドは，キー名を示す `invalid` エラーで失敗します．
 
 キーはすべて任意です．
 
@@ -54,7 +58,49 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 
 `snapshot.path`，`backup.mirrors`，`render.font` の相対パスは，`config.toml` のディレクトリではなく，コマンドを実行したときのカレントディレクトリを基準に解決されます．絶対パスで書いてください．
 
-ファイルはコマンドのたびに読むため，読み直しの操作はありません．プログラム自身が書き込む設定は，TUI の設定画面から変える `tui.editor` だけです．この書き込みでは，コメント・書式・未知の節を保ちます．
+ファイルはコマンドのたびに読むため，読み直しの操作はありません．プログラム自身が設定を書き込むのは，TUI の設定画面（`tui.editor`）と [`rs-tickets config`](#rs-tickets-config) だけです．これらの書き込みでは，コメント・書式・未知の節を保ちます．
+
+## 台帳の設定
+
+[台帳](sync.ja.md)では，このマシンでその台帳に属する設定と，台帳によらない設定を分けて置きます．
+
+| ファイル | git で共有 | 中身 |
+|---|:---:|---|
+| `<データディレクトリ>/config.toml` | しない | `[tui]`・`[render]`・`[obsidian]`．どの台帳でも共通 |
+| `<台帳>/local/config.toml` | しない | このマシンでのその台帳の `[snapshot]`・`[backup]`・`[sync]` |
+| `<データディレクトリ>/stores.toml` | しない | 登録済みの台帳と既定（[台帳の管理](sync.ja.md#台帳の管理)を参照） |
+| `<台帳>/ledger.toml` | する | 台帳の ID・名前・形式の版．`store init` が書く |
+
+台帳では，データディレクトリの `config.toml` にある `[snapshot]` と `[backup]` は読まず，台帳の `local/config.toml` にある `[tui]`・`[render]`・`[obsidian]` も読みません．単一ファイルでは，隣の `config.toml` 1 つにすべての節を置きます．そこでの `[sync]` には意味がありません．
+
+`[sync]` のキー:
+
+| キー | 型 | 使う場面 | 既定値 |
+|---|---|---|---|
+| `sync.auto` | 真偽値 | 書き込み・作成・TUI が背景の同期を起動するか | `true` |
+| `sync.tui_fetch_minutes` | 整数 | TUI の背景の同期の間隔（分）．`0` で止める | `5` |
+| `sync.create_fetch_timeout_ms` | 整数 | 課題やスプリントを作る前の fetch の上限（ミリ秒） | `3000` |
+
+詳しくは[同期](sync.ja.md#設定)で説明します．
+
+## rs-tickets config
+
+`rs-tickets config` は，現在の台帳または単一ファイルが使う設定ファイルの設定を，DB を開かずに読み書きします．
+
+```text
+rs-tickets config get <KEY>
+rs-tickets config set <KEY> <VALUE>
+rs-tickets config unset <KEY>
+```
+
+| キー | 値 | 書き込む先 |
+|---|---|---|
+| `snapshot.path` | 空でないパス | 台帳の `local/config.toml`，または単一ファイルの隣の `config.toml` |
+| `sync.auto` | `true` または `false` | 台帳の `local/config.toml`（台帳のみ） |
+| `sync.tui_fetch_minutes` | 0 以上の整数 | 台帳の `local/config.toml`（台帳のみ） |
+| `sync.create_fetch_timeout_ms` | 0 以上の整数 | 台帳の `local/config.toml`（台帳のみ） |
+
+どのサブコマンドも，キー・値・ファイルを表示します（例: `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`）．設定されていないキーは `(not set)`（`--lang ja` では `（未設定）`，JSON では `null`．`rs-tickets.config/v1`）と表示し，既定値が使われます．`unset` はキーを削除します．`tui.editor` や `backup.mirrors` などほかのキーは，ファイルを直接編集します．単一ファイルで `sync.*` を指定するとエラーです．台帳はほかのコマンドと同じように選ぶので，`rs-tickets --store work config set sync.auto false` は台帳 `work` の設定を変えます．
 
 ### tui
 
@@ -75,7 +121,7 @@ TUI の設定画面（`4`）で `[tui] editor` を編集できます．既存の
 
 ### snapshot
 
-`path` は，ダッシュボード用スナップショット（`rs-tickets.snapshot/v1`．[JSON 出力契約](json.ja.md)を参照）を書き出す場所です．設定すると，DB を変更するコマンドが成功するたび，また TUI から書き込むたびに，スナップショットを書き直します．同じディレクトリの一時ファイルへ書いてから名前を付け替えます．ディレクトリは存在している必要があります．失敗は警告として表示され，変更は取り消されません．
+`path` は，ダッシュボード用スナップショット（`rs-tickets.snapshot/v1`．[JSON 出力契約](json.ja.md)を参照）を書き出す場所です．設定すると，DB を変更するコマンドが成功するたび，また TUI から書き込むたびに，スナップショットを書き直します．台帳では `path` を台帳の `local/config.toml` から読みます．そのため台帳ごとに別のスナップショットを書き，`path` の無いマシンは書き出しません．何かを取り込んだか振り直した同期の後にも書き直します．同じディレクトリの一時ファイルへ書いてから名前を付け替えます．ディレクトリは存在している必要があります．失敗は警告として表示され，変更は取り消されません．
 
 ### backup
 
@@ -91,7 +137,13 @@ TUI の設定画面（`4`）で `[tui] editor` を編集できます．既存の
 
 対象は `tickets-YYYYMMDD.db` という名前のファイルと `jsonl-YYYYMMDD` という名前のディレクトリだけで，ほかのものには触れません．同じ日に2回バックアップすると，その日のファイルを置き換えます．
 
-バックアップのディレクトリ自体は `backup --dir` で指定します．省くと，`--db` で別の場所を選んでいても，OS ごとのデータディレクトリにある `backups/` を使います．
+バックアップのディレクトリ自体は `backup --dir` で指定します．省くと，台帳ではその `local/backups/` を，単一ファイルでは（`--db` で別の場所を選んでいても）OS ごとのデータディレクトリにある `backups/` を使います．台帳では `mirrors` を台帳の `local/config.toml` から読みます．ファイル名に台帳の名前は入らないので，ミラーは台帳ごとに別のディレクトリを指すようにしてください．
+
+```toml
+# ~/.local/share/rs-tickets/stores/personal/local/config.toml
+[backup]
+mirrors = ["/Volumes/backup/rs-tickets-backups/personal"]
+```
 
 ### render
 
@@ -132,7 +184,9 @@ schtasks /Create /SC DAILY /ST 06:00 /TN "rs-tickets recur" /TR "rs-tickets --db
 
 | 変数 | 意味 |
 |---|---|
-| `RS_TICKETS_DB` | `--db` が無いときの DB のパス． |
+| `RS_TICKETS_DB` | `--db`・`--store`・台帳名付きのキーのどれも無いときの，単一ファイルの DB のパス． |
+| `RS_TICKETS_STORE` | コマンドラインが台帳を指定せず，`RS_TICKETS_DB` も無いときに使う台帳の名前．[コマンドが使う台帳の決まり方](sync.ja.md#コマンドが使う台帳の決まり方)を参照． |
+| `RS_TICKETS_NO_AUTO_SYNC` | 空と `0` 以外の値を設定すると，`[sync] auto = false` と同じく，書き込み・作成・TUI が背景の同期を起動しません． |
 | `HOME` | Linux と macOS で使う，既定の DB とバックアップ先の基点． |
 | `APPDATA` | Windows で使う，既定の DB とバックアップ先の基点． |
 | `WINDIR` | Windows のフォント候補の基点．無い場合は `C:\Windows`． |
@@ -155,3 +209,5 @@ opener = ""
 ```
 
 `vault_name` は wikilink の URI 生成，`vault_path` は frontmatter の再帰的な逆引きに使います．`vault_path` の `~` は展開します．上記の `frontmatter_keys` と `exclude` が既定値です．`exclude` とは別に，名前が `.` で始まるディレクトリには常に降りません．`opener` が空なら OS 既定（macOS は `open`，Linux は `xdg-open`，Windows は `explorer`）を使います．opener はシェルを通さずに直接起動し，渡すのは空白・制御文字・引用符を含まない `obsidian://` の URI だけです．`RS_TICKETS_OPENER` は設定より優先し，URI を 1 引数で受け取ります．この節がなくても，説明欄にある既存の `obsidian://` URI は開けます．wikilink は表示しますが，開く URI は作りません．
+
+台帳を使う場合，frontmatter の `TASK-12` のような値は既定の台帳の課題を（単一ファイルもこの形を読みます），`work:TASK-12` は台帳 `work` の課題を指します．各台帳は，自分の課題を指すノートだけを表示します．

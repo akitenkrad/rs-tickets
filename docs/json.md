@@ -12,6 +12,7 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.list/v1` | `schema`, `query`, `total`, `issues` | `list` |
 | `rs-tickets.tree/v1` | `schema`, `query`, `groups` | `list --tree` |
 | `rs-tickets.stats/v1` | `schema`, `by_category`, `pinned_open`, `due_open` | `stats` |
+| `rs-tickets.stats-all-stores/v1` | `schema`, `stores`, `total` | `stats --all-stores` |
 | `rs-tickets.pick/v1` | `schema`, `issues` | `pick` |
 | `rs-tickets.transitions/v1` | `schema`, `key`, `current`, `available` | `transitions` |
 | `rs-tickets.project/v1` | `schema`, `key`, `name`, `next_seq`, `issue_types`, `statuses`, `transitions`, `required_fields` | project configuration commands |
@@ -26,7 +27,7 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.import-report/v1` | `schema`, `issue_types?`, `categories?`, `sprints?`, `comments?`, `links?`, `lossy_adf?`, `unmapped_priorities?`, `unmapped_link_types?`, `missing_parents?`, `browse_links?`, `local_conflicts?`, `deleted?`, `unchanged?`, `phase?`, `project?` | `import jira` |
 | `rs-tickets.import-verify/v1` | `schema`, `project`, `jira_total`, `database_total`, `jira_done`, `database_done`, `matches` | `import verify` |
 | `rs-tickets.export/v1` | `schema`, `schema_version`, `tables` | `export`, `restore` |
-| `rs-tickets.doctor/v1` | `schema`, `db`, `schema_version`, `integrity`, `foreign_key_violations` | `doctor` |
+| `rs-tickets.doctor/v1` | `schema`, `db`, `schema_version`, `integrity`, `foreign_key_violations`, `quarantined_ops?`, `duplicates?` | `doctor` |
 | `rs-tickets.error/v1` | `schema`, `code`, `message`, `details` | any failed command except reportable import differences |
 | `rs-tickets.projects/v1` | `schema`, `projects` | `project list` |
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
@@ -38,6 +39,17 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.recur-run/v1` | `schema`, `today`, `dry_run`, `created` | `recur run` |
 | `rs-tickets.operations/v1` | `schema`, `operations` | `undo --list` |
 | `rs-tickets.undo/v1` | `schema`, `operation`, `affected_issues`, `affected_sprints`, `undone` | `undo` |
+| `rs-tickets.store-init/v1` | `schema`, `name`, `path`, `ledger_id`, `replica`, `from`, `genesis`, `comparison`, `source_changes`, `git`, `seconds` | `store init` |
+| `rs-tickets.store-clone/v1` | `schema`, `name`, `path`, `url`, `ledger_id`, `groups`, `operations`, `seconds` | `store clone` |
+| `rs-tickets.store-list/v1` | `schema`, `stores`, `current`, `error` | `store list` |
+| `rs-tickets.store-which/v1` | `schema`, `store`, `database`, `source`, `file`, `variable` | `store which` |
+| `rs-tickets.store-default/v1` | `schema`, `default`, `file` | `store default` |
+| `rs-tickets.store-remove/v1` | `schema`, `name`, `path`, `was_default`, `directory_kept` | `store remove` |
+| `rs-tickets.sync/v1` | `schema`, `ledger`, `status`, `remote`, `rounds`, `push_attempts`, `imported_groups`, `pushed_commits`, `committed_pending`, `rekeyed` | `sync` |
+| `rs-tickets.sync-status/v1` | `schema`, `ledger`, `git`, `remote`, `unpushed`, `last_success`, `last_failure`, `failing`, `replicas`, `recent_rekeys` | `sync status` |
+| `rs-tickets.sync-verify/v1` | `schema`, `ledger`, `groups`, `operations`, `same`, `comparison`, `seconds` | `sync verify` |
+| `rs-tickets.sync-rebuild/v1` | `schema`, `ledger`, `groups`, `operations`, `backup`, `replica`, `carried`, `changes`, `seconds` | `sync rebuild` |
+| `rs-tickets.config/v1` | `schema`, `file`, `key`, `value` | `config get`, `config set`, `config unset` |
 
 The table documents every JSON schema emitted by the CLI.
 
@@ -154,8 +166,10 @@ A view definition is `{"version":1,"query":string|null,"filter":{"types":string[
 | `import-report/v1` | map fields `issue_types`, `categories`, `sprints`; integer fields `comments`, `links`, `browse_links`, `unchanged`; array fields `lossy_adf`, `unmapped_priorities`, `unmapped_link_types`, `missing_parents`, `local_conflicts`, `deleted` | keys conditional | convert/all report |
 | `import-report/v1` | `phase: string`, `project: string` | keys conditional | fetch-only report |
 | `import-verify/v1` | `project: string`, `jira_total: integer`, `database_total: integer`, `jira_done: integer`, `database_done: integer`, `matches: boolean` | no | count comparison |
-| `export/v1` | `schema_version: integer`, `tables: object<string,integer>` | no | deterministic table row counts; current exports use version 5, and restore accepts versions 1 through 5 |
-| `doctor/v1` | `db: string`, `schema_version: integer`, `integrity: string`, `foreign_key_violations: integer` | no | database health; a current database reports schema version 5 |
+| `export/v1` | `schema_version: integer`, `tables: object<string,integer>` | no | deterministic table row counts; current exports use version 6, and restore accepts versions 1 through 6 |
+| `doctor/v1` | `db: string`, `schema_version: integer`, `integrity: string`, `foreign_key_violations: integer` | no | database health; a current database reports schema version 6 |
+
+`doctor/v1` adds `quarantined_ops: integer` only when operations of the log were set aside after failing to apply, and `duplicates: {kind,project,value,count}[]` only when values that should be unique are shared (`kind` is `issue_seq`, `sprint_seq`, `active_sprint`, `view_name`, or `recur_name`).
 
 Example: `{"schema":"rs-tickets.import-verify/v1","project":"DEMO","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`.
 
@@ -191,6 +205,58 @@ Errors are one JSON line on standard error and leave standard output empty. Impo
 | `recur-run/v1` | `today:string`, `dry_run:boolean`, `created:{key,project,rule,occurrence_date,seq,summary,start,due,parent}[]` | item `parent` | occurrence-date order within project/rule order |
 | `operations/v1` | `operations: Operation[]` | no | each operation has `id`, `at`, `actor`, `kind`, `summary`, `undone`, and `undoable` |
 | `undo/v1` | `operation: Operation`, `affected_issues: integer`, `affected_sprints: integer`, `undone: boolean` | no | `undone` is false for a preview and true after `--yes` |
+
+### Ledger and sync schemas
+
+These schemas are produced by the [ledger and sync](sync.md) commands. Paths are absolute strings. `seconds` is the elapsed time of the command and is not stable between runs.
+
+| Schema | Key | Type | Nullable | Notes or example |
+|---|---|---|:---:|---|
+| `store-which/v1` | `store` | string | yes | ledger name; `null` for a single file |
+| `store-which/v1` | `database` | string | no | database that the command would open |
+| `store-which/v1` | `source` | string | no | `db-flag`, `store-flag`, `key`, `db-env`, `store-env`, `project-file`, `default`, or `single-file` |
+| `store-which/v1` | `file` | string | yes | `.rs-tickets.toml` or `stores.toml` that named the ledger |
+| `store-which/v1` | `variable` | string | yes | `RS_TICKETS_DB` or `RS_TICKETS_STORE` when one of them decided |
+| `store-list/v1` | `stores` | object[] | no | `{name,path,default,current,remote}` in name order; `remote` may be null |
+| `store-list/v1` | `current` | store-which object | yes | how the current ledger was chosen; `null` when choosing failed |
+| `store-list/v1` | `error` | string | yes | why choosing failed |
+| `store-default/v1` | `default`, `file` | string | no | new default and the `stores.toml` path |
+| `store-remove/v1` | `name`, `path` | string | no | removed registration and its directory |
+| `store-remove/v1` | `was_default`, `directory_kept` | boolean | no | `directory_kept` is always `true` |
+| `store-init/v1` | `name`, `path`, `ledger_id`, `replica` | string | no | new ledger and this machine's replica id |
+| `store-init/v1` | `from` | string | yes | `--from` database |
+| `store-init/v1` | `genesis` | object | no | `{file,groups,operations,bytes}` |
+| `store-init/v1` | `comparison`, `source_changes` | comparison | no | the ledger's database against one rebuilt from the genesis (always `same: true`), and what turning the source into a ledger changed |
+| `store-init/v1` | `git` | object | no | `{repository,remote,pushed,warning}`; `remote` and `warning` may be null |
+| `store-clone/v1` | `name`, `path`, `url`, `ledger_id` | string | no | cloned ledger |
+| `store-clone/v1`, `sync-verify/v1`, `sync-rebuild/v1` | `groups`, `operations` | integer | no | operation groups and operations read from the log |
+| `sync/v1` | `ledger`, `status` | string | no | `status` is `ok`, or `busy` when another sync held the lock |
+| `sync/v1` | `remote`, `committed_pending` | boolean | no | whether the ledger has a remote; whether leftover writes were committed first |
+| `sync/v1` | `rounds`, `push_attempts`, `imported_groups`, `pushed_commits` | integer | no | `imported_groups` counts other replicas' groups applied |
+| `sync/v1` | `rekeyed` | object[] | no | `{kind,old,new}`; `kind` is `issue` or `sprint`, for example `{"kind":"issue","old":"DEMO-2~D7E3","new":"DEMO-3"}` |
+| `sync-status/v1` | `ledger` | string | no | ledger name |
+| `sync-status/v1` | `git`, `failing` | boolean | no | whether git and the repository are usable; whether the last sync failed |
+| `sync-status/v1` | `remote` | string | yes | `origin` URL |
+| `sync-status/v1` | `unpushed` | integer | yes | commits not on the remote's `main`; `null` without a remote |
+| `sync-status/v1` | `last_success`, `last_failure` | object | yes | `{at,message}` |
+| `sync-status/v1` | `replicas` | object[] | no | `{replica,host,created_at,last_hlc,own}`; `host`, `created_at`, and `last_hlc` may be null |
+| `sync-status/v1` | `recent_rekeys` | object[] | no | `{at,kind,old,new}`, newest last |
+| `sync-verify/v1` | `same` | boolean | no | whether the databases agree; the exit status is 1 when they do not |
+| `sync-verify/v1` | `comparison` | comparison | no | see below |
+| `sync-rebuild/v1` | `backup`, `replica` | string | yes | copy of the replaced database; this machine's replica id |
+| `sync-rebuild/v1` | `carried` | object | no | `{import_raw,events,operations}` row counts carried over from the old database |
+| `sync-rebuild/v1` | `changes` | comparison | yes | the rebuilt database against the one it replaced |
+| `config/v1` | `file` | string | no | configuration file that was read or written |
+| `config/v1` | `key` | string | no | `snapshot.path`, `sync.auto`, `sync.tui_fetch_minutes`, or `sync.create_fetch_timeout_ms` |
+| `config/v1` | `value` | string, boolean, or integer | yes | value after the command; `null` when the key is not set |
+| `stats-all-stores/v1` | `stores` | object[] | no | `stats/v1` objects with an added `store` field, one per ledger |
+| `stats-all-stores/v1` | `total` | `stats/v1` object | no | sum over the ledgers |
+
+A comparison is `{same,canonical_same,differing_rows,differing_columns,differences}`: `same` and `canonical_same` are booleans, `differing_rows` is an integer, `differing_columns` is `{table,column,rows,left_only,right_only}[]` (column `*` stands for rows that exist on one side only), and `differences` lists at most 20 examples as `{table,row,column,left,right}`, where `left` and `right` may be null.
+
+With `--all-stores`, `list/v1` and `pick/v1` keep their shape; each issue gets a trailing `store: string` field (`null` when no ledger is registered and the single file was read). Issue `key` values stay without the ledger name.
+
+Examples: `{"schema":"rs-tickets.store-which/v1","store":"personal","database":"/home/me/.local/share/rs-tickets/stores/personal/local/tickets.db","source":"default","file":"/home/me/.local/share/rs-tickets/stores.toml","variable":null}`; `{"schema":"rs-tickets.config/v1","file":"/home/me/.local/share/rs-tickets/stores/personal/local/config.toml","key":"sync.auto","value":null}`.
 
 ## Sprint velocity
 

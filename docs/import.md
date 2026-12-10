@@ -44,7 +44,7 @@ rs-tickets --db ./tickets.db --json export --format jsonl --out ./export
 rs-tickets --db ./restored.db --json restore ./export
 ```
 
-Restore requires a database with no user data. Every table has one JSON Lines file, including `project_aliases.jsonl`, `issue_key_aliases.jsonl`, `operations.jsonl`, `views.jsonl`, `recur_rules.jsonl`, and `recur_occurrences.jsonl`, and `manifest.json` records schema version 5 and row counts. Exports from schema versions 1 through 4 can still be restored into the current database; data for tables introduced later starts empty.
+Restore requires a database with no user data. Every table has one JSON Lines file, including `project_aliases.jsonl`, `issue_key_aliases.jsonl`, `operations.jsonl`, `views.jsonl`, `recur_rules.jsonl`, and `recur_occurrences.jsonl`, and `manifest.json` records schema version 6 and row counts. Exports from schema versions 1 through 5 can still be restored into the current database; data for tables introduced later starts empty.
 
 ## Backup and mirrors
 
@@ -52,7 +52,7 @@ Restore requires a database with no user data. Every table has one JSON Lines fi
 rs-tickets --db ./tickets.db --json backup --dir ./backups
 ```
 
-Without `--dir`, backups go to `backups/` under the platform data directory (`$HOME/.local/share/rs-tickets/` on Linux and macOS, `%APPDATA%\rs-tickets\` on Windows). Each run writes `tickets-YYYYMMDD.db` through SQLite's online backup API and `jsonl-YYYYMMDD/`. The command retains the most recent 14 daily generations and the first retained generation of each of the most recent 12 months.
+Without `--dir`, backups of a single file go to `backups/` under the platform data directory (`$HOME/.local/share/rs-tickets/` on Linux and macOS, `%APPDATA%\rs-tickets\` on Windows), and backups of a [ledger](sync.md) go to the ledger's `local/backups/`. Each run writes `tickets-YYYYMMDD.db` through SQLite's online backup API and `jsonl-YYYYMMDD/`. The command retains the most recent 14 daily generations and the first retained generation of each of the most recent 12 months.
 
 Optional mirrors are read from `config.toml` beside the selected database:
 
