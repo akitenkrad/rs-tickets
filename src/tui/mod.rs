@@ -20,8 +20,18 @@ pub mod ui;
 
 const EVENT_POLL: Duration = Duration::from_millis(100);
 
-pub fn run(database: &Path, jql: Option<String>, graphics: GraphicsPreference, lang: Lang) -> AppResult<()> {
-    let mut app = App::open(database, jql, graphics, lang)?;
+/// Runs the TUI on `database`, the database of `ledgers.current` when there are ledgers.
+pub fn run(database: &Path, jql: Option<String>, graphics: GraphicsPreference, lang: Lang, ledgers: app::TuiLedgers) -> AppResult<()> {
+    let mut app = App::open_with_ledgers(
+        database,
+        jql,
+        graphics,
+        lang,
+        Box::new(editor::ProcessEditor::from_environment(editor::CrosstermTerminalMode)),
+        app::EditorEnvironment::from_process(),
+        ledgers,
+        Box::new(app::ProcessSyncLauncher),
+    )?;
     terminal::run(graphics, None, |terminal, detected| {
         app.set_graphics_detection(detected.result);
         run_loop(terminal, app)

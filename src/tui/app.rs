@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
@@ -18,11 +18,11 @@ use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
 use crate::obsidian::IssueNote;
 use crate::snapshot;
-use crate::store::Store;
 use crate::store::issues::{CreateIssueInput, EditIssueInput, IssueView};
 use crate::store::query::{DescendantCategoryCounts, ListIssue, TreeGroup, TreeView};
-use crate::store::sprints::{CreateSprintInput, EditSprintInput, SprintData, VelocityView};
+use crate::store::sprints::{CreateSprintInput, EditSprintInput, SprintAt, SprintData, VelocityView};
 use crate::store::views::StoredView;
+use crate::store::{LedgerNames, Store};
 pub(crate) use crate::views::{DueFilter, ListFilter, ListSortField, SortDirection};
 use crate::views::{ListSort, ViewDefinition, view_jql};
 use crate::viz::cache::ChartImageCache;
@@ -96,7 +96,7 @@ impl EditorEnvironment {
         Self { visual, editor, path }
     }
 
-    fn from_process() -> Self {
+    pub fn from_process() -> Self {
         Self {
             visual: std::env::var("VISUAL").ok(),
             editor: std::env::var("EDITOR").ok(),
@@ -413,6 +413,11 @@ impl CreateField {
 
 pub(crate) enum Modal {
     Help,
+    /// The ledgers to show, and (`None`) every ledger at once.
+    LedgerChoice {
+        options: Vec<Option<String>>,
+        selected: usize,
+    },
     UndoConfirm {
         id: i64,
         summary: String,
@@ -536,6 +541,99 @@ struct ActiveView {
     state: ViewDefinition,
 }
 
+/// A registered ledger the TUI can show (05 §9.4).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LedgerEntry {
+    pub name: String,
+    pub database: PathBuf,
+}
+
+/// The ledgers the TUI knows: the one it shows, the default one, and every registered one in name
+/// order. Empty for a single file: the TUI then behaves as before ledgers existed.
+#[derive(Clone, Debug, Default)]
+pub struct TuiLedgers {
+    pub current: Option<String>,
+    pub default: Option<String>,
+    pub ledgers: Vec<LedgerEntry>,
+}
+
+impl TuiLedgers {
+    /// The registered ledgers of `stores.toml`, showing `current`.
+    pub fn from_registry(current: &str, registry: &crate::store::ledger::Registry) -> Self {
+        Self {
+            current: Some(current.to_owned()),
+            default: registry.default.clone(),
+            ledgers: registry
+                .stores
+                .iter()
+                .map(|entry| LedgerEntry {
+                    name: entry.name.clone(),
+                    database: crate::store::ledger::database_of(&entry.path),
+                })
+                .collect(),
+        }
+    }
+
+    fn database_of(&self, name: &str) -> Option<&Path> {
+        self.ledgers.iter().find(|entry| entry.name == name).map(|entry| entry.database.as_path())
+    }
+
+    fn names(&self, name: Option<&str>) -> LedgerNames {
+        LedgerNames::new(name.map(str::to_owned), self.default.clone())
+    }
+}
+
+/// Starts the background sync of a ledger (05 §7.2). Replaced in tests, which count the starts
+/// instead of running `rs-tickets sync --background`.
+pub trait SyncLauncher {
+    /// Starts it for the ledger at `root`, found again by `selector` (`--store <name>` or
+    /// `--db <path>`). Returns whether one was started.
+    fn launch(&mut self, root: &Path, selector: &[OsString]) -> bool;
+}
+
+/// Starts `rs-tickets sync --background` detached, as a write on the command line does.
+pub struct ProcessSyncLauncher;
+
+impl SyncLauncher for ProcessSyncLauncher {
+    fn launch(&mut self, root: &Path, selector: &[OsString]) -> bool {
+        crate::store::git_sync::spawn_background(root, selector)
+    }
+}
+
+/// How often the TUI reads the sync state of the ledgers it shows (`git rev-list` each time).
+const SYNC_GLANCE_INTERVAL: Duration = Duration::from_secs(30);
+/// The query of the view of every ledger.
+const ALL_STORES_QUERY: &str = "statusCategory != Done ORDER BY due ASC, priority DESC, created DESC";
+const ALL_STORES_QUERY_WITH_DONE: &str = "ORDER BY due ASC, priority DESC, created DESC";
+
+/// The ledger name and the key of a row of the view of every ledger (`work:TASK-12`); a key
+/// without a name is the key itself. Keys never hold `:` (05 §9.3).
+pub fn split_row_key(key: &str) -> (Option<&str>, &str) {
+    match key.split_once(':') {
+        Some((name, key)) => (Some(name), key),
+        None => (None, key),
+    }
+}
+
+/// The text of the sync part of the status line (05 §7.4): the ledger (or every ledger), the
+/// commits the remote lacks, and whether syncing fails.
+pub fn sync_status_text(lang: Lang, ledger: &str, glance: &crate::store::git_sync::SyncGlance) -> String {
+    let mut parts = vec![format!("[{ledger}]")];
+    if let Some(unpushed) = glance.unpushed {
+        parts.push(match lang {
+            Lang::En => format!("unpushed {unpushed}"),
+            Lang::Ja => format!("未push {unpushed}"),
+        });
+    }
+    if glance.failing {
+        parts.push(match lang {
+            Lang::En => "sync failing".to_owned(),
+            Lang::Ja => "同期失敗".to_owned(),
+        });
+    }
+    parts.join(" · ")
+}
+
 /// Where a sprint choice sends issues.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SprintTarget {
@@ -582,8 +680,8 @@ pub struct App {
     settings_selected: usize,
     full_redraw: bool,
     sprints: Vec<SprintData>,
-    navigable_sprint_ids: Vec<i64>,
-    selected_sprint_id: Option<i64>,
+    navigable_sprint_rows: Vec<i64>,
+    selected_sprint_row: Option<i64>,
     sprint_selected_from_search: bool,
     sprint_rows: Vec<ListIssue>,
     sprint_show_done: BTreeSet<i64>,
@@ -612,6 +710,24 @@ pub struct App {
     wbs_zoom: usize,
     pub(crate) graphics_detection: GraphicsDetection,
     pub(crate) chart_images: RefCell<ChartImageCache>,
+    /// The registered ledgers (empty for a single file).
+    ledgers: TuiLedgers,
+    /// The ledger `store` belongs to. In the view of every ledger, the one of the issue acted on
+    /// last; otherwise the current one.
+    active_store: Option<String>,
+    /// The other ledgers opened for the view of every ledger.
+    parked: BTreeMap<String, Store>,
+    /// Whether the list shows every ledger (keys `<ledger>:<key>`).
+    all_stores: bool,
+    all_stores_query: String,
+    /// The tree of each ledger in the view of every ledger, in name order.
+    all_store_trees: Vec<(String, TreeView)>,
+    sync_launcher: Box<dyn SyncLauncher>,
+    /// When the background sync of each ledger was last started.
+    last_sync_launch: BTreeMap<String, Instant>,
+    /// The sync state of the ledgers shown, and when it was read.
+    sync_glance: Option<crate::store::git_sync::SyncGlance>,
+    last_sync_glance: Option<Instant>,
 }
 
 impl App {
@@ -640,11 +756,37 @@ impl App {
         jql: Option<String>,
         graphics: GraphicsPreference,
         lang: Lang,
-        mut editor: Box<dyn Editor>,
+        editor: Box<dyn Editor>,
         editor_environment: EditorEnvironment,
     ) -> AppResult<Self> {
+        Self::open_with_ledgers(
+            database,
+            jql,
+            graphics,
+            lang,
+            editor,
+            editor_environment,
+            TuiLedgers::default(),
+            Box::new(ProcessSyncLauncher),
+        )
+    }
+
+    /// Opens the TUI on `database`, which is the database of `ledgers.current` when there are
+    /// ledgers. Starts the ledger's background sync (05 §7.4).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with_ledgers(
+        database: &Path,
+        jql: Option<String>,
+        graphics: GraphicsPreference,
+        lang: Lang,
+        mut editor: Box<dyn Editor>,
+        editor_environment: EditorEnvironment,
+        ledgers: TuiLedgers,
+        sync_launcher: Box<dyn SyncLauncher>,
+    ) -> AppResult<Self> {
         editor.set_database(database);
-        let store = Store::open(database)?;
+        let mut store = Store::open(database)?;
+        store.set_names(ledgers.names(ledgers.current.as_deref()));
         let query = match jql.or(config::load(database)?.tui.default_jql) {
             Some(query) => query,
             None => default_query(&store)?,
@@ -690,8 +832,8 @@ impl App {
             settings_selected: 0,
             full_redraw: false,
             sprints: Vec::new(),
-            navigable_sprint_ids: Vec::new(),
-            selected_sprint_id: None,
+            navigable_sprint_rows: Vec::new(),
+            selected_sprint_row: None,
             sprint_selected_from_search: false,
             sprint_rows: Vec::new(),
             sprint_show_done: BTreeSet::new(),
@@ -724,7 +866,20 @@ impl App {
                 reason: GraphicsReason::Disabled,
             },
             chart_images: RefCell::new(ChartImageCache::new()),
+            active_store: ledgers.current.clone(),
+            ledgers,
+            parked: BTreeMap::new(),
+            all_stores: false,
+            all_stores_query: ALL_STORES_QUERY.to_owned(),
+            all_store_trees: Vec::new(),
+            sync_launcher,
+            last_sync_launch: BTreeMap::new(),
+            sync_glance: None,
+            last_sync_glance: None,
         };
+        let now = Instant::now();
+        app.launch_due_syncs(now, true);
+        app.read_sync_glance(now);
         app.rebuild_rows()?;
         app.rebuild_wbs_rows()?;
         app.reload_sprints()?;
@@ -738,6 +893,18 @@ impl App {
             return self.handle_modal(key);
         }
         match key {
+            Key::Char('L') => {
+                self.open_ledger_choice();
+                return Ok(());
+            }
+            Key::Char('A') => {
+                let on = !self.all_stores;
+                return self.set_all_stores(on);
+            }
+            Key::Char('u') if self.all_stores => {
+                self.not_in_all_stores();
+                return Ok(());
+            }
             Key::Char('u') => {
                 match self.store.undo_preview(None) {
                     Ok(preview) => {
@@ -780,12 +947,19 @@ impl App {
     }
 
     pub fn refresh_if_due(&mut self, now: Instant) -> AppResult<bool> {
+        self.launch_due_syncs(now, false);
+        if self
+            .last_sync_glance
+            .is_none_or(|last| now.saturating_duration_since(last) >= SYNC_GLANCE_INTERVAL)
+        {
+            self.read_sync_glance(now);
+        }
         let note_index_changed = self.poll_note_index()?;
         if now.saturating_duration_since(self.last_revision_check) < REFRESH_INTERVAL {
             return Ok(note_index_changed);
         }
         self.last_revision_check = now;
-        let revision = self.store.revision()?;
+        let revision = self.combined_revision()?;
         if revision == self.revision {
             return Ok(note_index_changed);
         }
@@ -857,8 +1031,15 @@ impl App {
         std::mem::take(&mut self.full_redraw)
     }
 
+    /// The number of the selected sprint.
     pub fn selected_sprint_id(&self) -> Option<i64> {
-        self.selected_sprint_id
+        self.selected_sprint().map(|sprint| sprint.id)
+    }
+
+    /// The row id of the selected sprint: unlike its number, it names one sprint while two share
+    /// a number (05 §6.2).
+    pub fn selected_sprint_row(&self) -> Option<i64> {
+        self.selected_sprint_row
     }
 
     pub fn wbs_window(&self) -> Window {
@@ -878,10 +1059,17 @@ impl App {
     }
 
     pub fn query(&self) -> &str {
-        &self.query
+        if self.all_stores { &self.all_stores_query } else { &self.query }
     }
 
     pub(crate) fn list_summary(&self) -> Option<String> {
+        if self.all_stores {
+            let names = self.ledger_names().join(", ");
+            return Some(match self.lang {
+                Lang::En => format!("All ledgers: {names}"),
+                Lang::Ja => format!("全台帳: {names}"),
+            });
+        }
         let labels = i18n::tui_labels(self.lang);
         let mut parts = Vec::new();
         if !self.list_filter.issue_types.is_empty() {
@@ -979,6 +1167,12 @@ impl App {
 
     pub(crate) fn issue_count(&self) -> usize {
         match self.screen {
+            Screen::List | Screen::Detail if self.all_stores => self
+                .all_store_trees
+                .iter()
+                .flat_map(|(_, tree)| tree.groups.iter())
+                .map(matched_group_count)
+                .sum(),
             Screen::List | Screen::Detail => self.tree.groups.iter().map(matched_group_count).sum(),
             Screen::Sprint => self.sprint_rows.len(),
             Screen::Planning => self.planning_backlog.len() + self.planning_sprint.len(),
@@ -1023,7 +1217,8 @@ impl App {
     }
 
     pub(crate) fn selected_sprint(&self) -> Option<&SprintData> {
-        self.selected_sprint_id.and_then(|id| self.sprints.iter().find(|sprint| sprint.id == id))
+        self.selected_sprint_row
+            .and_then(|row| self.sprints.iter().find(|sprint| sprint.row == row))
     }
 
     pub(crate) fn sprint_selected_from_search(&self) -> bool {
@@ -1044,8 +1239,8 @@ impl App {
     }
 
     pub(crate) fn selected_sprint_progress(&self) -> (usize, usize) {
-        self.selected_sprint_id()
-            .and_then(|id| self.store.sprint(id, true).ok())
+        self.selected_sprint_row
+            .and_then(|row| self.store.sprint_by_row(row, true).ok())
             .and_then(|sprint| sprint.issues)
             .map(|issues| {
                 let done = issues.iter().filter(|issue| issue.category == "done").count();
@@ -1122,8 +1317,8 @@ impl App {
     }
 
     pub(crate) fn burndown_points(&self) -> Vec<crate::viz::burndown::BurndownPoint> {
-        self.selected_sprint_id()
-            .and_then(|id| self.store.burndown(id).ok())
+        self.selected_sprint_row
+            .and_then(|row| self.store.burndown_at(SprintAt::Row(row)).ok())
             .map(|report| {
                 report
                     .days
@@ -1137,6 +1332,22 @@ impl App {
     }
 
     fn handle_list_key(&mut self, key: Key) -> AppResult<()> {
+        if self.all_stores {
+            match key {
+                Key::Char('n' | 'b' | '/' | 'f' | 'o' | 'v' | 'S') => {
+                    self.not_in_all_stores();
+                    return Ok(());
+                }
+                Key::Char('x') => return self.toggle_all_stores_done(),
+                Key::Char('Z') => {
+                    self.expand_all_stores();
+                    return self.rebuild_rows();
+                }
+                // What acts on the selected issue acts in its ledger (05 §9.4).
+                Key::Enter | Key::Char('s' | 'd' | 'm' | 'O') => self.focus_selected_row()?,
+                _ => {}
+            }
+        }
         match key {
             Key::Up | Key::Char('k') => self.move_selection(-1),
             Key::Down | Key::Char('j') => self.move_selection(1),
@@ -1227,8 +1438,8 @@ impl App {
             }
             Key::Char('E') => self.open_sprint_edit(),
             Key::Char('S') => {
-                if let Some(id) = self.selected_sprint_id() {
-                    let result = self.store.start_sprint(id, "tui");
+                if let Some(row) = self.selected_sprint_row {
+                    let result = self.store.start_sprint_at(SprintAt::Row(row), "tui");
                     self.finish_write(result.map(|_| ()))?;
                 }
             }
@@ -1421,6 +1632,25 @@ impl App {
         }
         let keep = match &mut modal {
             Modal::Help => key != Key::Char('q'),
+            Modal::LedgerChoice { options, selected } => match key {
+                Key::Up | Key::Char('k') => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                Key::Down | Key::Char('j') => {
+                    *selected = (*selected + 1).min(options.len().saturating_sub(1));
+                    true
+                }
+                Key::Enter => {
+                    match options.get(*selected).cloned() {
+                        Some(Some(name)) => self.switch_ledger(&name)?,
+                        Some(None) => self.set_all_stores(true)?,
+                        None => {}
+                    }
+                    false
+                }
+                _ => true,
+            },
             Modal::UndoConfirm { id, .. } => match key {
                 Key::Char('y') => {
                     let result = self.store.undo(Some(*id), "tui").map(|_| ());
@@ -1862,9 +2092,9 @@ impl App {
                     true
                 }
                 Key::Enter => {
-                    let selected_id = self.sprint_search_results(value).get(*selected).map(|sprint| sprint.id);
+                    let selected_id = self.sprint_search_results(value).get(*selected).map(|sprint| sprint.row);
                     if let Some(id) = selected_id {
-                        self.selected_sprint_id = Some(id);
+                        self.selected_sprint_row = Some(id);
                         self.sprint_selected_from_search = true;
                         self.sprint_selected = 0;
                         self.reload_sprint_rows()?;
@@ -2030,6 +2260,7 @@ impl App {
                     true
                 }
                 Key::Enter => {
+                    crate::store::git_sync::fetch_before_create(&mut self.store);
                     let result = self.store.create_issue(
                         CreateIssueInput {
                             project: project.clone(),
@@ -2071,9 +2302,9 @@ impl App {
                     true
                 }
                 Key::Enter if editing.is_some() => {
-                    let id = editing.unwrap_or_default();
-                    let result = self.store.edit_sprint(
-                        id,
+                    let row = editing.unwrap_or_default();
+                    let result = self.store.edit_sprint_at(
+                        SprintAt::Row(row),
                         EditSprintInput {
                             name: Some(name.trim().to_owned()),
                             start: Some((!start.trim().is_empty()).then(|| start.trim().to_owned())),
@@ -2096,6 +2327,7 @@ impl App {
                 }
                 Key::Enter => {
                     let project = self.current_project()?;
+                    crate::store::git_sync::fetch_before_create(&mut self.store);
                     let created = self.store.create_sprint(
                         CreateSprintInput {
                             project,
@@ -2108,10 +2340,10 @@ impl App {
                     );
                     match created {
                         Ok(created) => {
-                            let id = created.sprint.id;
+                            let id = created.sprint.row;
                             self.finish_write(Ok(()))?;
-                            if self.sprints.iter().any(|sprint| sprint.id == id) {
-                                self.selected_sprint_id = Some(id);
+                            if self.sprints.iter().any(|sprint| sprint.row == id) {
+                                self.selected_sprint_row = Some(id);
                                 self.sprint_selected_from_search = false;
                                 self.reload_sprint_rows()?;
                             }
@@ -2124,8 +2356,9 @@ impl App {
             },
             Modal::SprintDelete { id, .. } => match key {
                 Key::Char('y') => {
-                    let result = self.store.delete_sprint(*id, "tui").map(|_| ());
-                    if result.is_ok() && self.wbs_source == WbsSource::Sprint && self.wbs_sprint_id == Some(*id) {
+                    let number = self.sprints.iter().find(|sprint| sprint.row == *id).map(|sprint| sprint.id);
+                    let result = self.store.delete_sprint_at(SprintAt::Row(*id), "tui").map(|_| ());
+                    if result.is_ok() && self.wbs_source == WbsSource::Sprint && number.is_some() && self.wbs_sprint_id == number {
                         self.wbs_source = WbsSource::Issues;
                         self.wbs_sprint_id = None;
                     }
@@ -2153,14 +2386,17 @@ impl App {
                     let target = options[*selected].1;
                     let result = match *kind {
                         SprintChoiceKind::Complete(id) => match target {
-                            SprintTarget::NewSprint => self.store.complete_sprint_into_new(id, "tui").map(|_| ()),
-                            SprintTarget::Backlog => self.store.complete_sprint(id, "backlog", "tui").map(|_| ()),
-                            SprintTarget::Sprint(target) => self.store.complete_sprint(id, &target.to_string(), "tui").map(|_| ()),
+                            SprintTarget::NewSprint => self.store.complete_sprint_into_new_at(SprintAt::Row(id), "tui").map(|_| ()),
+                            SprintTarget::Backlog => self.store.complete_sprint_at(SprintAt::Row(id), None, "tui").map(|_| ()),
+                            SprintTarget::Sprint(target) => self
+                                .store
+                                .complete_sprint_at(SprintAt::Row(id), Some(SprintAt::Row(target)), "tui")
+                                .map(|_| ()),
                         },
                         SprintChoiceKind::Move => {
                             let keys = vec![issue_key.clone().unwrap_or_default()];
                             match target {
-                                SprintTarget::Sprint(id) => self.store.add_to_sprint(id, &keys, "tui").map(|_| ()),
+                                SprintTarget::Sprint(row) => self.store.add_to_sprint_at(SprintAt::Row(row), &keys, "tui").map(|_| ()),
                                 SprintTarget::Backlog | SprintTarget::NewSprint => self.store.remove_from_sprints(&keys, "tui").map(|_| ()),
                             }
                         }
@@ -2206,8 +2442,9 @@ impl App {
             self.rebuild_rows()?;
             return Ok(());
         }
-        self.detail = Some(self.store.issue(&row.key, true, true)?);
-        self.detail_notes = self.notes_for_key(&row.key)?;
+        let key = split_row_key(&row.key).1.to_owned();
+        self.detail = Some(self.store.issue(&key, true, true)?);
+        self.detail_notes = self.notes_for_key(&key)?;
         self.detail_scroll = 0;
         self.detail_return = Screen::List;
         self.screen = Screen::Detail;
@@ -2244,6 +2481,10 @@ impl App {
     }
 
     fn switch_screen(&mut self, screen: Screen) -> AppResult<()> {
+        // The other screens show one ledger: leaving the list leaves the view of every ledger.
+        if self.all_stores && !matches!(screen, Screen::List | Screen::Detail) {
+            self.set_all_stores(false)?;
+        }
         self.detail = None;
         self.detail_notes.clear();
         self.detail_scroll = 0;
@@ -2293,29 +2534,29 @@ impl App {
     }
 
     fn reload_sprints(&mut self) -> AppResult<()> {
-        let selected_id = self.selected_sprint_id();
+        let selected_id = self.selected_sprint_row;
         let project = match self.current_project() {
             Ok(project) => project,
             Err(_) => {
                 self.sprints.clear();
-                self.navigable_sprint_ids.clear();
-                self.selected_sprint_id = None;
+                self.navigable_sprint_rows.clear();
+                self.selected_sprint_row = None;
                 self.sprint_selected_from_search = false;
                 self.sprint_rows.clear();
                 return Ok(());
             }
         };
         self.sprints = self.store.sprints(&project, &[])?.sprints;
-        self.navigable_sprint_ids = self
+        self.navigable_sprint_rows = self
             .sprints
             .iter()
             .filter(|sprint| matches!(sprint.state.as_str(), "active" | "future"))
-            .map(|sprint| sprint.id)
+            .map(|sprint| sprint.row)
             .collect();
-        let selected_exists = selected_id.is_some_and(|id| self.sprints.iter().any(|sprint| sprint.id == id));
-        let selected_is_navigable = selected_id.is_some_and(|id| self.navigable_sprint_ids.contains(&id));
+        let selected_exists = selected_id.is_some_and(|row| self.sprints.iter().any(|sprint| sprint.row == row));
+        let selected_is_navigable = selected_id.is_some_and(|id| self.navigable_sprint_rows.contains(&id));
         if !(selected_exists && (selected_is_navigable || self.sprint_selected_from_search)) {
-            self.selected_sprint_id = self.navigable_sprint_ids.first().copied();
+            self.selected_sprint_row = self.navigable_sprint_rows.first().copied();
             self.sprint_selected_from_search = false;
         }
         self.reload_sprint_rows()?;
@@ -2323,19 +2564,19 @@ impl App {
     }
 
     fn cycle_sprint(&mut self, delta: isize) -> AppResult<()> {
-        if self.navigable_sprint_ids.is_empty() {
+        if self.navigable_sprint_rows.is_empty() {
             return Ok(());
         }
         let next = match self
-            .selected_sprint_id
-            .and_then(|id| self.navigable_sprint_ids.iter().position(|candidate| *candidate == id))
+            .selected_sprint_row
+            .and_then(|id| self.navigable_sprint_rows.iter().position(|candidate| *candidate == id))
         {
-            Some(current) if delta < 0 => current.checked_sub(1).unwrap_or(self.navigable_sprint_ids.len() - 1),
-            Some(current) => (current + 1) % self.navigable_sprint_ids.len(),
-            None if delta < 0 => self.navigable_sprint_ids.len() - 1,
+            Some(current) if delta < 0 => current.checked_sub(1).unwrap_or(self.navigable_sprint_rows.len() - 1),
+            Some(current) => (current + 1) % self.navigable_sprint_rows.len(),
+            None if delta < 0 => self.navigable_sprint_rows.len() - 1,
             None => 0,
         };
-        self.selected_sprint_id = Some(self.navigable_sprint_ids[next]);
+        self.selected_sprint_row = Some(self.navigable_sprint_rows[next]);
         self.sprint_selected_from_search = false;
         self.sprint_selected = 0;
         if self.screen == Screen::Planning {
@@ -2380,8 +2621,8 @@ impl App {
 
     fn reload_planning_sprint_rows(&mut self) -> AppResult<()> {
         let selected = self.planning_sprint.get(self.planning_sprint_selected).map(|issue| issue.key.clone());
-        self.planning_sprint = match self.selected_sprint_id() {
-            Some(id) => self.store.planning_sprint_issues(id)?,
+        self.planning_sprint = match self.selected_sprint_row {
+            Some(row) => self.store.planning_sprint_issues(SprintAt::Row(row))?,
             None => Vec::new(),
         };
         self.planning_sprint_selected = selected
@@ -2448,7 +2689,7 @@ impl App {
     }
 
     fn move_planning_to_sprint(&mut self) -> AppResult<()> {
-        let Some(id) = self.selected_sprint_id() else { return Ok(()) };
+        let Some(row) = self.selected_sprint_row else { return Ok(()) };
         let keys = if self.planning_backlog_marks.is_empty() {
             self.planning_backlog
                 .get(self.planning_backlog_selected)
@@ -2459,7 +2700,7 @@ impl App {
         };
         let selected = self.planning_backlog.get(self.planning_backlog_selected).map(|issue| issue.key.clone());
         if !keys.is_empty() {
-            let result = self.store.add_to_sprint(id, &keys, "tui").map(|_| ());
+            let result = self.store.add_to_sprint_at(SprintAt::Row(row), &keys, "tui").map(|_| ());
             self.finish_planning_write(result)?;
             if let Some(selected) = selected
                 && let Some(index) = self.planning_sprint.iter().position(|issue| issue.key == selected)
@@ -2530,7 +2771,7 @@ impl App {
     }
 
     fn reload_sprint_rows(&mut self) -> AppResult<()> {
-        let Some(id) = self.selected_sprint_id() else {
+        let Some(id) = self.selected_sprint_row else {
             self.sprint_rows.clear();
             self.sprint_selected = 0;
             return Ok(());
@@ -2538,7 +2779,7 @@ impl App {
         let today = crate::clock::today()?;
         self.sprint_rows = self
             .store
-            .sprint(id, true)?
+            .sprint_by_row(id, true)?
             .issues
             .unwrap_or_default()
             .into_iter()
@@ -2585,7 +2826,7 @@ impl App {
     }
 
     fn toggle_sprint_done(&mut self) -> AppResult<()> {
-        let Some(id) = self.selected_sprint_id() else {
+        let Some(id) = self.selected_sprint_row else {
             return Ok(());
         };
         if !self.sprint_show_done.remove(&id) {
@@ -2600,12 +2841,12 @@ impl App {
     }
 
     fn open_sprint_complete(&mut self) {
-        let Some(id) = self.selected_sprint_id() else { return };
+        let Some(id) = self.selected_sprint_row else { return };
         let labels = i18n::tui_labels(self.lang);
         let previous_end = self
             .sprints
             .iter()
-            .find(|sprint| sprint.id == id)
+            .find(|sprint| sprint.row == id)
             .and_then(|sprint| sprint.end.as_deref())
             .and_then(|end| NaiveDate::parse_from_str(end, "%Y-%m-%d").ok());
         let today = crate::clock::today().unwrap_or_default();
@@ -2624,8 +2865,8 @@ impl App {
         options.extend(
             self.sprints
                 .iter()
-                .filter(|sprint| sprint.id != id && sprint.state == "future")
-                .map(|sprint| (sprint.name.clone(), SprintTarget::Sprint(sprint.id))),
+                .filter(|sprint| sprint.row != id && sprint.state == "future")
+                .map(|sprint| (sprint_choice_label(sprint), SprintTarget::Sprint(sprint.row))),
         );
         self.modal = Some(Modal::SprintChoice {
             kind: SprintChoiceKind::Complete(id),
@@ -2644,7 +2885,7 @@ impl App {
             return;
         }
         self.modal = Some(Modal::SprintCreate {
-            editing: Some(sprint.id),
+            editing: Some(sprint.row),
             name: sprint.name.clone(),
             start: sprint.start.clone().unwrap_or_default(),
             end: sprint.end.clone().unwrap_or_default(),
@@ -2661,9 +2902,9 @@ impl App {
             self.status = Some(i18n::tui_labels(self.lang).closed_sprint_delete.to_owned());
             return Ok(());
         }
-        let id = sprint.id;
+        let id = sprint.row;
         let name = sprint.name.clone();
-        let issue_count = self.store.sprint_issue_count(id)?;
+        let issue_count = self.store.sprint_issue_count_at(SprintAt::Row(id))?;
         self.modal = Some(Modal::SprintDelete { id, name, issue_count });
         Ok(())
     }
@@ -2677,7 +2918,7 @@ impl App {
             self.sprints
                 .iter()
                 .filter(|sprint| matches!(sprint.state.as_str(), "future" | "active"))
-                .map(|sprint| (sprint.name.clone(), SprintTarget::Sprint(sprint.id))),
+                .map(|sprint| (sprint_choice_label(sprint), SprintTarget::Sprint(sprint.row))),
         );
         self.modal = Some(Modal::SprintChoice {
             kind: SprintChoiceKind::Move,
@@ -2717,18 +2958,19 @@ impl App {
             return Ok(());
         }
 
-        let current_id = issue.sprint.as_ref().map(|sprint| sprint.id);
+        let current_row = issue.sprint.as_ref().map(|sprint| sprint.row);
         let mut options = Vec::new();
-        if current_id.is_some() {
+        if current_row.is_some() {
             options.push((labels.move_to_backlog.to_owned(), SprintTarget::Backlog));
         }
         options.extend(sprints.into_iter().map(|sprint| {
-            let name = if current_id == Some(sprint.id) {
-                format!("{} {}", sprint.name, labels.current_sprint)
+            let label = sprint_choice_label(&sprint);
+            let name = if current_row == Some(sprint.row) {
+                format!("{label} {}", labels.current_sprint)
             } else {
-                sprint.name
+                label
             };
-            (name, SprintTarget::Sprint(sprint.id))
+            (name, SprintTarget::Sprint(sprint.row))
         }));
         self.modal = Some(Modal::SprintChoice {
             kind: SprintChoiceKind::Move,
@@ -2792,10 +3034,14 @@ impl App {
             return Ok(());
         }
         let database = self.database.clone();
+        let names = self.store.names().clone();
         let obsidian = configured.obsidian;
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
-            let result = Store::open(&database).and_then(|store| crate::obsidian::all_notes(&store, &obsidian));
+            let result = Store::open(&database).and_then(|mut store| {
+                store.set_names(names);
+                crate::obsidian::all_notes(&store, &obsidian)
+            });
             let _ = sender.send((generation, result));
         });
         self.note_index_receiver = Some(receiver);
@@ -3185,9 +3431,7 @@ impl App {
     fn finish_write(&mut self, result: AppResult<()>) -> AppResult<()> {
         match result {
             Ok(()) => {
-                let warning = snapshot::write_configured(&self.store)
-                    .err()
-                    .map(|error| i18n::snapshot_warning(self.lang, &error.to_string()));
+                let warning = self.after_write();
                 self.reload()?;
                 self.status = warning;
                 Ok(())
@@ -3217,17 +3461,15 @@ impl App {
     fn finish_planning_write(&mut self, result: AppResult<()>) -> AppResult<()> {
         match result {
             Ok(()) => {
-                let warning = snapshot::write_configured(&self.store)
-                    .err()
-                    .map(|error| i18n::snapshot_warning(self.lang, &error.to_string()));
+                let warning = self.after_write();
                 self.reload_planning_rows()?;
-                self.revision = self.store.revision()?;
+                self.revision = self.combined_revision()?;
                 self.status = warning;
                 Ok(())
             }
             Err(AppError::Conflict { .. }) => {
                 self.reload_planning_rows()?;
-                self.revision = self.store.revision()?;
+                self.revision = self.combined_revision()?;
                 self.status = Some(i18n::tui_labels(self.lang).changed_elsewhere.to_owned());
                 Ok(())
             }
@@ -3323,9 +3565,7 @@ impl App {
     }
 
     fn after_view_write(&mut self) -> AppResult<()> {
-        let warning = snapshot::write_configured(&self.store)
-            .err()
-            .map(|error| i18n::snapshot_warning(self.lang, &error.to_string()));
+        let warning = self.after_write();
         self.reload()?;
         self.status = warning;
         Ok(())
@@ -3488,9 +3728,13 @@ impl App {
             .then(|| self.detail.as_ref().map(|issue| issue.key.clone()))
             .flatten();
         self.status_ranks = load_status_ranks(&self.store)?;
-        let effective = self.effective_query_with(&self.query, &self.list_filter, self.list_sort)?;
-        self.tree = self.store.issue_tree(&effective, None, false)?;
-        sort_tree(&mut self.tree, self.list_sort, &self.status_ranks);
+        if self.all_stores {
+            self.all_store_trees = self.load_all_store_trees();
+        } else {
+            let effective = self.effective_query_with(&self.query, &self.list_filter, self.list_sort)?;
+            self.tree = self.store.issue_tree(&effective, None, false)?;
+            sort_tree(&mut self.tree, self.list_sort, &self.status_ranks);
+        }
         self.rebuild_rows()?;
         self.reload_wbs_tree()?;
         self.rebuild_wbs_rows()?;
@@ -3513,11 +3757,14 @@ impl App {
                 self.close_detail();
             }
         }
-        self.revision = self.store.revision()?;
+        self.revision = self.combined_revision()?;
         Ok(())
     }
 
     fn rebuild_rows(&mut self) -> AppResult<()> {
+        if self.all_stores {
+            return self.rebuild_all_store_rows();
+        }
         let progress = self.store.descendant_category_counts(&self.progress_parent_keys())?;
         let mut rows = Vec::new();
         for group in &self.tree.groups {
@@ -3695,7 +3942,7 @@ impl App {
                     return Ok(());
                 };
                 let project = self.current_project()?;
-                let query = self.wbs_sprint_query(&project, sprint_id);
+                let query = self.wbs_sprint_query(&project, sprint_id, self.selected_sprint_row);
                 self.wbs_tree = self.store.issue_tree(&query, None, false)?;
                 self.wbs_source = WbsSource::Sprint;
                 self.wbs_sprint_id = Some(sprint_id);
@@ -3726,7 +3973,7 @@ impl App {
                     self.align_wbs_window_to_sprint();
                 }
                 let project = self.current_project()?;
-                let query = self.wbs_sprint_query(&project, sprint_id);
+                let query = self.wbs_sprint_query(&project, sprint_id, self.selected_sprint_row);
                 self.wbs_tree = self.store.issue_tree(&query, None, false)?;
             }
         }
@@ -3746,8 +3993,10 @@ impl App {
         self.wbs_window = Window { from, to };
     }
 
-    fn wbs_sprint_query(&self, project: &str, sprint_id: i64) -> String {
-        let done_filter = if self.sprint_show_done.contains(&sprint_id) {
+    /// The WBS query of sprint number `sprint_id`; `row` (its row id) says whether completed
+    /// issues are shown. JQL names sprints by number.
+    fn wbs_sprint_query(&self, project: &str, sprint_id: i64, row: Option<i64>) -> String {
+        let done_filter = if row.is_some_and(|row| self.sprint_show_done.contains(&row)) {
             ""
         } else {
             " AND statusCategory != Done"
@@ -3811,8 +4060,496 @@ impl App {
             // The detail screen acts on the issue it shows. It may have been opened from the
             // sprint or WBS screen, where the issue is often not a visible row of the list.
             Screen::Detail => self.detail.as_ref().map(|issue| (issue.key.clone(), issue.version)),
-            Screen::List => self.selected_row().map(|row| (row.key.clone(), row.version)),
+            Screen::List => self.selected_row().map(|row| (split_row_key(&row.key).1.to_owned(), row.version)),
             Screen::Settings => None,
+        }
+    }
+}
+
+// --- ledgers: switching, the view of every ledger, and sync (05 §7.4, §9.4) -------------------
+
+impl App {
+    /// The ledger the TUI shows (none for a single file).
+    pub fn current_store(&self) -> Option<&str> {
+        self.ledgers.current.as_deref()
+    }
+
+    /// The ledger the issue acted on last belongs to.
+    pub fn active_store(&self) -> Option<&str> {
+        self.active_store.as_deref()
+    }
+
+    /// Whether the list shows the issues of every ledger.
+    pub fn is_all_stores(&self) -> bool {
+        self.all_stores
+    }
+
+    /// The names of the registered ledgers, in name order.
+    pub fn ledger_names(&self) -> Vec<&str> {
+        self.ledgers.ledgers.iter().map(|entry| entry.name.as_str()).collect()
+    }
+
+    /// The sync part of the status line (05 §7.4); none for a single file.
+    pub fn sync_status_line(&self) -> Option<String> {
+        let glance = self.sync_glance?;
+        let label = if self.all_stores {
+            match self.lang {
+                Lang::En => "all ledgers".to_owned(),
+                Lang::Ja => "全台帳".to_owned(),
+            }
+        } else {
+            self.ledgers
+                .current
+                .clone()
+                .or_else(|| {
+                    self.store
+                        .ledger_root()
+                        .and_then(Path::file_name)
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .unwrap_or_default()
+        };
+        Some(sync_status_text(self.lang, &label, &glance))
+    }
+
+    pub(crate) fn ledger_choice_label(&self, choice: Option<&str>) -> String {
+        match choice {
+            Some(name) => {
+                let mut label = name.to_owned();
+                if self.ledgers.default.as_deref() == Some(name) {
+                    label.push_str(match self.lang {
+                        Lang::En => " (default)",
+                        Lang::Ja => "（既定）",
+                    });
+                }
+                if !self.all_stores && self.ledgers.current.as_deref() == Some(name) {
+                    label.push_str(" *");
+                }
+                label
+            }
+            None => {
+                let mut label = match self.lang {
+                    Lang::En => "All ledgers".to_owned(),
+                    Lang::Ja => "全台帳".to_owned(),
+                };
+                if self.all_stores {
+                    label.push_str(" *");
+                }
+                label
+            }
+        }
+    }
+
+    /// The ledgers whose sync the TUI follows: every ledger in the view of every ledger, else the
+    /// one shown. (label, ledger directory, how `rs-tickets sync` finds it again).
+    fn shown_ledgers(&self) -> Vec<(String, PathBuf, Vec<OsString>)> {
+        if self.all_stores {
+            return self
+                .ledgers
+                .ledgers
+                .iter()
+                .filter_map(|entry| {
+                    let root = crate::store::ledger::root_of_database(&entry.database)?;
+                    Some((entry.name.clone(), root, vec!["--store".into(), entry.name.clone().into()]))
+                })
+                .collect();
+        }
+        let (database, name) = match self.ledgers.current.as_deref() {
+            Some(name) => match self.ledgers.database_of(name) {
+                Some(database) => (database.to_owned(), Some(name)),
+                None => (self.database.clone(), None),
+            },
+            None => (self.database.clone(), None),
+        };
+        let Some(root) = crate::store::ledger::root_of_database(&database) else {
+            return Vec::new();
+        };
+        let selector = match name {
+            Some(name) => vec!["--store".into(), name.into()],
+            None => vec!["--db".into(), database.clone().into_os_string()],
+        };
+        vec![(name.map_or_else(|| database.display().to_string(), str::to_owned), root, selector)]
+    }
+
+    /// Starts the background sync of every ledger shown whose interval (`[sync]
+    /// tui_fetch_minutes`, 5 minutes by default) has passed since its last start, or of every one
+    /// when `force` (at start-up, 05 §7.4). The sync runs in another process; the revision check
+    /// shows what it imported.
+    pub fn launch_due_syncs(&mut self, now: Instant, force: bool) {
+        for (label, root, selector) in self.shown_ledgers() {
+            let due = force
+                || crate::store::git_sync::tui_fetch_interval(&root).is_some_and(|interval| {
+                    self.last_sync_launch
+                        .get(&label)
+                        .is_none_or(|last| now.saturating_duration_since(*last) >= interval)
+                });
+            if due {
+                self.sync_launcher.launch(&root, &selector);
+                self.last_sync_launch.insert(label, now);
+            }
+        }
+    }
+
+    /// Reads the sync state of the ledgers shown: unpushed commits (summed) and whether any fails.
+    fn read_sync_glance(&mut self, now: Instant) {
+        self.last_sync_glance = Some(now);
+        let shown = self.shown_ledgers();
+        if shown.is_empty() {
+            self.sync_glance = None;
+            return;
+        }
+        let mut glance = crate::store::git_sync::SyncGlance::default();
+        for (_, root, _) in shown {
+            let one = crate::store::git_sync::glance(&root);
+            if let Some(unpushed) = one.unpushed {
+                glance.unpushed = Some(glance.unpushed.unwrap_or_default() + unpushed);
+            }
+            glance.failing |= one.failing;
+        }
+        self.sync_glance = Some(glance);
+    }
+
+    /// After a successful write, as on the command line (05 §3.2, §6.2): renumbers what this
+    /// replica lost, writes the snapshot, commits the files the write touched and starts the
+    /// background sync. Returns the warnings to show; none of this fails the write.
+    fn after_write(&mut self) -> Option<String> {
+        let mut warnings = Vec::new();
+        let root = self.store.ledger_root().map(Path::to_owned);
+        if let Some(root) = &root {
+            match self.store.rekey_losers("tui") {
+                Ok(rekeyed) => {
+                    crate::store::git_sync::record_rekeys(root, &rekeyed, false);
+                    warnings.extend(rekeyed.iter().map(crate::store::rekey::Rekeyed::line));
+                }
+                Err(error) => crate::store::git_sync::append_log(root, "rekey-failed", &error.to_string()),
+            }
+        }
+        if let Err(error) = snapshot::write_configured(&self.store) {
+            warnings.push(i18n::snapshot_warning(self.lang, &error.to_string()));
+        }
+        if let Some(root) = &root {
+            let writes = self.store.take_ledger_writes();
+            match crate::store::git_sync::commit_writes(root, &writes) {
+                crate::store::git_sync::CommitOutcome::Nothing => {}
+                crate::store::git_sync::CommitOutcome::GitMissing => warnings.push(i18n::sync_disabled_no_git(self.lang).to_owned()),
+                crate::store::git_sync::CommitOutcome::Committed | crate::store::git_sync::CommitOutcome::Failed(_) => {
+                    let (label, selector) = match self.active_store.as_deref() {
+                        Some(name) => (name.to_owned(), vec![OsString::from("--store"), OsString::from(name)]),
+                        None => (
+                            self.database.display().to_string(),
+                            vec![OsString::from("--db"), self.database.clone().into_os_string()],
+                        ),
+                    };
+                    self.sync_launcher.launch(root, &selector);
+                    self.last_sync_launch.insert(label, Instant::now());
+                }
+            }
+            self.read_sync_glance(Instant::now());
+        }
+        (!warnings.is_empty()).then(|| warnings.join(" · "))
+    }
+
+    /// The revision of every ledger shown, to see writes of other processes (a sync, the CLI).
+    fn combined_revision(&self) -> AppResult<i64> {
+        let mut revision = self.store.revision()?;
+        if self.all_stores {
+            for store in self.parked.values() {
+                revision += store.revision()?;
+            }
+        }
+        Ok(revision)
+    }
+
+    fn ledger_unavailable(&mut self) {
+        self.status = Some(match self.lang {
+            Lang::En => "No ledgers: this is a single file".to_owned(),
+            Lang::Ja => "台帳がありません（単一ファイル）".to_owned(),
+        });
+    }
+
+    fn not_in_all_stores(&mut self) {
+        self.status = Some(match self.lang {
+            Lang::En => "Not available in the view of every ledger (A to leave it)".to_owned(),
+            Lang::Ja => "全台帳の表示では使えません（A で戻る）".to_owned(),
+        });
+    }
+
+    fn open_ledger_choice(&mut self) {
+        if self.ledgers.ledgers.is_empty() {
+            self.ledger_unavailable();
+            return;
+        }
+        let mut options = self.ledgers.ledgers.iter().map(|entry| Some(entry.name.clone())).collect::<Vec<_>>();
+        options.push(None);
+        let selected = if self.all_stores {
+            options.len() - 1
+        } else {
+            options
+                .iter()
+                .position(|option| option.as_deref() == self.ledgers.current.as_deref())
+                .unwrap_or(0)
+        };
+        self.modal = Some(Modal::LedgerChoice { options, selected });
+    }
+
+    /// Opens the store of ledger `name` with its names set.
+    fn open_ledger_store(&self, name: &str) -> AppResult<Store> {
+        let database = self
+            .ledgers
+            .database_of(name)
+            .ok_or_else(|| AppError::NotFound(format!("ledger {name}")))?;
+        let mut store = Store::open(database)?;
+        store.set_names(self.ledgers.names(Some(name)));
+        Ok(store)
+    }
+
+    /// Makes ledger `name` the one `store` belongs to; the others stay open while the view of every
+    /// ledger is shown.
+    fn focus(&mut self, name: &str) -> AppResult<()> {
+        if self.active_store.as_deref() == Some(name) {
+            return Ok(());
+        }
+        let store = match self.parked.remove(name) {
+            Some(store) => store,
+            None => self.open_ledger_store(name)?,
+        };
+        let previous = std::mem::replace(&mut self.store, store);
+        if let Some(previous_name) = self.active_store.replace(name.to_owned())
+            && self.all_stores
+        {
+            self.parked.insert(previous_name, previous);
+        }
+        if let Some(database) = self.ledgers.database_of(name) {
+            self.database = database.to_owned();
+        }
+        self.editor.set_database(&self.database);
+        self.restart_note_index()?;
+        Ok(())
+    }
+
+    /// In the view of every ledger, makes the ledger of the selected row the one written to.
+    fn focus_selected_row(&mut self) -> AppResult<()> {
+        if !self.all_stores {
+            return Ok(());
+        }
+        let Some(name) = self.selected.as_deref().and_then(|key| split_row_key(key).0).map(str::to_owned) else {
+            return Ok(());
+        };
+        self.focus(&name)
+    }
+
+    /// Shows ledger `name` alone, as the TUI would have opened it.
+    pub fn switch_ledger(&mut self, name: &str) -> AppResult<()> {
+        if self.ledgers.database_of(name).is_none() {
+            return Err(AppError::NotFound(format!("ledger {name}")));
+        }
+        self.all_stores = false;
+        self.focus(name)?;
+        self.parked.clear();
+        self.all_store_trees.clear();
+        self.ledgers.current = Some(name.to_owned());
+        self.query = match config::load(&self.database)?.tui.default_jql {
+            Some(query) => query,
+            None => default_query(&self.store)?,
+        };
+        self.show_done = !has_done_filter(&self.query);
+        self.reset_view_state();
+        self.reload()?;
+        let now = Instant::now();
+        self.launch_due_syncs(now, true);
+        self.read_sync_glance(now);
+        self.status = Some(match self.lang {
+            Lang::En => format!("Ledger: {name}"),
+            Lang::Ja => format!("台帳: {name}"),
+        });
+        Ok(())
+    }
+
+    /// Shows the issues of every ledger (`on`) or of the current one again.
+    pub fn set_all_stores(&mut self, on: bool) -> AppResult<()> {
+        if self.ledgers.ledgers.is_empty() {
+            self.ledger_unavailable();
+            return Ok(());
+        }
+        if on == self.all_stores {
+            return Ok(());
+        }
+        if on {
+            self.all_stores = true;
+            let mut failures = Vec::new();
+            for entry in self.ledgers.ledgers.clone() {
+                if self.active_store.as_deref() == Some(entry.name.as_str()) || self.parked.contains_key(&entry.name) {
+                    continue;
+                }
+                match self.open_ledger_store(&entry.name) {
+                    Ok(store) => {
+                        self.parked.insert(entry.name, store);
+                    }
+                    Err(error) => failures.push(format!("{}: {}", entry.name, error.render(false, self.lang))),
+                }
+            }
+            self.all_stores_query = ALL_STORES_QUERY.to_owned();
+            self.reset_view_state();
+            self.reload()?;
+            if !failures.is_empty() {
+                self.status = Some(failures.join(" · "));
+            }
+        } else {
+            let current = self.ledgers.current.clone();
+            self.all_stores = false;
+            if let Some(current) = current {
+                self.focus(&current)?;
+            }
+            self.parked.clear();
+            self.all_store_trees.clear();
+            self.reset_view_state();
+            self.reload()?;
+        }
+        let now = Instant::now();
+        self.launch_due_syncs(now, false);
+        self.read_sync_glance(now);
+        Ok(())
+    }
+
+    fn reset_view_state(&mut self) {
+        self.backlog_previous_query = None;
+        self.list_filter = ListFilter::default();
+        self.list_sort = ListSort::default();
+        self.active_view = None;
+        self.expanded.clear();
+        self.selected = None;
+        self.rows.clear();
+        self.selected_sprint_row = None;
+        self.sprint_selected_from_search = false;
+        self.sprint_selected = 0;
+        self.planning_backlog_marks.clear();
+        self.planning_sprint_marks.clear();
+        self.planning_backlog_selected = 0;
+        self.planning_sprint_selected = 0;
+        self.wbs_source = WbsSource::Issues;
+        self.wbs_sprint_id = None;
+        self.wbs_selected = 0;
+        self.wbs_collapsed.clear();
+        self.detail = None;
+        self.detail_notes.clear();
+        self.detail_scroll = 0;
+        if self.screen == Screen::Detail {
+            self.screen = self.detail_return;
+        }
+        if self.all_stores {
+            self.screen = Screen::List;
+        }
+    }
+
+    fn toggle_all_stores_done(&mut self) -> AppResult<()> {
+        self.all_stores_query = if self.all_stores_query == ALL_STORES_QUERY {
+            ALL_STORES_QUERY_WITH_DONE.to_owned()
+        } else {
+            ALL_STORES_QUERY.to_owned()
+        };
+        self.reload()
+    }
+
+    /// The store of ledger `name` while the view of every ledger is shown.
+    fn store_named(&self, name: &str) -> Option<&Store> {
+        if self.active_store.as_deref() == Some(name) {
+            Some(&self.store)
+        } else {
+            self.parked.get(name)
+        }
+    }
+
+    /// The tree of each ledger for the view of every ledger. A ledger that cannot be read is left
+    /// out and named in the status line.
+    fn load_all_store_trees(&mut self) -> Vec<(String, TreeView)> {
+        let mut trees = Vec::new();
+        let mut failures = Vec::new();
+        for entry in &self.ledgers.ledgers {
+            let Some(store) = self.store_named(&entry.name) else { continue };
+            match store.issue_tree(&self.all_stores_query, None, false) {
+                Ok(tree) => trees.push((entry.name.clone(), tree)),
+                Err(error) => failures.push(format!("{}: {}", entry.name, error.render(false, self.lang))),
+            }
+        }
+        if !failures.is_empty() {
+            self.status = Some(failures.join(" · "));
+        }
+        trees
+    }
+
+    /// The rows of the view of every ledger: each ledger's tree in name order, keys and parents
+    /// with the ledger's name (`work:TASK-12`).
+    fn rebuild_all_store_rows(&mut self) -> AppResult<()> {
+        let mut rows = Vec::new();
+        for (name, tree) in &self.all_store_trees {
+            let Some(store) = self.store_named(name) else { continue };
+            let parents = tree
+                .groups
+                .iter()
+                .flat_map(|group| {
+                    group
+                        .epic
+                        .iter()
+                        .map(|epic| epic.key.clone())
+                        .chain(group.tasks.iter().map(|task| task.issue.key.clone()))
+                })
+                .collect::<Vec<_>>();
+            let progress = store.descendant_category_counts(&parents)?;
+            let named = |key: &str| format!("{name}:{key}");
+            let row = |issue: &ListIssue, depth: usize, expandable: bool| {
+                let mut row = row_from_issue(issue, depth, expandable, progress.get(&issue.key).copied().map(progress_counts));
+                row.key = named(&issue.key);
+                row.parent = issue.parent.as_deref().map(named);
+                row
+            };
+            for group in &tree.groups {
+                if let Some(epic) = &group.epic {
+                    rows.push(row(epic, 0, !group.tasks.is_empty()));
+                    if !self.expanded.contains(&named(&epic.key)) {
+                        continue;
+                    }
+                }
+                let task_depth = usize::from(group.epic.is_some());
+                for task in &group.tasks {
+                    rows.push(row(&task.issue, task_depth, !task.subtasks.is_empty()));
+                    if self.expanded.contains(&named(&task.issue.key)) {
+                        rows.extend(task.subtasks.iter().map(|subtask| {
+                            let mut row = row_from_issue(subtask, task_depth + 1, false, None);
+                            row.key = named(&subtask.key);
+                            row.parent = subtask.parent.as_deref().map(named);
+                            row
+                        }));
+                    }
+                }
+            }
+        }
+        let previous_index = self
+            .selected
+            .as_ref()
+            .and_then(|key| self.rows.iter().position(|row| &row.key == key))
+            .unwrap_or_default();
+        self.rows = rows;
+        if self.selected.as_ref().is_none_or(|key| !self.rows.iter().any(|row| &row.key == key)) {
+            let index = previous_index.min(self.rows.len().saturating_sub(1));
+            self.selected = self.rows.get(index).map(|row| row.key.clone());
+        }
+        Ok(())
+    }
+
+    fn expand_all_stores(&mut self) {
+        for (name, tree) in &self.all_store_trees {
+            for group in &tree.groups {
+                if let Some(epic) = &group.epic
+                    && !group.tasks.is_empty()
+                {
+                    self.expanded.insert(format!("{name}:{}", epic.key));
+                }
+                for task in &group.tasks {
+                    if !task.subtasks.is_empty() {
+                        self.expanded.insert(format!("{name}:{}", task.issue.key));
+                    }
+                }
+            }
         }
     }
 }
@@ -4095,6 +4832,14 @@ fn list_sort_field_label(labels: &i18n::TuiLabels, field: ListSortField) -> &'st
         ListSortField::Created => labels.sort_created,
         ListSortField::Key => labels.col_key,
         ListSortField::Summary => labels.col_summary,
+    }
+}
+
+/// A sprint in a choice: its name, and its provisional number while it shares one (05 §6.2).
+fn sprint_choice_label(sprint: &SprintData) -> String {
+    match &sprint.provisional_id {
+        Some(provisional) => format!("{} ({provisional})", sprint.name),
+        None => sprint.name.clone(),
     }
 }
 

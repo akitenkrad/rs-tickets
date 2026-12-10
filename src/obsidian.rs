@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::config::ObsidianConfig;
 use crate::error::{AppError, AppResult};
 use crate::markdown::notes::{extract_openable_note_links, percent_encode};
-use crate::store::Store;
+use crate::store::{LedgerNames, Store};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -79,6 +79,7 @@ pub fn all_notes(store: &Store, config: &ObsidianConfig) -> AppResult<HashMap<St
         });
         let matched_keys = frontmatter_issue_keys(&path, &config.frontmatter_keys)?
             .into_iter()
+            .filter_map(|candidate| own_key(store.names(), &candidate))
             .filter_map(|candidate| issue_keys.get(&candidate).cloned())
             .collect::<BTreeSet<_>>();
         for issue_key in matched_keys {
@@ -98,6 +99,16 @@ pub fn all_notes(store: &Store, config: &ObsidianConfig) -> AppResult<HashMap<St
         }
     }
     Ok(result)
+}
+
+/// The key of this store that a frontmatter value names (05 §9.5): `work:TASK-12` names TASK-12 of
+/// ledger work; a key without a ledger name (`TASK-12`) is an issue of the default ledger, or of the
+/// single file when there is no default. `None` when the value names another store's issue.
+pub fn own_key(names: &LedgerNames, value: &str) -> Option<String> {
+    match value.split_once(':') {
+        Some((ledger, key)) => (names.store.as_deref() == Some(ledger) && !key.is_empty()).then(|| key.to_owned()),
+        None => names.takes_bare_keys().then(|| value.to_owned()),
+    }
 }
 
 fn description_notes(description: &str, config: &ObsidianConfig) -> Vec<IssueNote> {

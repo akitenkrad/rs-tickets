@@ -185,7 +185,7 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     Line::styled(
                         format!(
                             "{} · {} · {}{}",
-                            sprint.name,
+                            sprint_title(&sprint.name, sprint.provisional_id.as_deref()),
                             i18n::sprint_state(app.lang, &sprint.state),
                             sprint.project,
                             search_marker
@@ -380,7 +380,11 @@ fn draw_planning(frame: &mut Frame<'_>, app: &App, area: Rect) {
         },
         |sprint| {
             let period = format!("{} – {}", sprint.start.as_deref().unwrap_or("—"), sprint.end.as_deref().unwrap_or("—"));
-            format!("{} · {period} · {}", sprint.name, i18n::sprint_state(lang, &sprint.state))
+            format!(
+                "{} · {period} · {}",
+                sprint_title(&sprint.name, sprint.provisional_id.as_deref()),
+                i18n::sprint_state(lang, &sprint.state)
+            )
         },
     );
     let estimate_style = if unestimated > 0 { Style::new().fg(Color::Yellow) } else { Style::new() };
@@ -924,7 +928,13 @@ fn draw_detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
         field(labels.priority, issue.priority.as_deref().unwrap_or("-")),
         field(labels.start, issue.start.as_deref().unwrap_or("-")),
         field(labels.due, issue.due.as_deref().unwrap_or("-")),
-        field(labels.sprint, issue.sprint.as_ref().map_or("-", |sprint| sprint.name.as_str())),
+        field(
+            labels.sprint,
+            &issue
+                .sprint
+                .as_ref()
+                .map_or_else(|| "-".to_owned(), |sprint| sprint_title(&sprint.name, sprint.provisional_id.as_deref())),
+        ),
         field(
             labels.points,
             &issue.story_points.map_or_else(|| "-".to_owned(), crate::text::format_points),
@@ -995,6 +1005,15 @@ fn draw_detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
     );
 }
 
+/// A sprint's name, with its provisional number while it shares its number with another sprint
+/// (05 §6.2): `Sprint-50 (3~ab12)`.
+fn sprint_title(name: &str, provisional: Option<&str>) -> String {
+    match provisional {
+        Some(provisional) => format!("{name} ({provisional})"),
+        None => name.to_owned(),
+    }
+}
+
 fn field(label: &str, value: &str) -> Line<'static> {
     Line::from(vec![
         Span::styled(format!("{label}: "), Style::new().fg(Color::DarkGray)),
@@ -1026,10 +1045,22 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let labels = i18n::tui_labels(app.lang);
     let help = screen_help_groups(app, &labels);
     let status = app.status_message().unwrap_or("");
-    let mut lines = vec![Line::styled(
-        truncate_to_width(status, usize::from(area.width)),
-        Style::new().fg(Color::Yellow),
-    )];
+    let width = usize::from(area.width);
+    let mut lines = vec![match app.sync_status_line() {
+        // A ledger: the sync state at the right of the status line (05 §7.4).
+        Some(sync) => {
+            let sync_width = unicode_width::UnicodeWidthStr::width(sync.as_str()).min(width);
+            let status = truncate_to_width(status, width.saturating_sub(sync_width + 1));
+            let status_width = unicode_width::UnicodeWidthStr::width(status.as_str());
+            let gap = width.saturating_sub(status_width + sync_width);
+            Line::from(vec![
+                Span::styled(status, Style::new().fg(Color::Yellow)),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(truncate_to_width(&sync, width), Style::new().fg(Color::Cyan)),
+            ])
+        }
+        None => Line::styled(truncate_to_width(status, width), Style::new().fg(Color::Yellow)),
+    }];
     if area.height < 3 {
         lines.push(compact_key_help_line(help, usize::from(area.width)));
     } else {
@@ -1549,7 +1580,7 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                     let line = Line::raw(format!(
                         "{} {} · {} · {} — {}",
                         if index == *selected { ">" } else { " " },
-                        sprint.name,
+                        sprint_title(&sprint.name, sprint.provisional_id.as_deref()),
                         i18n::sprint_state(lang, &sprint.state),
                         sprint.start.as_deref().unwrap_or("-"),
                         sprint.end.as_deref().unwrap_or("-")
@@ -1603,6 +1634,19 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                 Line::styled(labels.property_input_hint, Style::new().fg(Color::DarkGray)),
             ],
             4,
+        ),
+        Modal::LedgerChoice { options, selected } => (
+            if lang == Lang::Ja { "台帳" } else { "Ledger" },
+            options
+                .iter()
+                .enumerate()
+                .map(|(index, option)| {
+                    let marker = if index == *selected { ">" } else { " " };
+                    Line::raw(format!("{marker} {}", app.ledger_choice_label(option.as_deref())))
+                })
+                .chain(std::iter::once(Line::styled("↑↓/jk · Enter · Esc", Style::new().fg(Color::DarkGray))))
+                .collect(),
+            (options.len() as u16 + 3).clamp(4, 14),
         ),
         Modal::NoteChoice { notes, selected } => (
             if lang == Lang::Ja { "ノートを開く" } else { "Open note" },

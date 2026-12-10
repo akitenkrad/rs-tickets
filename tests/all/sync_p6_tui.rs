@@ -1,0 +1,435 @@
+//! P6 (05 §7.4, §9.4): the TUI on ledgers — switching ledgers, the view of every ledger
+//! (`<ledger>:<key>`), writing from it to the issue's ledger, the local commit and background sync
+//! after a TUI write, the periodic background sync, and the sync state in the status line — and
+//! the sprint screen while two sprints share a number (05 §6.2).
+//!
+//! The ledgers are made by the rs-tickets binary with `HOME` in a temporary directory; the TUI runs
+//! in this process on their databases, with the background sync replaced by a recorder.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use rusqlite::Connection;
+use serde_json::Value;
+use tempfile::TempDir;
+use term_graphics::graphics::GraphicsPreference;
+
+use rs_tickets::i18n::Lang;
+use rs_tickets::tui::app::{App, EditorEnvironment, Key, LedgerEntry, SyncLauncher, TuiLedgers};
+use rs_tickets::tui::{editor::NoopEditor, ui};
+
+use super::sync_p3_git::{Machine, Remote, json, ok};
+
+type Launches = Rc<RefCell<Vec<(PathBuf, Vec<OsString>)>>>;
+
+/// Records the background syncs the TUI starts instead of starting them.
+struct Recorder(Launches);
+
+impl SyncLauncher for Recorder {
+    fn launch(&mut self, root: &Path, selector: &[OsString]) -> bool {
+        self.0.borrow_mut().push((root.to_owned(), selector.to_owned()));
+        true
+    }
+}
+
+fn ledgers(machine: &Machine, current: &str) -> TuiLedgers {
+    TuiLedgers {
+        current: Some(current.to_owned()),
+        default: Some("personal".to_owned()),
+        ledgers: ["personal", "work"]
+            .into_iter()
+            .filter(|name| machine.ledger(name).exists())
+            .map(|name| LedgerEntry {
+                name: name.to_owned(),
+                database: machine.database(name),
+            })
+            .collect(),
+    }
+}
+
+fn open(machine: &Machine, current: &str) -> (App, Launches) {
+    let launches = Launches::default();
+    let app = App::open_with_ledgers(
+        &machine.database(current),
+        None,
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+        EditorEnvironment::new(None, None, None),
+        ledgers(machine, current),
+        Box::new(Recorder(launches.clone())),
+    )
+    .unwrap();
+    (app, launches)
+}
+
+/// Ledgers personal (the default) and work, each with project TASK and issue TASK-1.
+fn two_ledgers(remote: Option<&Remote>) -> (Remote, Machine) {
+    let own = Remote::new();
+    let machine = Machine::new(&own);
+    machine.init("personal", remote);
+    machine.init("work", None);
+    json(&machine.run(&["store", "default", "personal"]));
+    for (name, summary) in [("personal", "personal one"), ("work", "work one")] {
+        machine.ok(name, &["project", "create", "TASK", "--name", "Tasks"]);
+        machine.ok(name, &["create", "--project", "TASK", "--type", "Task", "--summary", summary]);
+    }
+    (own, machine)
+}
+
+fn status_of(machine: &Machine, name: &str, key: &str) -> String {
+    machine.ok(name, &["show", key])["status"].as_str().unwrap().to_owned()
+}
+
+fn screen(app: &App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| ui::draw(frame, app)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    (0..height)
+        .map(|y| {
+            let mut line = String::new();
+            let mut skip = 0;
+            for x in 0..width {
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                let symbol = buffer[(x, y)].symbol();
+                line.push_str(symbol);
+                skip = unicode_width::UnicodeWidthStr::width(symbol).saturating_sub(1);
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_ledger_choice_switches_the_ledger_shown() {
+    let (_remote, machine) = two_ledgers(None);
+    let (mut app, _launches) = open(&machine, "personal");
+    assert_eq!(app.current_store(), Some("personal"));
+    assert_eq!(app.visible_keys(), ["TASK-1"]);
+    assert_eq!(app.selected_summary(), Some("personal one"));
+
+    app.handle_key(Key::Char('L')).unwrap();
+    let choice = screen(&app, 100, 30);
+    assert!(choice.contains("personal (default) *"), "{choice}");
+    assert!(choice.contains("All ledgers"), "{choice}");
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    assert_eq!(app.current_store(), Some("work"));
+    assert!(!app.is_all_stores());
+    assert_eq!(app.visible_keys(), ["TASK-1"]);
+    assert_eq!(app.selected_summary(), Some("work one"));
+
+    app.handle_key(Key::Char('L')).unwrap();
+    app.handle_key(Key::Up).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    assert_eq!(app.current_store(), Some("personal"));
+    assert_eq!(app.selected_summary(), Some("personal one"));
+}
+
+#[test]
+fn the_view_of_every_ledger_names_keys_with_their_ledger_and_is_left_again() {
+    let (_remote, machine) = two_ledgers(None);
+    let (mut app, _launches) = open(&machine, "personal");
+    app.handle_key(Key::Char('A')).unwrap();
+    assert!(app.is_all_stores());
+    assert_eq!(app.visible_keys(), ["personal:TASK-1", "work:TASK-1"]);
+    let shown = screen(&app, 110, 30);
+    assert!(shown.contains("work:TASK-1"), "{shown}");
+    assert!(shown.contains("All ledgers: personal, work"), "{shown}");
+
+    // The choice offers the view of every ledger too.
+    app.handle_key(Key::Char('A')).unwrap();
+    assert!(!app.is_all_stores());
+    assert_eq!(app.visible_keys(), ["TASK-1"]);
+    app.handle_key(Key::Char('L')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    assert!(app.is_all_stores());
+    assert_eq!(app.visible_keys(), ["personal:TASK-1", "work:TASK-1"]);
+
+    // What only makes sense for one ledger is refused there.
+    app.handle_key(Key::Char('n')).unwrap();
+    assert!(app.status_message().unwrap().contains("every ledger"), "{:?}", app.status_message());
+}
+
+#[test]
+fn an_edit_in_the_view_of_every_ledger_writes_to_the_ledger_of_the_issue_commits_and_starts_its_sync() {
+    let (_remote, machine) = two_ledgers(None);
+    let (mut app, launches) = open(&machine, "personal");
+    let work_commits = machine.commits("work");
+    let personal_commits = machine.commits("personal");
+    launches.borrow_mut().clear();
+
+    app.handle_key(Key::Char('A')).unwrap();
+    app.handle_key(Key::Down).unwrap();
+    assert_eq!(app.selected_key(), Some("work:TASK-1"));
+    // Its details are work's issue.
+    app.handle_key(Key::Enter).unwrap();
+    assert!(app.is_detail());
+    assert!(screen(&app, 110, 30).contains("work one"));
+    app.handle_key(Key::Esc).unwrap();
+
+    app.handle_key(Key::Char('s')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    assert_ne!(status_of(&machine, "work", "TASK-1"), "To Do");
+    assert_eq!(status_of(&machine, "personal", "TASK-1"), "To Do");
+    assert_eq!(app.visible_keys(), ["personal:TASK-1", "work:TASK-1"], "the view stays on every ledger");
+
+    // The write was committed in work, and work's background sync was started (05 §3.2).
+    assert_eq!(machine.commits("work"), work_commits + 1);
+    assert_eq!(machine.commits("personal"), personal_commits);
+    let started = launches.borrow().clone();
+    assert!(
+        started
+            .iter()
+            .any(|(root, selector)| root == &machine.ledger("work") && selector == &["--store", "work"]),
+        "{started:?}"
+    );
+}
+
+#[test]
+fn a_write_in_the_tui_commits_like_the_command_line() {
+    let (_remote, machine) = two_ledgers(None);
+    let (mut app, launches) = open(&machine, "work");
+    let before = machine.commits("work");
+    app.handle_key(Key::Char('s')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    assert_eq!(machine.commits("work"), before + 1, "the TUI's write was not committed");
+    assert!(machine.git_text("work", &["status", "--porcelain"]).is_empty());
+    assert!(launches.borrow().iter().any(|(_, selector)| selector == &["--store", "work"]));
+}
+
+#[test]
+fn the_status_line_shows_unpushed_commits_and_a_failing_sync() {
+    let remote = Remote::new();
+    let (_own, machine) = two_ledgers(Some(&remote));
+    // The project and the issue were committed but not pushed: no background sync in the tests.
+    let (mut app, _launches) = open(&machine, "personal");
+    let line = app.sync_status_line().expect("a ledger has a sync state");
+    assert!(line.starts_with("[personal]"), "{line}");
+    assert!(line.contains("unpushed 2"), "{line}");
+    assert!(!line.contains("failing"), "{line}");
+    assert!(screen(&app, 110, 30).contains("[personal] · unpushed 2"));
+
+    app.handle_key(Key::Char('s')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    assert!(app.sync_status_line().unwrap().contains("unpushed 3"), "{:?}", app.sync_status_line());
+
+    fs::write(
+        machine.ledger("personal").join("local").join("sync-state.json"),
+        r#"{"last_success":null,"last_failure":{"at":"2026-12-02T03:04:05.678Z","message":"unreachable"},"failing":true}"#,
+    )
+    .unwrap();
+    // The state is read again at most every 30 seconds.
+    app.refresh_if_due(Instant::now() + Duration::from_secs(31)).unwrap();
+    let line = app.sync_status_line().unwrap();
+    assert!(line.contains("sync failing"), "{line}");
+
+    // work has no remote: no unpushed count, only the ledger.
+    app.switch_ledger("work").unwrap();
+    assert_eq!(app.sync_status_line().as_deref(), Some("[work]"));
+}
+
+#[test]
+fn the_tui_starts_a_sync_at_start_up_and_again_each_interval() {
+    let (_remote, machine) = two_ledgers(None);
+    let started = Instant::now();
+    let (mut app, launches) = open(&machine, "personal");
+    let count = || launches.borrow().len();
+    assert_eq!(count(), 1, "a sync at start-up");
+    assert_eq!(launches.borrow()[0].1, ["--store", "personal"]);
+
+    app.refresh_if_due(started + Duration::from_secs(4 * 60)).unwrap();
+    assert_eq!(count(), 1);
+    app.refresh_if_due(started + Duration::from_secs(5 * 60 + 1)).unwrap();
+    assert_eq!(count(), 2, "five minutes by default");
+    app.refresh_if_due(started + Duration::from_secs(5 * 60 + 30)).unwrap();
+    assert_eq!(count(), 2);
+
+    // [sync] tui_fetch_minutes changes the interval.
+    machine.ok("personal", &["config", "set", "sync.tui_fetch_minutes", "1"]);
+    app.refresh_if_due(started + Duration::from_secs(6 * 60 + 2)).unwrap();
+    assert_eq!(count(), 3);
+    // 0 turns the periodic sync off.
+    machine.ok("personal", &["config", "set", "sync.tui_fetch_minutes", "0"]);
+    app.refresh_if_due(started + Duration::from_secs(60 * 60)).unwrap();
+    assert_eq!(count(), 3);
+}
+
+#[test]
+fn what_a_sync_imports_is_shown_through_the_revision_check() {
+    let (_remote, machine) = two_ledgers(None);
+    let (mut app, _launches) = open(&machine, "personal");
+    // Another process (here the command line) writes to the ledger.
+    machine.ok(
+        "personal",
+        &["create", "--project", "TASK", "--type", "Task", "--summary", "from elsewhere"],
+    );
+    assert!(app.refresh_if_due(Instant::now() + Duration::from_secs(3)).unwrap());
+    assert!(app.visible_keys().contains(&"TASK-2"), "{:?}", app.visible_keys());
+}
+
+#[test]
+fn ledger_keys_do_nothing_but_say_so_for_a_single_file() {
+    let directory = TempDir::new().unwrap();
+    let db = directory.path().join("tickets.db");
+    let mut store = rs_tickets::store::Store::open(&db).unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
+    drop(store);
+    let mut app = App::open_with_editor(&db, None, GraphicsPreference::Off, Lang::En, Box::new(NoopEditor)).unwrap();
+    assert_eq!(app.current_store(), None);
+    assert_eq!(app.sync_status_line(), None);
+    for key in ['L', 'A'] {
+        app.handle_key(Key::Char(key)).unwrap();
+        assert!(!app.is_all_stores());
+        assert!(app.status_message().unwrap().contains("single file"), "{:?}", app.status_message());
+    }
+    app.handle_key(Key::Char('?')).unwrap();
+    let help = screen(&app, 110, 32);
+    assert!(help.contains("L ledger  A all ledgers"), "{help}");
+}
+
+/// A single file where two future sprints share number 1: `keeper` claimed it first, `loser`
+/// holds DEMO-1 (as in `sync_p4_rekey`).
+fn shared_sprint_number_database(dir: &Path) -> PathBuf {
+    use rs_tickets::sync::{CommandHeader, EntityUid, Hlc, Op, OpId, Operation, ReplicaId};
+    let db = dir.join("tickets.db");
+    for args in [
+        &["project", "create", "DEMO", "--name", "Demo"][..],
+        &["create", "--project", "DEMO", "--type", "Task", "--summary", "one"][..],
+        &["create", "--project", "DEMO", "--type", "Task", "--summary", "two"][..],
+    ] {
+        ok(&in_database(&db, args));
+    }
+    let mut connection = Connection::open(&db).unwrap();
+    let project: String = connection
+        .query_row("SELECT uid FROM projects WHERE key='DEMO'", [], |row| row.get(0))
+        .unwrap();
+    let issue: String = connection
+        .query_row("SELECT uid FROM issues WHERE key='DEMO-1'", [], |row| row.get(0))
+        .unwrap();
+    let sprint = |n: u128| EntityUid::from_u128(0xB000 + n);
+    let mut id = 0x7000_u128;
+    let mut op = |wall: u64, replica: u128, target: EntityUid, action: Operation| {
+        id += 1;
+        Op {
+            id: OpId::from_u128(id),
+            hlc: Hlc {
+                wall_ms: 1_764_000_000_000 + wall,
+                counter: 0,
+                replica: ReplicaId::from_u128(replica),
+            },
+            action,
+            target,
+            group: OpId::from_u128(id + 0x1000),
+            actor: "test".to_owned(),
+            replica: ReplicaId::from_u128(replica),
+            cmd: Some(CommandHeader {
+                kind: "test".to_owned(),
+                summary: "test".to_owned(),
+                n: 1,
+                undoes: None,
+            }),
+        }
+    };
+    let create = |name: &str| Operation::SprintCreate {
+        project: project.clone(),
+        seq: 1,
+        fields: BTreeMap::from([
+            ("name".to_owned(), Value::from(name)),
+            ("state".to_owned(), Value::from("future")),
+            ("start_date".to_owned(), Value::Null),
+            ("end_date".to_owned(), Value::Null),
+            ("goal".to_owned(), Value::from("")),
+            ("completed_at".to_owned(), Value::Null),
+        ]),
+        external_id: None,
+    };
+    let operations = [
+        op(1, 1, sprint(2), create("keeper")),
+        op(2, 2, sprint(1), create("loser")),
+        op(
+            3,
+            2,
+            sprint(1),
+            Operation::SprintMemberAdd {
+                issue: issue.parse().unwrap(),
+            },
+        ),
+    ];
+    let mut applier = rs_tickets::store::SqliteApplier::new(&mut connection);
+    for operation in &operations {
+        applier.apply_group(std::slice::from_ref(operation)).unwrap();
+    }
+    db
+}
+
+fn in_database(db: &Path, args: &[&str]) -> Output {
+    let home = db.parent().unwrap().join("home");
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_rs-tickets"));
+    command
+        .arg("--json")
+        .arg("--db")
+        .arg(db)
+        .args(["--lang", "en"])
+        .args(args)
+        .env("RS_TICKETS_NOW", super::support::NOW);
+    super::sync_test_env::isolate(&mut command, &home);
+    command.output().unwrap()
+}
+
+#[test]
+fn the_sprint_screen_opens_the_sprint_chosen_while_two_share_a_number() {
+    let directory = TempDir::new().unwrap();
+    let db = shared_sprint_number_database(directory.path());
+    let mut app = App::open_with_editor(
+        &db,
+        Some("project = DEMO".into()),
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    app.handle_key(Key::Char('2')).unwrap();
+    let mut seen = BTreeMap::new();
+    for _ in 0..2 {
+        let shown = screen(&app, 110, 30);
+        let header = shown
+            .lines()
+            .find(|line| line.contains("keeper") || line.contains("loser"))
+            .unwrap_or_default()
+            .to_owned();
+        let name = if header.contains("loser") { "loser" } else { "keeper" };
+        seen.insert(name, (header, shown.contains("DEMO-1")));
+        app.handle_key(Key::Char(']')).unwrap();
+    }
+    let (loser_header, loser_shows_member) = seen.get("loser").cloned().unwrap_or_else(|| panic!("the loser never opened: {seen:?}"));
+    assert!(loser_shows_member, "the loser's issue DEMO-1 is not listed: {seen:?}");
+    assert!(loser_header.contains("(1~"), "no provisional number: {loser_header}");
+    let (_, keeper_shows_member) = seen["keeper"].clone();
+    assert!(!keeper_shows_member, "{seen:?}");
+
+    // The issue's own reference to its sprint carries the provisional number too.
+    let shown = json(&in_database(&db, &["show", "DEMO-1"]));
+    assert!(
+        shown["sprint"]["provisional_id"].as_str().is_some_and(|id| id.starts_with("1~")),
+        "{shown}"
+    );
+    app.handle_key(Key::Char('1')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    let detail = screen(&app, 110, 30);
+    assert!(detail.contains("loser (1~"), "{detail}");
+}

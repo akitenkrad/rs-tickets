@@ -40,6 +40,30 @@ pub struct Store {
     ledger_writes: Option<std::sync::Arc<std::sync::Mutex<Vec<crate::sync::LedgerWrite>>>>,
     /// Groups of other processes or replicas that opening the ledger applied.
     caught_up: usize,
+    /// The ledger's registered name and the default ledger, as the command chose them.
+    names: LedgerNames,
+}
+
+/// The name a ledger is registered under in `stores.toml` and the default ledger there (05 §9),
+/// as known to whoever opened the store. A single file has no name; its default is unknown (none).
+/// They go into the snapshot (`store`, `default_store`) and decide which notes a bare key in a
+/// note's frontmatter belongs to (§9.5).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LedgerNames {
+    pub store: Option<String>,
+    pub default_store: Option<String>,
+}
+
+impl LedgerNames {
+    pub fn new(store: Option<String>, default_store: Option<String>) -> Self {
+        Self { store, default_store }
+    }
+
+    /// Whether a key without a ledger name (`TASK-12`) means an issue of this store: it does in the
+    /// default ledger, and in a single file when no default is known.
+    pub fn takes_bare_keys(&self) -> bool {
+        self.store == self.default_store
+    }
 }
 
 /// Opens a database file, migrating it to the current schema (with a pre-migration backup in
@@ -83,6 +107,7 @@ impl Store {
                 ledger: Some(root),
                 ledger_writes,
                 caught_up,
+                names: LedgerNames::default(),
             });
         }
         let mut connection = open_connection(path)?;
@@ -102,6 +127,7 @@ impl Store {
             ledger: None,
             ledger_writes: None,
             caught_up: 0,
+            names: LedgerNames::default(),
         })
     }
 
@@ -126,6 +152,15 @@ impl Store {
             Some(root) => ledger::catch_up_root(&mut self.connection, root),
             None => Ok(0),
         }
+    }
+
+    /// Records the ledger's registered name and the default ledger (see [`LedgerNames`]).
+    pub fn set_names(&mut self, names: LedgerNames) {
+        self.names = names;
+    }
+
+    pub fn names(&self) -> &LedgerNames {
+        &self.names
     }
 
     /// The ledger directory, when the database belongs to one.

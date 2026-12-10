@@ -1,4 +1,9 @@
 //! Editable configuration loaded beside the selected database.
+//!
+//! For a ledger (05 §9.6) the configuration is split: `local/config.toml` of the ledger holds what
+//! belongs to the ledger on this machine (`[snapshot]`, `[backup]`, and `[sync]`, which
+//! `store::git_sync` reads), and the data directory's `config.toml` holds what does not depend on
+//! the ledger (`[tui]`, `[render]`, `[obsidian]`). A single file keeps everything beside it.
 
 use std::path::{Path, PathBuf};
 
@@ -57,8 +62,61 @@ impl Default for ObsidianConfig {
     }
 }
 
+/// Which sections a file of the configuration holds.
+#[derive(Clone, Copy)]
+struct Sections {
+    /// `[backup]` and `[snapshot]`.
+    ledger: bool,
+    /// `[tui]`, `[render]` and `[obsidian]`.
+    shared: bool,
+}
+
+const ALL: Sections = Sections { ledger: true, shared: true };
+
+/// The files of the configuration of `database` and the sections each holds.
+fn files(database: &Path) -> AppResult<Vec<(PathBuf, Sections)>> {
+    let local = path(database);
+    match crate::store::ledger::root_of_database(database) {
+        None => Ok(vec![(local, ALL)]),
+        Some(root) => Ok(vec![
+            (local, Sections { ledger: true, shared: false }),
+            (
+                crate::store::ledger::data_dir_of(&root)?.join("config.toml"),
+                Sections { ledger: false, shared: true },
+            ),
+        ]),
+    }
+}
+
+/// The file that holds `[tui]`, `[render]` and `[obsidian]` for `database`: beside a single file,
+/// the data directory's `config.toml` for a ledger.
+pub fn shared_path(database: &Path) -> AppResult<PathBuf> {
+    Ok(files(database)?
+        .into_iter()
+        .find(|(_, sections)| sections.shared)
+        .map(|(path, _)| path)
+        .unwrap_or_else(|| path(database)))
+}
+
 pub fn load(database: &Path) -> AppResult<Config> {
-    let path = path(database);
+    let mut config = Config::default();
+    for (path, sections) in files(database)? {
+        let loaded = load_file(&path)?;
+        if sections.ledger {
+            config.backup = loaded.backup;
+            config.snapshot = loaded.snapshot;
+        }
+        if sections.shared {
+            config.tui = loaded.tui;
+            config.render = loaded.render;
+            config.obsidian = loaded.obsidian;
+        }
+    }
+    Ok(config)
+}
+
+fn load_file(path: &Path) -> AppResult<Config> {
+    let path = path.to_owned();
     if !path.exists() {
         return Ok(Config::default());
     }
@@ -144,7 +202,14 @@ pub fn load(database: &Path) -> AppResult<Config> {
 }
 
 pub fn save(database: &Path, config: &Config) -> AppResult<()> {
-    let path = path(database);
+    for (path, sections) in files(database)? {
+        save_file(&path, config, sections)?;
+    }
+    Ok(())
+}
+
+fn save_file(path: &Path, config: &Config, sections: Sections) -> AppResult<()> {
+    let path = path.to_owned();
     let mut document = if path.exists() {
         let text = std::fs::read_to_string(&path)?;
         parse(&path, &text)?
@@ -152,18 +217,27 @@ pub fn save(database: &Path, config: &Config) -> AppResult<()> {
         DocumentMut::new()
     };
 
-    let mut mirrors = Array::new();
-    for mirror in &config.backup.mirrors {
-        mirrors.push(mirror.as_str());
-    }
-    replace_preserving_decor(table_key_mut(&mut document, "backup", "mirrors", &path)?, value(mirrors));
-    match &config.snapshot.path {
-        Some(snapshot_path) => replace_preserving_decor(table_key_mut(&mut document, "snapshot", "path", &path)?, value(snapshot_path)),
-        None => {
-            if let Some(table) = document.get_mut("snapshot").and_then(Item::as_table_mut) {
-                table.remove("path");
+    if sections.ledger {
+        let mut mirrors = Array::new();
+        for mirror in &config.backup.mirrors {
+            mirrors.push(mirror.as_str());
+        }
+        replace_preserving_decor(table_key_mut(&mut document, "backup", "mirrors", &path)?, value(mirrors));
+        match &config.snapshot.path {
+            Some(snapshot_path) => replace_preserving_decor(table_key_mut(&mut document, "snapshot", "path", &path)?, value(snapshot_path)),
+            None => {
+                if let Some(table) = document.get_mut("snapshot").and_then(Item::as_table_mut) {
+                    table.remove("path");
+                }
             }
         }
+    }
+    if !sections.shared {
+        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, document.to_string())?;
+        return Ok(());
     }
     match &config.tui.default_jql {
         Some(default_jql) => replace_preserving_decor(table_key_mut(&mut document, "tui", "default_jql", &path)?, value(default_jql)),
@@ -194,6 +268,11 @@ pub fn save(database: &Path, config: &Config) -> AppResult<()> {
     save_string_array(&mut document, "obsidian", "frontmatter_keys", &config.obsidian.frontmatter_keys, &path)?;
     save_string_array(&mut document, "obsidian", "exclude", &config.obsidian.exclude, &path)?;
     save_optional_string(&mut document, "obsidian", "opener", config.obsidian.opener.as_deref(), &path)?;
+    if !sections.ledger
+        && let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
     std::fs::write(path, document.to_string())?;
     Ok(())
 }

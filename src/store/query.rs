@@ -277,17 +277,26 @@ impl Store {
     /// Loads current members of one sprint using a single query and no list-only enrichment.
     /// `sprint` is the sprint number (`sprints.seq`) shown to the user, not the row id (M3); when two
     /// sprints share it, the one that keeps it (05 §6.2).
-    pub(crate) fn planning_sprint_issues(&self, sprint: i64) -> AppResult<Vec<ListIssue>> {
+    pub(crate) fn planning_sprint_issues(&self, sprint: super::sprints::SprintAt) -> AppResult<Vec<ListIssue>> {
+        let (condition, value) = match sprint {
+            super::sprints::SprintAt::Number(seq) => (
+                format!(
+                    "(SELECT id FROM sprints WHERE seq = ?1 ORDER BY {}, uid LIMIT 1)",
+                    super::sprints::SPRINT_CLAIM
+                ),
+                seq,
+            ),
+            super::sprints::SprintAt::Row(row) => ("?1".to_owned(), row),
+        };
         let sql = format!(
             "{} {} JOIN sprint_issues psi ON psi.issue_key = i.key
-             WHERE psi.sprint_id = (SELECT id FROM sprints WHERE seq = ?1 ORDER BY {}, uid LIMIT 1)
+             WHERE psi.sprint_id = {condition}
              AND psi.removed_at IS NULL AND it.hierarchy = 0
              ORDER BY i.seq",
             issue_select(),
             issue_from(),
-            super::sprints::SPRINT_CLAIM
         );
-        query_issue_rows_basic(self.connection(), &sql, &[sprint.into()], clock::today()?)
+        query_issue_rows_basic(self.connection(), &sql, &[value.into()], clock::today()?)
     }
 
     pub fn issue_tree(&self, jql: &str, limit: Option<usize>, include_archived: bool) -> AppResult<TreeView> {

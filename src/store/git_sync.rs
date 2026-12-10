@@ -7,7 +7,8 @@
 //! <ledger>/local/sync.log         one line per sync round, commit failure, or busy start
 //! <ledger>/local/sync-state.json  last success and last failure
 //! <ledger>/local/config.toml      [sync] auto = false turns the background sync off;
-//!                                 [sync] create_fetch_timeout_ms limits the fetch before a create
+//!                                 [sync] create_fetch_timeout_ms limits the fetch before a create;
+//!                                 [sync] tui_fetch_minutes: how often the TUI starts a sync
 //! ```
 
 use std::ffi::OsString;
@@ -248,6 +249,26 @@ pub fn create_fetch_timeout(root: &Path) -> std::time::Duration {
     std::time::Duration::from_millis(millis)
 }
 
+/// Default interval of the TUI's background sync (05 §7.4).
+pub const DEFAULT_TUI_FETCH_MINUTES: u64 = 5;
+
+/// `[sync] tui_fetch_minutes` of `local/config.toml`: how often the TUI starts a background sync
+/// while it is open (05 §7.4); 5 minutes when absent or unreadable, never when 0.
+pub fn tui_fetch_interval(root: &Path) -> Option<std::time::Duration> {
+    let minutes = fs::read_to_string(local(root).join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|document| {
+            document
+                .get("sync")
+                .and_then(|sync| sync.get("tui_fetch_minutes"))
+                .and_then(|value| value.as_integer())
+        })
+        .and_then(|minutes| u64::try_from(minutes).ok())
+        .unwrap_or(DEFAULT_TUI_FETCH_MINUTES);
+    (minutes > 0).then(|| std::time::Duration::from_secs(minutes * 60))
+}
+
 /// Whether writes sync by themselves: `[sync] auto` is not false and `RS_TICKETS_NO_AUTO_SYNC` is
 /// not set.
 fn auto_sync(root: &Path) -> bool {
@@ -447,7 +468,10 @@ impl SyncReport {
 /// `sync-state.json`; a failure is also returned as the error.
 /// `background` marks the sync a write started: its renumberings are announced by the next
 /// command instead of on standard error. `actor` writes the renumbering group.
-pub fn sync(database: &Path, actor: &str, background: bool) -> AppResult<SyncReport> {
+///
+/// When the sync imported groups of other replicas or renumbered, the ledger's snapshot is
+/// written again (05 §9.5), with `names` in it; a failure to write it is only logged.
+pub fn sync(database: &Path, actor: &str, background: bool, names: &super::LedgerNames) -> AppResult<SyncReport> {
     let root = super::ledger::root_of_database(database).ok_or_else(|| crate::commands::not_a_ledger("sync"))?;
     let info = super::ledger::read_ledger(&root)?;
     if !crate::git::available() {
@@ -472,11 +496,13 @@ pub fn sync(database: &Path, actor: &str, background: bool) -> AppResult<SyncRep
         return Ok(report);
     };
     let again = local(&root).join(AGAIN_FILE);
+    let mut opened: Option<Store> = None;
     let result = (|| -> AppResult<()> {
-        let mut store = Store::open(database)?;
+        let store = opened.insert(Store::open(database)?);
+        store.set_names(names.clone());
         loop {
             report.rounds += 1;
-            match round(&mut store, &root, &mut report, actor) {
+            match round(store, &root, &mut report, actor) {
                 Ok(()) => record_success(&root, &report.summary()),
                 Err(error) => {
                     record_failure(&root, &error.to_string());
@@ -508,6 +534,12 @@ pub fn sync(database: &Path, actor: &str, background: bool) -> AppResult<SyncRep
         }
     })();
     record_rekeys(&root, &report.rekeyed, background);
+    if (report.imported_groups > 0 || !report.rekeyed.is_empty())
+        && let Some(store) = &opened
+        && let Err(error) = crate::snapshot::write_configured(store)
+    {
+        append_log(&root, "snapshot-failed", &error.to_string());
+    }
     match result {
         Ok(()) => Ok(report),
         Err(error) => {
@@ -729,6 +761,31 @@ pub fn fetch_before_create(store: &mut Store) -> usize {
 }
 
 // --- sync status ---------------------------------------------------------------------------
+
+/// What the TUI shows of a ledger's sync (05 §7.4): commits the remote lacks (`None` without git
+/// or a remote) and whether the last sync failed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SyncGlance {
+    pub unpushed: Option<u64>,
+    pub failing: bool,
+}
+
+/// [`SyncGlance`] of a ledger, from `sync-state.json` and one `git rev-list`.
+pub fn glance(root: &Path) -> SyncGlance {
+    let failing = read_state(root).failing;
+    let unpushed = (|| -> Option<u64> {
+        if !crate::git::available() {
+            return None;
+        }
+        let repo = Repo::new(root);
+        if !repo.is_repository() || remote_url(&repo).ok().flatten().is_none() {
+            return None;
+        }
+        let tracked = repo.succeeds(&["rev-parse", "-q", "--verify", REMOTE_BRANCH]).ok()?;
+        unpushed(&repo, tracked).ok()
+    })();
+    SyncGlance { unpushed, failing }
+}
 
 #[derive(Debug, Serialize)]
 pub struct ReplicaRow {

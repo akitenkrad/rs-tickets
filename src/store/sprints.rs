@@ -21,6 +21,21 @@ pub struct SprintReference {
     pub id: i64,
     pub name: String,
     pub state: String,
+    /// `12~xxxx` while the sprint has lost its number to another and its creator has not
+    /// renumbered it yet (05 §6.2); absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provisional_id: Option<String>,
+    /// The sprint's row id: unlike the number, it names one sprint while two share a number.
+    #[serde(skip)]
+    pub row: i64,
+}
+
+/// How a sprint is named: by its number, as the user types it (when two share it, the one that
+/// keeps it), or by its row id, which internal references use (05 §6.2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SprintAt {
+    Number(i64),
+    Row(i64),
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -45,6 +60,9 @@ pub struct SprintData {
     /// renumbered it yet (05 §6.2); absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provisional_id: Option<String>,
+    /// The sprint's row id: unlike the number, it names one sprint while two share a number.
+    #[serde(skip)]
+    pub row: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -197,9 +215,13 @@ impl Store {
     }
 
     pub fn edit_sprint(&mut self, id: i64, input: EditSprintInput, actor: &str) -> AppResult<SprintView> {
+        self.edit_sprint_at(SprintAt::Number(id), input, actor)
+    }
+
+    pub fn edit_sprint_at(&mut self, at: SprintAt, input: EditSprintInput, actor: &str) -> AppResult<SprintView> {
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let old = raw_sprint(&transaction, id)?;
+        let old = raw_sprint_at(&transaction, at)?;
         if old.state == "closed" {
             return Err(AppError::Workflow("closed sprints cannot be edited".to_owned()));
         }
@@ -242,11 +264,15 @@ impl Store {
     }
 
     pub fn start_sprint(&mut self, id: i64, actor: &str) -> AppResult<SprintView> {
+        self.start_sprint_at(SprintAt::Number(id), actor)
+    }
+
+    pub fn start_sprint_at(&mut self, at: SprintAt, actor: &str) -> AppResult<SprintView> {
         let now_value = clock::now()?;
         let today_date = now_value.with_timezone(&Local).date_naive();
         let today = today_date.to_string();
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let sprint = raw_sprint(&transaction, id)?;
+        let sprint = raw_sprint_at(&transaction, at)?;
         if sprint.state != "future" {
             return Err(AppError::Workflow("only future sprints can be started".to_owned()));
         }
@@ -281,10 +307,14 @@ impl Store {
     /// transaction. The new sprint runs for seven days from the day after the completed sprint's
     /// end (today when it has none) and is named `Sprint-<ISO week of its start>`.
     pub fn complete_sprint_into_new(&mut self, id: i64, actor: &str) -> AppResult<(SprintView, SprintView)> {
+        self.complete_sprint_into_new_at(SprintAt::Number(id), actor)
+    }
+
+    pub fn complete_sprint_into_new_at(&mut self, at: SprintAt, actor: &str) -> AppResult<(SprintView, SprintView)> {
         let now_value = clock::now()?;
         let today = now_value.with_timezone(&Local).date_naive();
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let sprint = raw_sprint(&transaction, id)?;
+        let sprint = raw_sprint_at(&transaction, at)?;
         if sprint.state != "active" {
             return Err(AppError::Workflow("only active sprints can be completed".to_owned()));
         }
@@ -319,19 +349,28 @@ impl Store {
     }
 
     pub fn complete_sprint(&mut self, id: i64, carry_over: &str, actor: &str) -> AppResult<SprintView> {
+        let carry_over = if carry_over == "backlog" {
+            None
+        } else {
+            Some(SprintAt::Number(
+                carry_over
+                    .parse::<i64>()
+                    .map_err(|_| AppError::Invalid("carry-over must be a sprint id or backlog".to_owned()))?,
+            ))
+        };
+        self.complete_sprint_at(SprintAt::Number(id), carry_over, actor)
+    }
+
+    /// Completes an active sprint; its open issues go to `carry_over`, or to the backlog.
+    pub fn complete_sprint_at(&mut self, at: SprintAt, carry_over: Option<SprintAt>, actor: &str) -> AppResult<SprintView> {
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let sprint = raw_sprint(&transaction, id)?;
+        let sprint = raw_sprint_at(&transaction, at)?;
         if sprint.state != "active" {
             return Err(AppError::Workflow("only active sprints can be completed".to_owned()));
         }
-        let target = if carry_over == "backlog" {
-            None
-        } else {
-            let target_id = carry_over
-                .parse::<i64>()
-                .map_err(|_| AppError::Invalid("carry-over must be a sprint id or backlog".to_owned()))?;
-            let target = raw_sprint(&transaction, target_id)?;
+        let target = if let Some(target_at) = carry_over {
+            let target = raw_sprint_at(&transaction, target_at)?;
             if target.id == sprint.id {
                 return Err(AppError::Workflow("a sprint cannot carry over to itself".to_owned()));
             }
@@ -342,6 +381,8 @@ impl Store {
                 return Err(AppError::Workflow("carry-over sprint must be future".to_owned()));
             }
             Some(target)
+        } else {
+            None
         };
         let target_uid = target.as_ref().map(|target| sprint_uid(&transaction, target.id)).transpose()?;
         let target_name = target.as_ref().map_or("backlog", |value| value.name.as_str());
@@ -354,7 +395,12 @@ impl Store {
     }
 
     pub fn sprint_issue_count(&self, id: i64) -> AppResult<usize> {
-        let sprint = raw_sprint(&self.connection, id)?;
+        self.sprint_issue_count_at(SprintAt::Number(id))
+    }
+
+    pub fn sprint_issue_count_at(&self, at: SprintAt) -> AppResult<usize> {
+        let sprint = raw_sprint_at(&self.connection, at)?;
+        let id = sprint.seq;
         let count = self.connection.query_row(
             "SELECT COUNT(*) FROM sprint_issues WHERE sprint_id = ?1 AND removed_at IS NULL",
             [sprint.id],
@@ -364,9 +410,13 @@ impl Store {
     }
 
     pub fn delete_sprint(&mut self, id: i64, actor: &str) -> AppResult<DeletedSprint> {
+        self.delete_sprint_at(SprintAt::Number(id), actor)
+    }
+
+    pub fn delete_sprint_at(&mut self, at: SprintAt, actor: &str) -> AppResult<DeletedSprint> {
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let sprint = raw_sprint(&transaction, id)?;
+        let sprint = raw_sprint_at(&transaction, at)?;
         if sprint.state == "closed" {
             return Err(AppError::Workflow("closed sprints cannot be deleted".to_owned()));
         }
@@ -395,10 +445,14 @@ impl Store {
     }
 
     pub fn add_to_sprint(&mut self, id: i64, issue_keys: &[String], actor: &str) -> AppResult<SprintView> {
+        self.add_to_sprint_at(SprintAt::Number(id), issue_keys, actor)
+    }
+
+    pub fn add_to_sprint_at(&mut self, at: SprintAt, issue_keys: &[String], actor: &str) -> AppResult<SprintView> {
         let issue_keys = issue_keys.iter().map(|key| self.resolve_issue_key(key)).collect::<AppResult<Vec<_>>>()?;
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let sprint = raw_sprint(&transaction, id)?;
+        let sprint = raw_sprint_at(&transaction, at)?;
         if !matches!(sprint.state.as_str(), "future" | "active") {
             return Err(AppError::Workflow("issues can only be added to future or active sprints".to_owned()));
         }
@@ -546,8 +600,12 @@ impl Store {
     }
 
     pub fn burndown(&self, id: i64) -> AppResult<BurndownView> {
+        self.burndown_at(SprintAt::Number(id))
+    }
+
+    pub fn burndown_at(&self, at: SprintAt) -> AppResult<BurndownView> {
         let today = clock::today()?;
-        let raw = raw_sprint(&self.connection, id)?;
+        let raw = raw_sprint_at(&self.connection, at)?;
         let raw_id = raw.id;
         let sprint = sprint_data_of(&self.connection, raw, today)?;
         let start = sprint
@@ -659,7 +717,7 @@ pub(crate) fn issue_sprints<'a>(
     for keys in membership_keys.chunks(900) {
         let placeholders = std::iter::repeat_n("?", keys.len()).collect::<Vec<_>>().join(",");
         let sql = format!(
-            "SELECT si.issue_key, sp.seq, sp.name, sp.state
+            "SELECT si.issue_key, sp.seq, sp.name, sp.state, sp.id, sp.uid
              FROM sprint_issues si JOIN sprints sp ON sp.id = si.sprint_id
              WHERE si.removed_at IS NULL AND si.issue_key IN ({placeholders})
              ORDER BY si.issue_key, CASE sp.state WHEN 'active' THEN 0 WHEN 'future' THEN 1 ELSE 2 END, sp.seq, sp.id"
@@ -672,11 +730,15 @@ pub(crate) fn issue_sprints<'a>(
                     id: row.get(1)?,
                     name: row.get(2)?,
                     state: row.get(3)?,
+                    provisional_id: None,
+                    row: row.get(4)?,
                 },
+                row.get::<_, Option<String>>(5)?,
             ))
         })?;
         for row in rows {
-            let (membership_key, sprint) = row?;
+            let (membership_key, mut sprint, uid) = row?;
+            sprint.provisional_id = provisional_label(connection, sprint.id, uid.as_deref())?;
             let values = memberships.entry(membership_key).or_default();
             match sprint.state.as_str() {
                 "active" | "future" if values.sprint.is_none() => values.sprint = Some(sprint),
@@ -703,6 +765,13 @@ pub(super) const SPRINT_CLAIM: &str = "COALESCE((SELECT hlc FROM field_clock WHE
 fn raw_sprint(connection: &Connection, seq: i64) -> AppResult<RawSprint> {
     raw_sprint_where(connection, &format!("seq = ?1 ORDER BY {SPRINT_CLAIM}, uid LIMIT 1"), seq)?
         .ok_or_else(|| AppError::NotFound(format!("sprint {seq}")))
+}
+
+fn raw_sprint_at(connection: &Connection, at: SprintAt) -> AppResult<RawSprint> {
+    match at {
+        SprintAt::Number(seq) => raw_sprint(connection, seq),
+        SprintAt::Row(row) => raw_sprint_by_row(connection, row),
+    }
 }
 
 /// The sprint whose row id is `id`.
@@ -738,15 +807,20 @@ fn raw_sprint_where(connection: &Connection, condition: &str, value: i64) -> App
 
 /// `12~xxxx` when another sprint keeps the sprint's number.
 fn provisional_id(connection: &Connection, raw: &RawSprint) -> AppResult<Option<String>> {
-    let Some(uid) = &raw.uid else { return Ok(None) };
+    provisional_label(connection, raw.seq, raw.uid.as_deref())
+}
+
+/// `12~xxxx` for the sprint numbered `seq` with `uid` when another sprint keeps the number.
+fn provisional_label(connection: &Connection, seq: i64, uid: Option<&str>) -> AppResult<Option<String>> {
+    let Some(uid) = uid else { return Ok(None) };
     let keeper: Option<String> = connection
         .query_row(
             &format!("SELECT uid FROM sprints WHERE seq = ?1 ORDER BY {SPRINT_CLAIM}, uid LIMIT 1"),
-            [raw.seq],
+            [seq],
             |row| row.get(0),
         )
         .optional()?;
-    Ok((keeper.as_deref() != Some(uid.as_str())).then(|| format!("{}~{}", raw.seq, &uid[uid.len().saturating_sub(4)..])))
+    Ok((keeper.as_deref() != Some(uid)).then(|| format!("{seq}~{}", &uid[uid.len().saturating_sub(4)..])))
 }
 
 fn sprint_data_of(connection: &Connection, raw: RawSprint, today: NaiveDate) -> AppResult<SprintData> {
@@ -757,6 +831,7 @@ fn sprint_data_of(connection: &Connection, raw: RawSprint, today: NaiveDate) -> 
         None
     };
     Ok(SprintData {
+        row: raw.id,
         id: raw.seq,
         project: raw.project,
         name: raw.name,

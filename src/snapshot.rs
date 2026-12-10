@@ -27,6 +27,10 @@ pub struct Snapshot {
     pub sprints: Vec<SnapshotSprint>,
     pub links: Vec<SnapshotLink>,
     pub views: Vec<SnapshotView>,
+    /// The ledger this snapshot was written from; null for a single file (05 §9.5).
+    pub store: Option<String>,
+    /// `default` of `stores.toml` when the snapshot was written; null when there is none.
+    pub default_store: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -105,7 +109,9 @@ pub struct SnapshotView {
 
 /// Writes a snapshot to the configured path, or does nothing when no path is configured.
 ///
-/// This is the shared entry point for successful CLI writes and the future TUI.
+/// This is the shared entry point for successful CLI writes, the TUI, and syncs that imported
+/// operations. A ledger's path is `[snapshot] path` of its `local/config.toml`; without one,
+/// nothing is written (05 §9.5).
 pub fn write_configured(store: &Store) -> AppResult<Option<PathBuf>> {
     let configured = config::load(store.path())?.snapshot.path;
     let Some(path) = configured else { return Ok(None) };
@@ -217,6 +223,8 @@ pub fn build(store: &Store) -> AppResult<Snapshot> {
         sprints,
         links,
         views,
+        store: store.names().store.clone(),
+        default_store: store.names().default_store.clone(),
     })
 }
 

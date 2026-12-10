@@ -52,6 +52,19 @@ pub fn database_of(root: &Path) -> PathBuf {
     root.join("local").join("tickets.db")
 }
 
+/// The data directory a ledger belongs to: the one holding `stores/<name>`, else the default one
+/// (`HOME` or `APPDATA`). Its `config.toml` holds the settings that do not depend on the ledger
+/// (05 §9.6).
+pub fn data_dir_of(root: &Path) -> AppResult<PathBuf> {
+    if let Some(stores) = root.parent()
+        && stores.file_name().is_some_and(|name| name == "stores")
+        && let Some(data) = stores.parent()
+    {
+        return Ok(data.to_owned());
+    }
+    super::paths::default_data_dir()
+}
+
 pub fn read_ledger(root: &Path) -> AppResult<LedgerInfo> {
     let path = root.join(LEDGER_FILE);
     let text = fs::read_to_string(&path)?;

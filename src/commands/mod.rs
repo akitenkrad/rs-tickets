@@ -1,8 +1,10 @@
 //! Application command dispatch.
 
 mod ledgers;
+mod settings;
 
 pub use ledgers::{all_stores, store_default, store_list, store_remove, store_which, take_ledger_names, wants_all_stores};
+pub use settings::config;
 
 use std::io::{self, Read as _};
 use std::path::Path;
@@ -921,7 +923,9 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
             Ok(outcome.message)
         }
         Command::Tui(_) => Err(AppError::Internal("the TUI must be run by the terminal entry point".to_owned())),
-        Command::Store(_) | Command::Sync(_) => Err(AppError::Internal("ledger commands must be run by the terminal entry point".to_owned())),
+        Command::Store(_) | Command::Sync(_) | Command::Config(_) => {
+            Err(AppError::Internal("ledger commands must be run by the terminal entry point".to_owned()))
+        }
     }
 }
 
@@ -1142,7 +1146,8 @@ pub fn writes_database(command: &Command) -> bool {
         | Command::Render(_)
         | Command::Tui(_)
         | Command::Store(_)
-        | Command::Sync(_) => false,
+        | Command::Sync(_)
+        | Command::Config(_) => false,
     }
 }
 

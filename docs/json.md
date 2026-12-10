@@ -19,7 +19,7 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.sprint/v1` | `schema`, `id`, `project`, `name`, `state`, `start`, `end`, `goal`, `created`, `completed`, `days_left`, `issues?` | sprint create/show/edit/start/complete/add |
 | `rs-tickets.sprints/v1` | `schema`, `sprints` | `sprint list` |
 | `rs-tickets.burndown/v1` | `schema`, `sprint`, `days` | `sprint burndown` |
-| `rs-tickets.snapshot/v1` | `schema`, `generated_at`, `revision`, `today`, `projects`, `issues`, `sprints`, `links`, `views` | `snapshot` and automatic snapshot writes |
+| `rs-tickets.snapshot/v1` | `schema`, `generated_at`, `revision`, `today`, `projects`, `issues`, `sprints`, `links`, `views`, `store`, `default_store` | `snapshot` and automatic snapshot writes |
 | `rs-tickets.view/v1` | `schema`, `project`, `name`, `definition`, `resulting_jql`, `created`, `updated`, `warnings` | `view save`, `view show`, `view rename` |
 | `rs-tickets.views/v1` | `schema`, `views` | `view list` |
 | `rs-tickets.view-deleted/v1` | `schema`, `project`, `name`, `definition`, `deleted` | `view delete` |
@@ -136,10 +136,12 @@ Example: `{"schema":"rs-tickets.sprints/v1","sprints":[]}`.
 | `sprints` | sprint[] | no | project then id order; no issue array |
 | `links` | object[] | no | `{type,source,target}`, type/source/target order |
 | `views` | object[] | no | `{project,name,jql}`, project/name order |
+| `store` | string | yes | the ledger the snapshot was written from; `null` for a single file |
+| `default_store` | string | yes | `default` of `stores.toml` when written; `null` when there is none (always `null` for a single file) |
 
 Snapshot issues retain `schema: "rs-tickets.issue/v1"`, omit `description`, and add `aliases: string[]`, `due_state: string`, `note_links: string[]`, `has_description: boolean`, and `comment_count: integer`; they retain `sprint` and `closed_sprints`. Aliases are sorted. Snapshot sprints retain `schema: "rs-tickets.sprint/v1"`. `due_state` is one of `none`, `overdue`, `today`, `soon`, or `later`.
 
-Example: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05.678Z","revision":0,"today":"2026-12-02","projects":[],"issues":[],"sprints":[],"links":[],"views":[]}`.
+Example: `{"schema":"rs-tickets.snapshot/v1","generated_at":"2026-12-02T03:04:05.678Z","revision":0,"today":"2026-12-02","projects":[],"issues":[],"sprints":[],"links":[],"views":[],"store":null,"default_store":null}`.
 
 ### Saved-view schemas
 

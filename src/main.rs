@@ -8,7 +8,7 @@ use rs_tickets::cli::{Cli, Command, StoreCommand, SyncCommand};
 use rs_tickets::commands;
 use rs_tickets::error::{AppError, AppResult};
 use rs_tickets::i18n::Lang;
-use rs_tickets::store::{Store, git_sync, ledger, selection};
+use rs_tickets::store::{LedgerNames, Store, git_sync, ledger, selection};
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -88,15 +88,28 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
     let key_store = commands::take_ledger_names(&mut cli.command)?;
     let chosen = selection::select(cli.db.as_deref(), cli.store.as_deref(), key_store.as_deref())?;
     let path = chosen.database.clone();
+    if let Command::Config(arguments) = &cli.command {
+        return print(&commands::config(&path, &arguments.command, cli.json, cli.lang)?);
+    }
+    // The ledger's name and the default one, for the snapshot and the notes (05 §9.5). The
+    // registry was read to choose a ledger; a single file (`--db`, `RS_TICKETS_DB`, or no ledger at
+    // all) does not read it.
+    let names = LedgerNames::new(
+        chosen.store.clone(),
+        match &chosen.store {
+            Some(_) => ledger::read_registry().ok().and_then(|registry| registry.default),
+            None => None,
+        },
+    );
     if let Command::Sync(arguments) = &cli.command {
         match arguments.command {
             None if arguments.background => {
                 // The outcome is in local/sync.log and sync-state.json; nobody reads the output.
-                let _ = git_sync::sync(&path, &cli.actor, true);
+                let _ = git_sync::sync(&path, &cli.actor, true, &names);
                 return Ok(ExitCode::SUCCESS);
             }
             None => {
-                let report = git_sync::sync(&path, &cli.actor, false)?;
+                let report = git_sync::sync(&path, &cli.actor, false, &names)?;
                 announce_rekeys(&report.rekeyed);
                 return print(&commands::sync_report(&report, cli.json, cli.lang)?);
             }
@@ -122,10 +135,15 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
         }
     }
     if let Command::Tui(arguments) = &cli.command {
-        rs_tickets::tui::run(&path, arguments.jql.clone(), arguments.graphics, cli.lang)?;
+        let ledgers = match &chosen.store {
+            Some(current) => rs_tickets::tui::app::TuiLedgers::from_registry(current, &ledger::read_registry()?),
+            None => rs_tickets::tui::app::TuiLedgers::default(),
+        };
+        rs_tickets::tui::run(&path, arguments.jql.clone(), arguments.graphics, cli.lang, ledgers)?;
         return Ok(ExitCode::SUCCESS);
     }
     let mut store = Store::open(&path)?;
+    store.set_names(names);
     if let Command::Sync(arguments) = &cli.command {
         if matches!(arguments.command, Some(SyncCommand::Status)) {
             let report = git_sync::status(&store)?;

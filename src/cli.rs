@@ -114,6 +114,24 @@ pub enum Command {
     Store(StoreArgs),
     /// Synchronize a ledger through git, or check or rebuild its database from its operation log.
     Sync(SyncArgs),
+    /// Read or change a setting of the configuration file of the current ledger or file.
+    Config(ConfigArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ConfigArgs {
+    #[command(subcommand)]
+    pub command: ConfigCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print a setting (snapshot.path, sync.auto, sync.tui_fetch_minutes, sync.create_fetch_timeout_ms).
+    Get { key: String },
+    /// Change a setting. For a ledger they are written to its local/config.toml.
+    Set { key: String, value: String },
+    /// Remove a setting, so that its default applies.
+    Unset { key: String },
 }
 
 #[derive(Debug, Args)]
