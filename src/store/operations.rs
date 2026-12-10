@@ -501,9 +501,11 @@ fn build_inverse_plan(transaction: &Transaction<'_>, operation: &OperationView, 
                     continue;
                 }
                 let action = if event.old.is_some() {
+                    // A new tag: the link keeps the external id of its earliest add.
                     Operation::LinkAdd {
                         link_type: stored.link_type,
                         link: target,
+                        external_id: None,
                     }
                 } else {
                     Operation::LinkRemove {
@@ -841,6 +843,7 @@ fn push_recreated_sprint(group: &mut OpGroup, mut sprint: RecreatedSprint) {
             project: sprint.project,
             seq: sprint.seq,
             fields: BTreeMap::from([("name".to_owned(), name)]),
+            external_id: None,
         },
     );
     group.push(target, Operation::SprintSet { fields: sprint.fields });

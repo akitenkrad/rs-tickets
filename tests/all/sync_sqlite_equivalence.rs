@@ -243,6 +243,7 @@ fn retract_remove_wins_over_normal_remove_in_either_delivery_order() {
             project: project.to_string(),
             seq: 1,
             fields: fields(&[("name", json!("Sprint")), ("state", json!("future"))]),
+            external_id: None,
         },
     );
     let add = operation(23, 4, sprint, Operation::SprintMemberAdd { issue });

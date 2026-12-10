@@ -41,6 +41,11 @@ pub enum Operation {
     CommentAdd {
         issue: EntityUid,
         body: String,
+        /// Where the comment came from (`jira` for an imported one); absent for a local comment.
+        /// Fixed when the comment is created, not a last-writer-wins field.
+        source: Option<String>,
+        /// Identifier of the comment in the system it was imported from; fixed at creation.
+        external_id: Option<String>,
     },
     CommentEdit {
         body: String,
@@ -49,6 +54,9 @@ pub enum Operation {
     LinkAdd {
         link_type: String,
         link: EntityUid,
+        /// Identifier of the link in the system it was imported from. The `links` row takes the
+        /// value of its earliest add (the add that also gives its uid).
+        external_id: Option<String>,
     },
     LinkRemove {
         link_type: String,
@@ -59,6 +67,9 @@ pub enum Operation {
         project: String,
         seq: u64,
         fields: BTreeMap<String, Value>,
+        /// Identifier of the sprint in the system it was imported from; fixed at creation, not a
+        /// last-writer-wins field.
+        external_id: Option<String>,
     },
     SprintSet {
         fields: BTreeMap<String, Value>,
@@ -215,9 +226,20 @@ impl Operation {
                 insert(&mut data, "tags", tags);
                 "label.remove"
             }
-            Self::CommentAdd { issue, body } => {
+            Self::CommentAdd {
+                issue,
+                body,
+                source,
+                external_id,
+            } => {
                 insert(&mut data, "body", body);
                 insert(&mut data, "issue", issue);
+                if let Some(source) = source {
+                    insert(&mut data, "source", source);
+                }
+                if let Some(external_id) = external_id {
+                    insert(&mut data, "external_id", external_id);
+                }
                 "comment.add"
             }
             Self::CommentEdit { body } => {
@@ -225,9 +247,16 @@ impl Operation {
                 "comment.edit"
             }
             Self::CommentDelete => "comment.delete",
-            Self::LinkAdd { link_type, link } => {
+            Self::LinkAdd {
+                link_type,
+                link,
+                external_id,
+            } => {
                 insert(&mut data, "link", link);
                 insert(&mut data, "link_type", link_type);
+                if let Some(external_id) = external_id {
+                    insert(&mut data, "external_id", external_id);
+                }
                 "link.add"
             }
             Self::LinkRemove { link_type, link, tags } => {
@@ -236,10 +265,18 @@ impl Operation {
                 insert(&mut data, "tags", tags);
                 "link.remove"
             }
-            Self::SprintCreate { project, seq, fields } => {
+            Self::SprintCreate {
+                project,
+                seq,
+                fields,
+                external_id,
+            } => {
                 data.clone_from(fields);
                 insert(&mut data, "project", project);
                 insert(&mut data, "seq", seq);
+                if let Some(external_id) = external_id {
+                    insert(&mut data, "external_id", external_id);
+                }
                 "sprint.create"
             }
             Self::SprintSet { fields } => {
@@ -308,6 +345,8 @@ impl Operation {
             "comment.add" => Self::CommentAdd {
                 issue: take(kind, &mut data, "issue")?,
                 body: take(kind, &mut data, "body")?,
+                source: take_optional(kind, &mut data, "source")?,
+                external_id: take_optional(kind, &mut data, "external_id")?,
             },
             "comment.edit" => Self::CommentEdit {
                 body: take(kind, &mut data, "body")?,
@@ -316,6 +355,7 @@ impl Operation {
             "link.add" => Self::LinkAdd {
                 link_type: take(kind, &mut data, "link_type")?,
                 link: take(kind, &mut data, "link")?,
+                external_id: take_optional(kind, &mut data, "external_id")?,
             },
             "link.remove" => Self::LinkRemove {
                 link_type: take(kind, &mut data, "link_type")?,
@@ -325,6 +365,7 @@ impl Operation {
             "sprint.create" => Self::SprintCreate {
                 project: take(kind, &mut data, "project")?,
                 seq: take(kind, &mut data, "seq")?,
+                external_id: take_optional(kind, &mut data, "external_id")?,
                 fields: std::mem::take(&mut data),
             },
             "sprint.set" => Self::SprintSet {

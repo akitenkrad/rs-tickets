@@ -537,6 +537,8 @@ impl Store {
             Operation::CommentAdd {
                 issue: issue_uid,
                 body: body.to_owned(),
+                source: None,
+                external_id: None,
             },
         );
         let operations = group.finish("comment", format!("comment {key}"));
@@ -568,6 +570,7 @@ impl Store {
                 Operation::LinkAdd {
                     link_type: link_type.database_name().to_owned(),
                     link: target_uid,
+                    external_id: None,
                 }
             } else {
                 Operation::LinkRemove {

@@ -381,12 +381,26 @@ fn apply_one(transaction: &Transaction<'_>, operation: &Op, group: &[Op]) -> App
         Operation::IssueRekey { seq } => apply_issue_rekey(transaction, operation, *seq),
         Operation::LabelAdd { label } => apply_label_add(transaction, operation, label),
         Operation::LabelRemove { label, tags } => apply_label_remove(transaction, operation, label, tags),
-        Operation::CommentAdd { issue, body } => apply_comment_add(transaction, operation, *issue, body),
+        Operation::CommentAdd {
+            issue,
+            body,
+            source,
+            external_id,
+        } => apply_comment_add(transaction, operation, *issue, body, source.as_deref(), external_id.as_deref()),
         Operation::CommentEdit { body } => apply_comment_edit(transaction, operation, body),
         Operation::CommentDelete => apply_delete(transaction, operation, "comment", "comments"),
-        Operation::LinkAdd { link_type, link } => apply_link_add(transaction, operation, link_type, *link),
+        Operation::LinkAdd {
+            link_type,
+            link,
+            external_id,
+        } => apply_link_add(transaction, operation, link_type, *link, external_id.as_deref()),
         Operation::LinkRemove { link_type, link, tags } => apply_link_remove(transaction, operation, link_type, *link, tags),
-        Operation::SprintCreate { project, seq, fields } => apply_sprint_create(transaction, operation, project, *seq, fields),
+        Operation::SprintCreate {
+            project,
+            seq,
+            fields,
+            external_id,
+        } => apply_sprint_create(transaction, operation, project, *seq, fields, external_id.as_deref()),
         Operation::SprintSet { fields } => apply_sprint_set(transaction, operation, fields),
         Operation::SprintDelete => apply_sprint_delete(transaction, operation),
         Operation::SprintMemberAdd { issue } => apply_sprint_member_add(transaction, operation, *issue, group),
@@ -1558,7 +1572,14 @@ fn materialize_label(transaction: &Transaction<'_>, issue: EntityUid, label: &st
     Ok(())
 }
 
-fn apply_comment_add(transaction: &Transaction<'_>, operation: &Op, issue: EntityUid, body: &str) -> AppResult<ApplyOutcome> {
+fn apply_comment_add(
+    transaction: &Transaction<'_>,
+    operation: &Op,
+    issue: EntityUid,
+    body: &str,
+    source: Option<&str>,
+    external_id: Option<&str>,
+) -> AppResult<ApplyOutcome> {
     if has_tombstone(transaction, operation.target)? {
         return Ok(ApplyOutcome::Applied);
     }
@@ -1570,8 +1591,8 @@ fn apply_comment_add(transaction: &Transaction<'_>, operation: &Op, issue: Entit
     if !exists {
         let at = operation_timestamp(transaction, operation)?;
         transaction.execute(
-            "INSERT INTO comments(issue_key,body_md,created_at,updated_at,source,uid) VALUES (?1,?2,?3,?3,'local',?4)",
-            params![issue_key, body, at, operation.target.to_string()],
+            "INSERT INTO comments(issue_key,body_md,created_at,updated_at,source,uid,external_id) VALUES (?1,?2,?3,?3,COALESCE(?5,'local'),?4,?6)",
+            params![issue_key, body, at, operation.target.to_string(), source, external_id],
         )?;
         let id = transaction.last_insert_rowid();
         set_clock(transaction, operation.target, "body", operation.hlc)?;
@@ -1588,8 +1609,14 @@ fn apply_comment_add(transaction: &Transaction<'_>, operation: &Op, issue: Entit
     } else {
         if create_wins {
             transaction.execute(
-                "UPDATE comments SET issue_key=?2,created_at=?3 WHERE uid=?1",
-                params![operation.target.to_string(), issue_key, operation_timestamp(transaction, operation)?],
+                "UPDATE comments SET issue_key=?2,created_at=?3,source=COALESCE(?4,'local'),external_id=?5 WHERE uid=?1",
+                params![
+                    operation.target.to_string(),
+                    issue_key,
+                    operation_timestamp(transaction, operation)?,
+                    source,
+                    external_id
+                ],
             )?;
         }
         if set_clock_if_newer(transaction, operation.target, "body", operation.hlc)? {
@@ -1626,19 +1653,26 @@ fn apply_delete(transaction: &Transaction<'_>, operation: &Op, kind: &str, table
     Ok(ApplyOutcome::Applied)
 }
 
-fn apply_link_add(transaction: &Transaction<'_>, operation: &Op, link_type: &str, link: EntityUid) -> AppResult<ApplyOutcome> {
+fn apply_link_add(
+    transaction: &Transaction<'_>,
+    operation: &Op,
+    link_type: &str,
+    link: EntityUid,
+    external_id: Option<&str>,
+) -> AppResult<ApplyOutcome> {
     if issue_key(transaction, operation.target)?.is_none() || issue_key(transaction, link)?.is_none() {
         return Ok(ApplyOutcome::Pending);
     }
     transaction.execute(
-        "INSERT INTO link_tags(source_uid,link_type,target_uid,tag,removed,added) VALUES (?1,?2,?3,?4,NULL,?5)
-         ON CONFLICT(tag) DO UPDATE SET added=excluded.added",
+        "INSERT INTO link_tags(source_uid,link_type,target_uid,tag,removed,added,external_id) VALUES (?1,?2,?3,?4,NULL,?5,?6)
+         ON CONFLICT(tag) DO UPDATE SET added=excluded.added,external_id=excluded.external_id",
         params![
             operation.target.to_string(),
             link_type,
             link.to_string(),
             operation.id.to_string(),
-            operation.hlc.to_string()
+            operation.hlc.to_string(),
+            external_id
         ],
     )?;
     materialize_link(transaction, operation.target, link_type, link, operation)?;
@@ -1680,45 +1714,50 @@ fn materialize_link(transaction: &Transaction<'_>, source: EntityUid, link_type:
     let target_key = issue_key(transaction, target)?.unwrap_or_default();
     let db_type = database_link_type(link_type);
     let tags = transaction
-        .prepare("SELECT link_type,tag,removed,added FROM link_tags WHERE source_uid=?1 AND target_uid=?2")?
+        .prepare("SELECT link_type,tag,removed,added,external_id FROM link_tags WHERE source_uid=?1 AND target_uid=?2")?
         .query_map(params![source.to_string(), target.to_string()], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .filter(|(kind, ..)| database_link_type(kind) == db_type)
         .collect::<Vec<_>>();
-    let active = tags.iter().any(|(_, _, removed, _)| removed.is_none());
+    let active = tags.iter().any(|(_, _, removed, ..)| removed.is_none());
+    // The earliest add (by HLC) gives the row its uid, `created_at`, and external id.
     let earliest = tags
         .iter()
-        .filter_map(|(_, tag, _, added)| Some((added.as_ref()?, tag)))
-        .min()
-        .map(|(added, tag)| -> AppResult<(String, String)> { Ok((tag.clone(), hlc_wall_timestamp(added)?)) })
+        .filter_map(|(_, tag, _, added, external_id)| Some((added.as_ref()?, tag, external_id)))
+        .min_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)))
+        .map(|(added, tag, external_id)| -> AppResult<(String, String, Option<String>)> {
+            Ok((tag.clone(), hlc_wall_timestamp(added)?, external_id.clone()))
+        })
         .transpose()?;
-    let existing: Option<(String, Option<String>)> = transaction
+    let existing: Option<(String, Option<String>, Option<String>)> = transaction
         .query_row(
-            "SELECT created_at,uid FROM links WHERE link_type=?1 AND source_key=?2 AND target_key=?3",
+            "SELECT created_at,uid,external_id FROM links WHERE link_type=?1 AND source_key=?2 AND target_key=?3",
             params![db_type, source_key, target_key],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
     let existed = existing.is_some();
     if active && source_key != target_key {
-        let (uid, created_at) = match (&earliest, &existing) {
-            (Some((tag, at)), _) => (tag.clone(), at.clone()),
-            (None, Some((at, uid))) => (uid.clone().unwrap_or_default(), at.clone()),
-            (None, None) => (operation.id.to_string(), operation_timestamp(transaction, operation)?),
+        let (uid, created_at, external_id) = match (&earliest, &existing) {
+            (Some((tag, at, external_id)), _) => (tag.clone(), at.clone(), external_id.clone()),
+            (None, Some((at, uid, external_id))) => (uid.clone().unwrap_or_default(), at.clone(), external_id.clone()),
+            (None, None) => (operation.id.to_string(), operation_timestamp(transaction, operation)?, None),
         };
-        if existing.as_ref() != Some(&(created_at.clone(), Some(uid.clone()))) {
+        if existing.as_ref() != Some(&(created_at.clone(), Some(uid.clone()), external_id.clone())) {
             transaction.execute(
-                "INSERT INTO links(link_type,source_key,target_key,created_at,uid) VALUES (?1,?2,?3,?4,?5)
-                 ON CONFLICT(link_type,source_key,target_key) DO UPDATE SET created_at=excluded.created_at,uid=excluded.uid",
-                params![db_type, source_key, target_key, created_at, uid],
+                "INSERT INTO links(link_type,source_key,target_key,created_at,uid,external_id) VALUES (?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(link_type,source_key,target_key) DO UPDATE
+                 SET created_at=excluded.created_at,uid=excluded.uid,external_id=excluded.external_id",
+                params![db_type, source_key, target_key, created_at, uid, external_id],
             )?;
         }
     } else if existed {
@@ -1730,10 +1769,10 @@ fn materialize_link(transaction: &Transaction<'_>, source: EntityUid, link_type:
     let now_active = active && source_key != target_key;
     if now_active != existed {
         let created_at = match &existing {
-            Some((at, _)) => at.clone(),
+            Some((at, ..)) => at.clone(),
             None => earliest
                 .as_ref()
-                .map_or_else(|| operation_timestamp(transaction, operation), |(_, at)| Ok(at.clone()))?,
+                .map_or_else(|| operation_timestamp(transaction, operation), |(_, at, _)| Ok(at.clone()))?,
         };
         let active = now_active;
         let stored = serde_json::to_value(StoredLink {
@@ -1796,6 +1835,7 @@ fn apply_sprint_create(
     project: &str,
     seq: u64,
     fields: &BTreeMap<String, Value>,
+    external_id: Option<&str>,
 ) -> AppResult<ApplyOutcome> {
     if has_tombstone(transaction, operation.target)? {
         return Ok(ApplyOutcome::Applied);
@@ -1808,7 +1848,7 @@ fn apply_sprint_create(
     if !exists {
         let at = operation_timestamp(transaction, operation)?;
         transaction.execute(
-            "INSERT INTO sprints(project_key,name,state,goal,created_at,uid,seq) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            "INSERT INTO sprints(project_key,name,state,goal,created_at,uid,seq,external_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
                 project_key,
                 fields.get("name").and_then(Value::as_str).unwrap_or("Sprint"),
@@ -1816,7 +1856,8 @@ fn apply_sprint_create(
                 fields.get("goal").and_then(Value::as_str).unwrap_or(""),
                 at,
                 operation.target.to_string(),
-                u64_to_i64(seq)?
+                u64_to_i64(seq)?,
+                external_id
             ],
         )?;
         let id = transaction.last_insert_rowid();
@@ -1832,12 +1873,13 @@ fn apply_sprint_create(
         )?;
     } else if create_wins {
         transaction.execute(
-            "UPDATE sprints SET project_key=?2,seq=?3,created_at=?4 WHERE uid=?1",
+            "UPDATE sprints SET project_key=?2,seq=?3,created_at=?4,external_id=?5 WHERE uid=?1",
             params![
                 operation.target.to_string(),
                 project_key,
                 u64_to_i64(seq)?,
-                operation_timestamp(transaction, operation)?
+                operation_timestamp(transaction, operation)?,
+                external_id
             ],
         )?;
     }

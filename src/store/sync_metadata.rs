@@ -1,6 +1,6 @@
 //! Backfill stable identifiers and OR-Set tags for rows written outside the sync applier.
 
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::error::AppResult;
 use crate::sync::{EntityUid, OpId, SystemUlidGenerator};
@@ -12,6 +12,7 @@ pub fn ensure_sync_metadata(connection: &mut Connection) -> AppResult<()> {
     if version < SCHEMA_VERSION {
         return Ok(());
     }
+    add_link_tag_external_id(connection)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut generator = SystemUlidGenerator;
     for table in ["projects", "issues", "comments", "links", "sprints", "views", "recur_rules"] {
@@ -44,7 +45,7 @@ pub fn ensure_sync_metadata(connection: &mut Connection) -> AppResult<()> {
 
     let links = {
         let mut statement = transaction.prepare(
-            "SELECT s.uid,l.link_type,t.uid FROM links l
+            "SELECT s.uid,l.link_type,t.uid,l.external_id FROM links l
              JOIN issues s ON s.key=l.source_key JOIN issues t ON t.key=l.target_key
              WHERE NOT EXISTS(
                SELECT 1 FROM link_tags x
@@ -53,14 +54,19 @@ pub fn ensure_sync_metadata(connection: &mut Connection) -> AppResult<()> {
         )?;
         statement
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?
     };
-    for (source_uid, link_type, target_uid) in links {
+    for (source_uid, link_type, target_uid, external_id) in links {
         transaction.execute(
-            "INSERT INTO link_tags(source_uid,link_type,target_uid,tag) VALUES (?1,?2,?3,?4)",
-            params![source_uid, link_type, target_uid, OpId::generate(&mut generator).to_string()],
+            "INSERT INTO link_tags(source_uid,link_type,target_uid,tag,external_id) VALUES (?1,?2,?3,?4,?5)",
+            params![source_uid, link_type, target_uid, OpId::generate(&mut generator).to_string(), external_id],
         )?;
     }
 
@@ -82,5 +88,27 @@ pub fn ensure_sync_metadata(connection: &mut Connection) -> AppResult<()> {
         [],
     )?;
     transaction.commit()?;
+    Ok(())
+}
+
+/// `link_tags.external_id` came after the first v6 databases: a database made before it gets the
+/// column, and the tags of its links get the link's external id (P2).
+fn add_link_tag_external_id(connection: &Connection) -> AppResult<()> {
+    let present: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('link_tags') WHERE name='external_id')",
+        [],
+        |row| row.get(0),
+    )?;
+    if present {
+        return Ok(());
+    }
+    connection.execute_batch(
+        "BEGIN IMMEDIATE;
+         ALTER TABLE link_tags ADD COLUMN external_id TEXT;
+         UPDATE link_tags SET external_id=(
+           SELECT l.external_id FROM links l JOIN issues s ON s.key=l.source_key JOIN issues t ON t.key=l.target_key
+           WHERE s.uid=link_tags.source_uid AND t.uid=link_tags.target_uid AND l.link_type=link_tags.link_type);
+         COMMIT;",
+    )?;
     Ok(())
 }

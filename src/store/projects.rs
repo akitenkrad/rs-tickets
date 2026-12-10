@@ -706,7 +706,7 @@ fn write_project_fields(
     append_apply_commit(transaction, sink, &operations)
 }
 
-fn statuses_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
+pub(crate) fn statuses_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
     let mut statement = connection.prepare("SELECT name,category,position,pinned FROM statuses WHERE project_key=?1 ORDER BY position,name")?;
     Ok(statement
         .query_map([project], |row| {
@@ -720,7 +720,7 @@ fn statuses_value(connection: &rusqlite::Connection, project: &str) -> AppResult
         .collect::<Result<Vec<_>, _>>()?)
 }
 
-fn transitions_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
+pub(crate) fn transitions_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
     let mut statement = connection.prepare("SELECT from_status,to_status,name FROM transitions WHERE project_key=?1 ORDER BY id")?;
     Ok(statement
         .query_map([project], |row| {
@@ -733,7 +733,7 @@ fn transitions_value(connection: &rusqlite::Connection, project: &str) -> AppRes
         .collect::<Result<Vec<_>, _>>()?)
 }
 
-fn required_fields_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
+pub(crate) fn required_fields_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
     let mut statement = connection.prepare("SELECT issue_type,field FROM required_fields WHERE project_key=?1 ORDER BY issue_type,field")?;
     Ok(statement
         .query_map([project], |row| {
@@ -745,7 +745,7 @@ fn required_fields_value(connection: &rusqlite::Connection, project: &str) -> Ap
         .collect::<Result<Vec<_>, _>>()?)
 }
 
-fn issue_types_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
+pub(crate) fn issue_types_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
     let mut statement = connection.prepare("SELECT name,hierarchy,position FROM issue_types WHERE project_key=?1 ORDER BY position,name")?;
     Ok(statement
         .query_map([project], |row| {
@@ -758,7 +758,7 @@ fn issue_types_value(connection: &rusqlite::Connection, project: &str) -> AppRes
         .collect::<Result<Vec<_>, _>>()?)
 }
 
-fn issue_type_aliases_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Value> {
+pub(crate) fn issue_type_aliases_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Value> {
     let mut statement = connection.prepare("SELECT alias,type_name FROM issue_type_aliases WHERE project_key=?1 ORDER BY alias")?;
     let rows = statement
         .query_map([project], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?

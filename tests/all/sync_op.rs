@@ -58,6 +58,8 @@ fn every_operation_round_trips_byte_for_byte() {
         Operation::CommentAdd {
             issue: uid(1),
             body: "本文".to_owned(),
+            source: None,
+            external_id: None,
         },
         Operation::CommentEdit {
             body: "編集後".to_owned()
@@ -66,6 +68,7 @@ fn every_operation_round_trips_byte_for_byte() {
         Operation::LinkAdd {
             link_type: "blocks".to_owned(),
             link: uid(2),
+            external_id: None,
         },
         Operation::LinkRemove {
             link_type: "relates".to_owned(),
@@ -76,6 +79,7 @@ fn every_operation_round_trips_byte_for_byte() {
             project: "TASK".to_owned(),
             seq: 2,
             fields: fields(&[("name", json!("S2"))]),
+            external_id: None,
         },
         Operation::SprintSet {
             fields: fields(&[("name", json!("Sprint 2"))]),

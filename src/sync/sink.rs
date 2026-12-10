@@ -93,12 +93,27 @@ impl OpSink for FileSink {
 /// Reads every complete group of an operation log, in log order. A torn tail (a fragment without
 /// `\n` or a last group with fewer than `n` operations) is ignored, not repaired.
 pub fn read_log(path: &Path) -> AppResult<Vec<Vec<Op>>> {
-    let bytes = std::fs::read(path)?;
+    Ok(read_log_from(path, 0)?.0)
+}
+
+/// Reads the complete groups of an operation log that start at or after byte `start`, which must
+/// be the end of a complete group (or 0). Returns them with the byte offset just after the last
+/// complete group, where the next read can start. A torn tail is ignored, not repaired.
+pub fn read_log_from(path: &Path, start: u64) -> AppResult<(Vec<Vec<Op>>, u64)> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    if start >= len {
+        return Ok((Vec::new(), start.min(len)));
+    }
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
     let complete = bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |index| index + 1);
     let mut groups = Vec::new();
     let mut current: Vec<Op> = Vec::new();
     let mut expected = 0_usize;
-    let mut offset = 0_usize;
+    let mut offset = start as usize;
+    let mut end = start;
     for line in bytes[..complete].split_inclusive(|byte| *byte == b'\n') {
         let operation = parse_line(path, offset as u64, line)?;
         offset += line.len();
@@ -124,9 +139,86 @@ pub fn read_log(path: &Path) -> AppResult<Vec<Vec<Op>>> {
         current.push(operation);
         if current.len() == expected {
             groups.push(std::mem::take(&mut current));
+            end = offset as u64;
         }
     }
-    Ok(groups)
+    Ok((groups, end))
+}
+
+/// The replica of the first complete line of an operation log (the writer of its first group), or
+/// `None` when the log does not exist or has no complete line yet.
+pub fn first_replica(path: &Path) -> AppResult<Option<super::ReplicaId>> {
+    use std::io::BufRead as _;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut line = Vec::new();
+    std::io::BufReader::new(file).read_until(b'\n', &mut line)?;
+    if line.last() != Some(&b'\n') {
+        return Ok(None);
+    }
+    Ok(Some(parse_line(path, 0, &line)?.replica))
+}
+
+/// Operation log of a ledger (05 §3.1): every replica appends only to its own directory
+/// `ops/<replica>/`, one file per month (`YYYY-MM.jsonl`, the UTC month of the write, from
+/// [`crate::clock::now`]). Only the latest file of the replica's own directory is ever repaired.
+#[derive(Debug)]
+pub struct LedgerSink {
+    ops: PathBuf,
+}
+
+impl LedgerSink {
+    /// `ops` is the ledger's `ops/` directory.
+    pub fn new(ops: &Path) -> Self {
+        Self { ops: ops.to_owned() }
+    }
+
+    /// The file a write by `replica` goes to now.
+    pub fn current_file(&self, replica: super::ReplicaId) -> AppResult<PathBuf> {
+        let month = crate::clock::now()?.format("%Y-%m").to_string();
+        Ok(self.ops.join(replica.to_string()).join(format!("{month}.jsonl")))
+    }
+}
+
+impl OpSink for LedgerSink {
+    fn append_group(&mut self, operations: &[Op]) -> AppResult<()> {
+        let Some(first) = operations.first() else { return Ok(()) };
+        let target = self.current_file(first.replica)?;
+        // A new month starts a new file: repair the tail of the previous latest file first, so
+        // that a torn group there is moved aside before the directory moves on.
+        if !target.exists()
+            && let Some(latest) = latest_file(target.parent().unwrap_or(&self.ops))?
+            && latest != target
+            && latest.exists()
+        {
+            let mut file = OpenOptions::new().read(true).write(true).open(&latest)?;
+            repair_tail(&mut file, &latest)?;
+        }
+        FileSink::open(&target)?.append_group(operations)
+    }
+}
+
+/// The `.jsonl` files of one replica directory, by name (the genesis first, then the months).
+pub fn log_files(directory: &Path) -> AppResult<Vec<PathBuf>> {
+    let mut files = match std::fs::read_dir(directory) {
+        Ok(entries) => entries
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|path| path.is_file() && path.extension().is_some_and(|extension| extension == "jsonl"))
+            .collect::<Vec<_>>(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    files.sort();
+    Ok(files)
+}
+
+fn latest_file(directory: &Path) -> AppResult<Option<PathBuf>> {
+    Ok(log_files(directory)?.pop())
 }
 
 fn validate_group(operations: &[Op]) -> AppResult<()> {

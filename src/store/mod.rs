@@ -3,11 +3,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, DatabaseName};
+use rusqlite::{Connection, DatabaseName, OptionalExtension as _};
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
+mod genesis;
 pub mod issues;
+pub mod ledger;
 pub mod migrate;
 pub mod operations;
 mod oplog;
@@ -18,6 +20,7 @@ pub mod recur;
 pub mod sprints;
 mod sync_applier;
 mod sync_canonical;
+pub mod sync_compare;
 mod sync_metadata;
 pub mod views;
 
@@ -29,31 +32,56 @@ pub struct Store {
     path: PathBuf,
     connection: Connection,
     sink: Box<dyn crate::sync::OpSink>,
+    ledger: Option<PathBuf>,
+}
+
+/// Opens a database file, migrating it to the current schema (with a pre-migration backup in
+/// `backups/` next to it).
+pub(crate) fn open_connection(path: &Path) -> AppResult<Connection> {
+    let needs_pre_migrate_backup = path.metadata().is_ok_and(|metadata| metadata.len() > 0);
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut connection = Connection::open(path)?;
+    connection.busy_timeout(Duration::from_millis(5_000))?;
+    connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+    let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if needs_pre_migrate_backup && current < migrate::SCHEMA_VERSION {
+        let directory = path.parent().unwrap_or_else(|| Path::new(".")).join("backups");
+        std::fs::create_dir_all(&directory)?;
+        let stamp = crate::clock::now()?.format("%Y%m%dT%H%M%S%.3fZ").to_string().replace('.', "");
+        connection.backup(
+            DatabaseName::Main,
+            directory.join(format!("pre-migrate-v{}-{stamp}.db", current + 1)),
+            None,
+        )?;
+    }
+    migrate::migrate(&mut connection)?;
+    Ok(connection)
 }
 
 impl Store {
+    /// Opens a database. A database at `<ledger>/local/tickets.db` is opened as the ledger's
+    /// (05 §3.1): its writes go to `ops/<replica>/`, and it first applies what the ledger's log has
+    /// that it does not. Any other path is a single file that does not sync; `RS_TICKETS_OPLOG`
+    /// then names a test log for it.
     pub fn open(path: &Path) -> AppResult<Self> {
-        let needs_pre_migrate_backup = path.metadata().is_ok_and(|metadata| metadata.len() > 0);
-        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
+        if let Some(root) = ledger::root_of_database(path) {
+            let (connection, sink) = ledger::open_database(path, &root)?;
+            return Ok(Self {
+                path: path.to_owned(),
+                connection,
+                sink: Box::new(sink),
+                ledger: Some(root),
+            });
         }
-        let mut connection = Connection::open(path)?;
-        connection.busy_timeout(Duration::from_millis(5_000))?;
-        connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
-        let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if needs_pre_migrate_backup && current < migrate::SCHEMA_VERSION {
-            let directory = path.parent().unwrap_or_else(|| Path::new(".")).join("backups");
-            std::fs::create_dir_all(&directory)?;
-            let stamp = crate::clock::now()?.format("%Y%m%dT%H%M%S%.3fZ").to_string().replace('.', "");
-            connection.backup(
-                DatabaseName::Main,
-                directory.join(format!("pre-migrate-v{}-{stamp}.db", current + 1)),
-                None,
-            )?;
-        }
-        migrate::migrate(&mut connection)?;
+        let mut connection = open_connection(path)?;
         let mut sink: Box<dyn crate::sync::OpSink> = match std::env::var_os("RS_TICKETS_OPLOG") {
-            Some(path) => Box::new(crate::sync::FileSink::open(Path::new(&path))?),
+            Some(log) => {
+                let log = PathBuf::from(log);
+                check_log_owner(&connection, &log)?;
+                Box::new(crate::sync::FileSink::open(&log)?)
+            }
             None => Box::new(crate::sync::NoopSink),
         };
         oplog::roll_forward(&mut connection, sink.as_mut())?;
@@ -61,7 +89,13 @@ impl Store {
             path: path.to_owned(),
             connection,
             sink,
+            ledger: None,
         })
+    }
+
+    /// The ledger directory, when the database belongs to one.
+    pub fn ledger_root(&self) -> Option<&Path> {
+        self.ledger.as_deref()
     }
 
     pub fn path(&self) -> &Path {
@@ -84,5 +118,34 @@ impl Store {
             [],
             |row| row.get(0),
         )?)
+    }
+}
+
+/// A test log (`RS_TICKETS_OPLOG`) must be this database's own: its first group must have been
+/// written by this database's replica. Otherwise the log of another database would be rolled
+/// forward into this one (found in R3). A database without an identity yet may only take the log
+/// of its own first write, which crashed before its commit: it has applied nothing.
+fn check_log_owner(connection: &Connection, log: &Path) -> AppResult<()> {
+    let Some(first) = crate::sync::first_replica(log)? else {
+        return Ok(());
+    };
+    let own: Option<String> = connection
+        .query_row("SELECT replica_id FROM local_replica WHERE id=1", [], |row| row.get(0))
+        .optional()?;
+    let accepted = match own {
+        Some(own) => own == first.to_string(),
+        None => {
+            let applied: i64 = connection.query_row("SELECT COUNT(*) FROM applied_ops", [], |row| row.get(0))?;
+            let groups = crate::sync::read_log(log)?.len();
+            applied == 0 && groups <= 1
+        }
+    };
+    if accepted {
+        Ok(())
+    } else {
+        Err(AppError::Invalid(format!(
+            "operation log {} was written by replica {first}, not by this database; it was not applied",
+            log.display()
+        )))
     }
 }

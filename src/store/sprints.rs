@@ -183,6 +183,7 @@ impl Store {
                     ("goal".to_owned(), json!(goal)),
                     ("completed_at".to_owned(), Value::Null),
                 ]),
+                external_id: None,
             },
         );
         let operations = group.finish("sprint_create", format!("sprint create {name}"));
@@ -300,6 +301,7 @@ impl Store {
                     ("goal".to_owned(), json!("")),
                     ("completed_at".to_owned(), Value::Null),
                 ]),
+                external_id: None,
             },
         );
         push_close_sprint(&transaction, &mut group, &sprint, Some(new_uid), now_value)?;

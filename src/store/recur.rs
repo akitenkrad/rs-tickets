@@ -708,6 +708,12 @@ fn definition_for_rule(connection: &rusqlite::Connection, rule: &RecurRule, paus
     ))
 }
 
+/// The sync definition of a rule written before the operation log, for the genesis of a ledger.
+pub(crate) fn genesis_definition(connection: &rusqlite::Connection, id: i64) -> AppResult<Value> {
+    let rule = rule_by_id(connection, id)?.ok_or_else(|| AppError::NotFound(format!("recurrence rule {id}")))?;
+    definition_for_rule(connection, &rule, rule.paused)
+}
+
 pub(crate) fn renamed_issue_type_definitions(
     connection: &rusqlite::Connection,
     project: &str,

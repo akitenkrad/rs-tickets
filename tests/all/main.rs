@@ -48,6 +48,8 @@ mod sync_model;
 mod sync_op;
 mod sync_oplog_rebuild;
 mod sync_p1_review;
+mod sync_p2_ledger;
+mod sync_p2_origin;
 mod sync_r2_determinism;
 mod sync_r3_review;
 mod sync_sqlite_equivalence;

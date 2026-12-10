@@ -3,7 +3,7 @@ use std::process::ExitCode;
 
 use clap::Parser as _;
 use clap::error::ErrorKind;
-use rs_tickets::cli::{Cli, Command};
+use rs_tickets::cli::{Cli, Command, StoreCommand, SyncCommand};
 use rs_tickets::commands;
 use rs_tickets::error::{AppError, AppResult};
 use rs_tickets::i18n::Lang;
@@ -17,7 +17,7 @@ fn main() -> ExitCode {
     let json = cli.json;
     let lang = cli.lang;
     match execute(cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("{}", error.render(json, lang));
             ExitCode::from(error.exit_code())
@@ -58,16 +58,41 @@ fn requested_output() -> (bool, Lang) {
     (json, if japanese { Lang::Ja } else { Lang::En })
 }
 
-fn execute(cli: Cli) -> AppResult<()> {
-    let path = paths::database_path(cli.db.as_deref())?;
+fn execute(cli: Cli) -> AppResult<ExitCode> {
+    if let Command::Store(arguments) = &cli.command {
+        let StoreCommand::Init { name, from } = &arguments.command;
+        let output = commands::store_init(name, from.as_deref(), &cli.actor, cli.json, cli.lang)?;
+        return print(&output);
+    }
+    let path = paths::resolve_database(cli.db.as_deref(), cli.store.as_deref())?;
     if let Command::Tui(arguments) = &cli.command {
-        return rs_tickets::tui::run(&path, arguments.jql.clone(), arguments.graphics, cli.lang);
+        rs_tickets::tui::run(&path, arguments.jql.clone(), arguments.graphics, cli.lang)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::Sync(arguments) = &cli.command
+        && matches!(arguments.command, SyncCommand::Rebuild)
+    {
+        // The database being replaced is not opened through the store: it may be broken.
+        let output = commands::sync_rebuild(&path, cli.json, cli.lang)?;
+        return print(&output);
     }
     let mut store = Store::open(&path)?;
+    if let Command::Sync(arguments) = &cli.command
+        && matches!(arguments.command, SyncCommand::Verify)
+    {
+        let (output, same) = commands::sync_verify(&store, cli.json, cli.lang)?;
+        writeln!(io::stdout().lock(), "{output}").map_err(AppError::from)?;
+        return Ok(if same { ExitCode::SUCCESS } else { ExitCode::from(1) });
+    }
     let writes_database = commands::writes_database(&cli.command);
     let output = commands::execute(&mut store, cli.command, &cli.actor, cli.json, cli.lang)?;
     if writes_database && let Err(error) = rs_tickets::snapshot::write_configured(&store) {
         eprintln!("{}", rs_tickets::i18n::snapshot_warning(cli.lang, &error.to_string()));
     }
-    writeln!(io::stdout().lock(), "{output}").map_err(AppError::from)
+    print(&output)
+}
+
+fn print(output: &str) -> AppResult<ExitCode> {
+    writeln!(io::stdout().lock(), "{output}").map_err(AppError::from)?;
+    Ok(ExitCode::SUCCESS)
 }

@@ -1235,3 +1235,43 @@ pub fn doctor_report(db: &str, schema_version: i64, integrity: &str, violations:
         Lang::Ja => format!("DB: {db}\nスキーマ版: {schema_version}\n整合性: {integrity}\n外部キー違反: {violations}"),
     }
 }
+
+pub fn store_initialized(lang: Lang, name: &str, path: &str, groups: usize, operations: usize) -> String {
+    match lang {
+        Lang::En => {
+            format!("Created ledger {name} at {path} (genesis: {groups} groups, {operations} operations; the genesis alone rebuilds the same state)")
+        }
+        Lang::Ja => format!(
+            "台帳 {name} を {path} に作りました（genesis: {groups} グループ・{operations} 操作．genesis だけから同じ状態を作り直せることを確かめました）"
+        ),
+    }
+}
+
+pub fn sync_verified(lang: Lang, ledger: &str, groups: usize) -> String {
+    match lang {
+        Lang::En => format!("The database of ledger {ledger} matches its operation log ({groups} groups)"),
+        Lang::Ja => format!("台帳 {ledger} の DB は操作ログ（{groups} グループ）と一致しています"),
+    }
+}
+
+pub fn sync_verify_failed(lang: Lang, ledger: &str) -> String {
+    match lang {
+        Lang::En => format!("The database of ledger {ledger} differs from its operation log (run sync rebuild to replace it):"),
+        Lang::Ja => format!("台帳 {ledger} の DB は操作ログと一致しません（sync rebuild で作り直せます）:"),
+    }
+}
+
+pub fn sync_rebuilt(lang: Lang, ledger: &str, groups: usize, backup: Option<&str>) -> String {
+    let backup = backup.unwrap_or("-");
+    match lang {
+        Lang::En => format!("Rebuilt the database of ledger {ledger} from {groups} groups (previous database: {backup})"),
+        Lang::Ja => format!("台帳 {ledger} の DB を {groups} グループから作り直しました（以前の DB: {backup}）"),
+    }
+}
+
+pub fn store_init_changes(lang: Lang) -> String {
+    match lang {
+        Lang::En => "Rows that differ from the source database (table.column: rows; sync clocks and tags are replaced by the genesis):".to_owned(),
+        Lang::Ja => "元の DB と異なる行（テーブル.列: 行数．同期用の時計とタグは genesis のものに置き換わります）:".to_owned(),
+    }
+}

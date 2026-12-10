@@ -159,7 +159,7 @@ pub(crate) fn roll_forward(connection: &mut Connection, sink: &mut dyn OpSink) -
     Ok(())
 }
 
-fn is_applied_group(connection: &Connection, operations: &[Op]) -> AppResult<bool> {
+pub(crate) fn is_applied_group(connection: &Connection, operations: &[Op]) -> AppResult<bool> {
     for operation in operations {
         let applied = connection
             .query_row(

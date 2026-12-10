@@ -11,9 +11,13 @@ use term_graphics::graphics::GraphicsPreference;
 #[derive(Debug, Parser)]
 #[command(name = "rs-tickets", version = build_info::short_version())]
 pub struct Cli {
-    /// SQLite database path.
+    /// SQLite database path (a single file that does not sync).
     #[arg(long, global = true)]
     pub db: Option<PathBuf>,
+
+    /// Ledger to open, by its name in stores.toml.
+    #[arg(long, global = true)]
+    pub store: Option<String>,
 
     /// Emit machine-readable JSON.
     #[arg(long, global = true)]
@@ -106,6 +110,42 @@ pub enum Command {
     Tui(TuiArgs),
     /// Write a chart as a PNG image.
     Render(RenderArgs),
+    /// Manage ledgers (synchronized stores).
+    Store(StoreArgs),
+    /// Check or rebuild a ledger's database from its operation log.
+    Sync(SyncArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct StoreArgs {
+    #[command(subcommand)]
+    pub command: StoreCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StoreCommand {
+    /// Create a ledger, optionally from an existing database (which is only read).
+    Init {
+        /// Ledger name: [a-z][a-z0-9-]*.
+        name: String,
+        /// Existing database whose whole state becomes the ledger's genesis.
+        #[arg(long)]
+        from: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    #[command(subcommand)]
+    pub command: SyncCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SyncCommand {
+    /// Rebuild a temporary database from the operation log and compare it with the local one.
+    Verify,
+    /// Replace the local database with one rebuilt from the operation log.
+    Rebuild,
 }
 
 #[derive(Debug, Args)]

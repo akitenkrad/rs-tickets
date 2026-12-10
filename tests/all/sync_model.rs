@@ -123,6 +123,7 @@ fn link_and_sprint_membership_use_observed_remove_sets() {
         Operation::LinkAdd {
             link_type: "blocks".to_owned(),
             link,
+            external_id: None,
         },
     );
     let link_concurrent = op(
@@ -133,6 +134,7 @@ fn link_and_sprint_membership_use_observed_remove_sets() {
         Operation::LinkAdd {
             link_type: "blocks".to_owned(),
             link,
+            external_id: None,
         },
     );
     let link_remove = op(
@@ -190,6 +192,7 @@ fn removing_one_link_type_preserves_another_between_the_same_issues() {
         Operation::LinkAdd {
             link_type: "blocks".to_owned(),
             link: target,
+            external_id: None,
         },
     );
     let relates = op(
@@ -200,6 +203,7 @@ fn removing_one_link_type_preserves_another_between_the_same_issues() {
         Operation::LinkAdd {
             link_type: "relates".to_owned(),
             link: target,
+            external_id: None,
         },
     );
     let remove_relates = op(
@@ -237,6 +241,8 @@ fn comment_sprint_and_project_fields_are_lww() {
         Operation::CommentAdd {
             issue: uid(1),
             body: "old".to_owned(),
+            source: None,
+            external_id: None,
         },
     );
     let comment_edit = op(2, 20, 2, comment, Operation::CommentEdit { body: "new".to_owned() });
@@ -249,6 +255,7 @@ fn comment_sprint_and_project_fields_are_lww() {
             project: "TASK".to_owned(),
             seq: 1,
             fields: fields(&[("name", json!("old"))]),
+            external_id: None,
         },
     );
     let sprint_set = op(
@@ -302,6 +309,8 @@ fn comment_and_sprint_delete_are_permanent_tombstones() {
         Operation::CommentAdd {
             issue: uid(1),
             body: "late add".to_owned(),
+            source: None,
+            external_id: None,
         },
     );
     let edit_comment = op(
@@ -323,6 +332,7 @@ fn comment_and_sprint_delete_are_permanent_tombstones() {
             project: "TASK".to_owned(),
             seq: 1,
             fields: BTreeMap::new(),
+            external_id: None,
         },
     );
     let mut state = State::default();

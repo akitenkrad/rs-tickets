@@ -22,6 +22,28 @@ fn comment(index: u8) -> EntityUid {
     EntityUid::from_u128(200 + u128::from(index % COMMENT_COUNT))
 }
 
+/// External ids (P2): absent for a third of the creates; otherwise unique to the entity (the
+/// columns are UNIQUE) and different between concurrent creates of the same entity, so that the
+/// winning create decides.
+fn external_id(target: EntityUid, value: u16) -> Option<String> {
+    (!value.is_multiple_of(3)).then(|| format!("{target}-{}", value % 3))
+}
+
+/// A comment's origin: absent, `jira`, or the column's default `local` written out.
+fn comment_source(value: u16) -> Option<String> {
+    match value % 4 {
+        1 => Some("jira".to_owned()),
+        2 => Some("local".to_owned()),
+        _ => None,
+    }
+}
+
+/// A link's external id: unique to its `links` row (database type, source, target), and
+/// different between the adds of one row, so that the earliest add decides.
+fn link_external_id(source: EntityUid, link_type: &str, target: EntityUid, salt: u8) -> Option<String> {
+    (!salt.is_multiple_of(3)).then(|| format!("{}/{source}/{target}-{}", rs_tickets::sync::database_link_type(link_type), salt % 5))
+}
+
 fn link(index: u8) -> EntityUid {
     issue(index % ISSUE_COUNT)
 }
@@ -476,6 +498,8 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
             Operation::CommentAdd {
                 issue: issue(issue_index),
                 body: format!("comment-{value}"),
+                source: comment_source(value),
+                external_id: external_id(comment(index), value),
             },
         ),
         ActionSpec::CommentEdit { comment: index, value } => {
@@ -492,6 +516,8 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
                     Operation::CommentAdd {
                         issue: issue(index),
                         body: format!("comment-{value}"),
+                        source: None,
+                        external_id: None,
                     },
                 )
             }
@@ -505,6 +531,8 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
                     Operation::CommentAdd {
                         issue: issue(index),
                         body: "comment-before-delete".to_owned(),
+                        source: None,
+                        external_id: None,
                     },
                 )
             }
@@ -518,6 +546,7 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
             Operation::LinkAdd {
                 link_type: link_type(type_index),
                 link: link(link_index),
+                external_id: link_external_id(issue(issue_index), &link_type(type_index), link(link_index), type_index),
             },
         ),
         ActionSpec::LinkRemove {
@@ -533,6 +562,7 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
                     Operation::LinkAdd {
                         link_type: link_type(type_index),
                         link: link(link_index),
+                        external_id: None,
                     },
                 )
             }
@@ -543,6 +573,7 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
                 project: sprint_project(index).to_string(),
                 seq: u64::from(seq),
                 fields: BTreeMap::from([("name".to_owned(), json!(format!("sprint-{value}")))]),
+                external_id: external_id(sprint(index), value),
             },
         ),
         ActionSpec::SprintSet { sprint: index, field, value } => {
@@ -560,6 +591,7 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
                         project: sprint_project(index).to_string(),
                         seq: u64::from(index % 3 + 1),
                         fields: BTreeMap::new(),
+                        external_id: None,
                     },
                 )
             }
@@ -574,6 +606,7 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
                         project: sprint_project(index).to_string(),
                         seq: u64::from(index % 3 + 1),
                         fields: BTreeMap::new(),
+                        external_id: None,
                     },
                 )
             }

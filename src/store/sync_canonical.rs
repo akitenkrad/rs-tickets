@@ -36,6 +36,7 @@ pub fn sqlite_canonical_json(connection: &Connection) -> AppResult<String> {
         occurrence_rows: occurrence_rows(connection)?,
         label_rows: label_rows(connection)?,
         link_rows: link_rows(connection)?,
+        link_external_ids: link_external_ids(connection)?,
         member_rows: member_rows(connection)?,
     };
     Ok(c::to_json(&canonical))
@@ -121,7 +122,7 @@ fn labels(connection: &Connection) -> AppResult<BTreeMap<EntityUid, BTreeSet<Str
 fn comments(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::Comment>> {
     let mut result = BTreeMap::new();
     let mut statement = connection.prepare(
-        "SELECT c.uid,i.uid,c.body_md,c.created_at FROM comments c LEFT JOIN issues i ON i.key=c.issue_key
+        "SELECT c.uid,i.uid,c.body_md,c.created_at,c.source,c.external_id FROM comments c LEFT JOIN issues i ON i.key=c.issue_key
          WHERE c.uid IS NOT NULL ORDER BY c.uid",
     )?;
     let rows = statement
@@ -131,10 +132,12 @@ fn comments(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::Comment
                 row.get::<_, Option<String>>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (uid, issue, body, created) in rows {
+    for (uid, issue, body, created, source, external_id) in rows {
         result.insert(
             parse_uid(&uid)?,
             c::Comment {
@@ -143,6 +146,8 @@ fn comments(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::Comment
                 body: Some(body),
                 deleted: false,
                 created_at: Some(timestamp_ms(&created)?),
+                source: c::comment_source(source.as_deref()),
+                external_id,
             },
         );
     }
@@ -184,14 +189,14 @@ fn sprints(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::Sprint>>
     let mut result = BTreeMap::new();
     let columns = SPRINT_COLUMNS.iter().map(|(field, _)| format!("s.{field}")).collect::<Vec<_>>().join(",");
     let mut statement = connection.prepare(&format!(
-        "SELECT s.uid,p.uid,s.seq,s.created_at,{columns} FROM sprints s LEFT JOIN projects p ON p.key=s.project_key
+        "SELECT s.uid,p.uid,s.seq,s.created_at,s.external_id,{columns} FROM sprints s LEFT JOIN projects p ON p.key=s.project_key
          WHERE s.uid IS NOT NULL ORDER BY s.uid"
     ))?;
     let rows = statement
         .query_map([], |row| {
             let mut fields = BTreeMap::new();
             for (index, (field, _)) in SPRINT_COLUMNS.iter().enumerate() {
-                let value = row.get_ref(index + 4).map(sql_ref_to_json)?;
+                let value = row.get_ref(index + 5).map(sql_ref_to_json)?;
                 if !value.is_null() {
                     fields.insert((*field).to_owned(), value);
                 }
@@ -201,11 +206,12 @@ fn sprints(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::Sprint>>
                 row.get::<_, Option<String>>(1)?,
                 row.get::<_, i64>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
                 fields,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (uid, project, seq, created, fields) in rows {
+    for (uid, project, seq, created, external_id, fields) in rows {
         result.insert(
             parse_uid(&uid)?,
             c::Sprint {
@@ -215,6 +221,7 @@ fn sprints(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::Sprint>>
                 fields,
                 deleted: false,
                 created_at: Some(timestamp_ms(&created)?),
+                external_id,
             },
         );
     }
@@ -513,6 +520,27 @@ fn link_rows(connection: &Connection) -> AppResult<BTreeSet<(String, EntityUid, 
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
         .map(|(link_type, source, target)| Ok((link_type, parse_uid(&source)?, parse_uid(&target)?)))
+        .collect()
+}
+
+fn link_external_ids(connection: &Connection) -> AppResult<BTreeMap<String, String>> {
+    let rows = connection
+        .prepare(
+            "SELECT l.link_type,s.uid,t.uid,l.external_id FROM links l
+             JOIN issues s ON s.key=l.source_key JOIN issues t ON t.key=l.target_key
+             WHERE s.uid IS NOT NULL AND t.uid IS NOT NULL AND l.external_id IS NOT NULL",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(link_type, source, target, external_id)| Ok((format!("{link_type}/{}/{}", parse_uid(&source)?, parse_uid(&target)?), external_id)))
         .collect()
 }
 

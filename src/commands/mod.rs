@@ -458,6 +458,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
             }
         }
         Command::Restore { directory } => {
+            reject_in_ledger(store, "restore")?;
             let report = crate::archive::restore(store, &directory)?;
             if json {
                 output::json_line(&report)
@@ -480,6 +481,9 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
         }
         Command::Import(arguments) => match arguments.command {
             ImportCommand::Jira(arguments) => {
+                if arguments.phase != "convert" || !arguments.dry_run {
+                    reject_in_ledger(store, "import jira")?;
+                }
                 if let Some(current) = store.project_alias_target(&arguments.project)? {
                     return Err(AppError::Invalid(i18n::renamed_project_import(lang, &arguments.project, &current)));
                 }
@@ -913,7 +917,82 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
             Ok(outcome.message)
         }
         Command::Tui(_) => Err(AppError::Internal("the TUI must be run by the terminal entry point".to_owned())),
+        Command::Store(_) | Command::Sync(_) => Err(AppError::Internal("ledger commands must be run by the terminal entry point".to_owned())),
     }
+}
+
+/// Writes that bypass the operation log (they write rows directly, without field clocks) are
+/// refused in a ledger (07 §6 L10): another machine would never see them.
+fn reject_in_ledger(store: &Store, command: &str) -> AppResult<()> {
+    match store.ledger_root() {
+        Some(root) => Err(AppError::Invalid(format!(
+            "{command} writes outside the operation log and cannot be used in the ledger at {}; use --db with a single file",
+            root.display()
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// `store init`.
+pub fn store_init(name: &str, from: Option<&Path>, actor: &str, json: bool, lang: Lang) -> AppResult<String> {
+    let report = crate::store::ledger::init(name, from, actor)?;
+    if json {
+        output::json_line(&report)
+    } else {
+        let mut lines = vec![i18n::store_initialized(
+            lang,
+            &report.name,
+            &report.path,
+            report.genesis.groups,
+            report.genesis.operations,
+        )];
+        if !report.source_changes.same {
+            lines.push(i18n::store_init_changes(lang));
+            for column in &report.source_changes.differing_columns {
+                lines.push(format!("  {}.{}: {}", column.table, column.column, column.rows));
+            }
+        }
+        Ok(lines.join("\n"))
+    }
+}
+
+/// `sync verify`. Returns the output and whether the databases agree.
+pub fn sync_verify(store: &Store, json: bool, lang: Lang) -> AppResult<(String, bool)> {
+    let root = ledger_root(store)?;
+    let report = crate::store::ledger::verify(store, &root)?;
+    let output = if json {
+        output::json_line(&report)?
+    } else if report.same {
+        i18n::sync_verified(lang, &report.ledger, report.groups)
+    } else {
+        format!(
+            "{}\n{}",
+            i18n::sync_verify_failed(lang, &report.ledger),
+            crate::store::ledger::describe_differences(&report.comparison)
+        )
+    };
+    Ok((output, report.same))
+}
+
+/// `sync rebuild`.
+pub fn sync_rebuild(database: &Path, json: bool, lang: Lang) -> AppResult<String> {
+    let root = crate::store::ledger::root_of_database(database).ok_or_else(|| not_a_ledger("sync rebuild"))?;
+    let report = crate::store::ledger::rebuild(&root)?;
+    if json {
+        output::json_line(&report)
+    } else {
+        Ok(i18n::sync_rebuilt(lang, &report.ledger, report.groups, report.backup.as_deref()))
+    }
+}
+
+fn ledger_root(store: &Store) -> AppResult<std::path::PathBuf> {
+    store.ledger_root().map(Path::to_owned).ok_or_else(|| not_a_ledger("sync verify"))
+}
+
+pub fn not_a_ledger(command: &str) -> AppError {
+    AppError::Invalid(format!(
+        "{command} needs a ledger: open one with --store <name> (--db and RS_TICKETS_DB name a single file that does not sync)"
+    ))
 }
 
 /// Returns whether a successful command may have changed database state.
@@ -959,7 +1038,9 @@ pub fn writes_database(command: &Command) -> bool {
         | Command::Notes { .. }
         | Command::Open { .. }
         | Command::Render(_)
-        | Command::Tui(_) => false,
+        | Command::Tui(_)
+        | Command::Store(_)
+        | Command::Sync(_) => false,
     }
 }
 

@@ -55,6 +55,9 @@ pub struct CommentState {
     pub issue: Option<EntityUid>,
     pub body: Option<String>,
     pub deleted: bool,
+    /// Origin of the comment, from its winning add (fixed at creation).
+    pub source: Option<String>,
+    pub external_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
@@ -64,6 +67,8 @@ pub struct SprintState {
     pub seq: Option<u64>,
     pub fields: BTreeMap<String, Value>,
     pub deleted: bool,
+    /// External id from the winning create (fixed at creation).
+    pub external_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -451,6 +456,9 @@ impl<T: Ord + Clone> OrSet<T> {
     }
 }
 
+/// One `link.add`: its log link type, clock, and external id.
+type LinkAdd = (String, Hlc, Option<String>);
+
 #[derive(Clone, Debug, Default)]
 pub struct State {
     issues: BTreeMap<EntityUid, IssueState>,
@@ -468,6 +476,9 @@ pub struct State {
     links: BTreeMap<EntityUid, OrSet<(String, EntityUid)>>,
     sprints: BTreeMap<EntityUid, SprintState>,
     sprint_create_clocks: BTreeMap<EntityUid, Hlc>,
+    /// Every `link.add` by (source, target): tag -> (log link type, clock, external id). The
+    /// `links` row takes the external id of its earliest add, as it takes its uid.
+    link_adds: BTreeMap<(EntityUid, EntityUid), BTreeMap<OpId, LinkAdd>>,
     sprint_created_at: BTreeMap<EntityUid, u64>,
     sprint_field_clocks: BTreeMap<(EntityUid, String), Hlc>,
     sprint_members: BTreeMap<EntityUid, OrSet<EntityUid>>,
@@ -720,8 +731,13 @@ pub fn apply(state: &mut State, operation: &Op) {
             state.labels.entry(operation.target).or_default().remove(tags);
             touch_issue(state, operation.target, stamp(operation));
         }
-        Operation::CommentAdd { issue, body } => {
-            apply_comment_add(state, operation, *issue, body);
+        Operation::CommentAdd {
+            issue,
+            body,
+            source,
+            external_id,
+        } => {
+            apply_comment_add(state, operation, *issue, body, source.as_ref(), external_id.as_ref());
         }
         Operation::CommentEdit { body } => {
             apply_comment_edit(state, operation.target, body, operation.hlc);
@@ -731,19 +747,35 @@ pub fn apply(state: &mut State, operation: &Op) {
             comment.exists = false;
             comment.issue = None;
             comment.body = None;
+            comment.source = None;
+            comment.external_id = None;
             comment.deleted = true;
         }
-        Operation::LinkAdd { link_type, link } => {
+        Operation::LinkAdd {
+            link_type,
+            link,
+            external_id,
+        } => {
             state
                 .links
                 .entry(operation.target)
                 .or_default()
                 .add((link_type.clone(), *link), operation.id);
+            state
+                .link_adds
+                .entry((operation.target, *link))
+                .or_default()
+                .insert(operation.id, (link_type.clone(), operation.hlc, external_id.clone()));
         }
         Operation::LinkRemove { tags, .. } => {
             state.links.entry(operation.target).or_default().remove(tags);
         }
-        Operation::SprintCreate { project, seq, fields } => apply_sprint_create(state, operation, project, *seq, fields),
+        Operation::SprintCreate {
+            project,
+            seq,
+            fields,
+            external_id,
+        } => apply_sprint_create(state, operation, project, *seq, fields, external_id.as_ref()),
         Operation::SprintSet { fields } => {
             for (field, value) in fields {
                 apply_sprint_field(state, operation.target, field, value, operation.hlc);
@@ -755,6 +787,7 @@ pub fn apply(state: &mut State, operation: &Op) {
             sprint.project = None;
             sprint.seq = None;
             sprint.fields.clear();
+            sprint.external_id = None;
             sprint.deleted = true;
         }
         Operation::SprintMemberAdd { issue } => {
@@ -866,7 +899,7 @@ fn touch_issue(state: &mut State, uid: EntityUid, at: u64) {
     issue.updated_at = Some(issue.updated_at.map_or(at, |current| current.max(at)));
 }
 
-fn apply_comment_add(state: &mut State, operation: &Op, issue: EntityUid, body: &str) {
+fn apply_comment_add(state: &mut State, operation: &Op, issue: EntityUid, body: &str, source: Option<&String>, external_id: Option<&String>) {
     let comment = state.comments.entry(operation.target).or_default();
     if comment.deleted {
         return;
@@ -875,6 +908,8 @@ fn apply_comment_add(state: &mut State, operation: &Op, issue: EntityUid, body: 
     if replace_add {
         comment.exists = true;
         comment.issue = Some(issue);
+        comment.source = source.cloned();
+        comment.external_id = external_id.cloned();
         state.comment_add_clocks.insert(operation.target, operation.hlc);
         state.comment_created_at.insert(operation.target, stamp(operation));
     }
@@ -892,7 +927,7 @@ fn apply_comment_edit(state: &mut State, uid: EntityUid, body: &str, clock: Hlc)
     }
 }
 
-fn apply_sprint_create(state: &mut State, operation: &Op, project: &str, seq: u64, fields: &BTreeMap<String, Value>) {
+fn apply_sprint_create(state: &mut State, operation: &Op, project: &str, seq: u64, fields: &BTreeMap<String, Value>, external_id: Option<&String>) {
     let sprint = state.sprints.entry(operation.target).or_default();
     if sprint.deleted {
         return;
@@ -905,6 +940,7 @@ fn apply_sprint_create(state: &mut State, operation: &Op, project: &str, seq: u6
         sprint.exists = true;
         sprint.project = Some(project.to_owned());
         sprint.seq = Some(seq);
+        sprint.external_id = external_id.cloned();
         state.sprint_create_clocks.insert(operation.target, operation.hlc);
         state.sprint_created_at.insert(operation.target, stamp(operation));
     }
@@ -997,6 +1033,14 @@ pub mod canonical {
         pub body: Option<String>,
         pub deleted: bool,
         pub created_at: Option<u64>,
+        /// Origin other than `local` (see [`comment_source`]).
+        pub source: Option<String>,
+        pub external_id: Option<String>,
+    }
+
+    /// The canonical form of a comment's origin: `local` (the default of the column) is absent.
+    pub fn comment_source(source: Option<&str>) -> Option<String> {
+        source.filter(|source| *source != "local").map(str::to_owned)
     }
 
     #[derive(Clone, Debug, Default, Serialize)]
@@ -1007,6 +1051,7 @@ pub mod canonical {
         pub fields: BTreeMap<String, Value>,
         pub deleted: bool,
         pub created_at: Option<u64>,
+        pub external_id: Option<String>,
     }
 
     #[derive(Clone, Debug, Serialize)]
@@ -1066,6 +1111,8 @@ pub mod canonical {
         pub label_rows: BTreeMap<EntityUid, BTreeSet<String>>,
         /// Materialized `links` rows: (database link type, source, target).
         pub link_rows: BTreeSet<(String, EntityUid, EntityUid)>,
+        /// External ids of materialized `links` rows, by `<database link type>/<source>/<target>`.
+        pub link_external_ids: BTreeMap<String, String>,
         /// Open `sprint_issues` rows: sprint → issues.
         pub member_rows: BTreeMap<EntityUid, BTreeSet<EntityUid>>,
     }
@@ -1179,6 +1226,8 @@ pub fn canonical_json(state: &State) -> String {
                     body: comment.body.clone(),
                     deleted: comment.deleted,
                     created_at: (!comment.deleted).then(|| state.comment_created_at.get(uid).copied()).flatten(),
+                    source: c::comment_source(comment.source.as_deref()),
+                    external_id: comment.external_id.clone(),
                 },
             )
         })
@@ -1218,6 +1267,7 @@ pub fn canonical_json(state: &State) -> String {
                     fields,
                     deleted: false,
                     created_at: state.sprint_created_at.get(uid).copied(),
+                    external_id: sprint.external_id.clone(),
                 },
             )
         })
@@ -1342,6 +1392,19 @@ pub fn canonical_json(state: &State) -> String {
             }
         }
     }
+    let link_external_ids = link_rows
+        .iter()
+        .filter_map(|(db_type, source, target)| {
+            let (_, _, external_id) = state
+                .link_adds
+                .get(&(*source, *target))?
+                .iter()
+                .filter(|(_, (link_type, ..))| database_link_type(link_type) == db_type)
+                .map(|(tag, (_, clock, external_id))| (*clock, *tag, external_id))
+                .min_by_key(|(clock, tag, _)| (*clock, *tag))?;
+            Some((format!("{db_type}/{source}/{target}"), external_id.clone()?))
+        })
+        .collect();
     let member_rows = state
         .sprint_members
         .iter()
@@ -1359,6 +1422,7 @@ pub fn canonical_json(state: &State) -> String {
     let canonical = c::State {
         label_rows,
         link_rows,
+        link_external_ids,
         member_rows,
         issues,
         labels: state.labels.iter().map(|(uid, labels)| (*uid, labels.values())).collect(),

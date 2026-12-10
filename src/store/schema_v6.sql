@@ -156,6 +156,7 @@ CREATE TABLE link_tags (
   tag        TEXT NOT NULL UNIQUE,
   removed    TEXT,
   added      TEXT,  -- HLC of the link.add that created the tag; NULL for tags from before the log
+  external_id TEXT, -- external id carried by the link.add (the links row takes its earliest add's)
   PRIMARY KEY(source_uid, link_type, target_uid, tag)
 );
 CREATE INDEX link_tags_element ON link_tags(source_uid, link_type, target_uid, removed);
