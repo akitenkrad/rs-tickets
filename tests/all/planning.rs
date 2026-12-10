@@ -170,7 +170,7 @@ fn planning_summary_shows_load_bar_unestimated_and_no_negative_zero() {
     drop(connection);
 
     let mut app = app(&db);
-    app.handle_key(Key::Char('5')).unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
     let screen = render(&app, 120, 30);
     assert!(screen.contains("Planned 12 · completed 0 · velocity 10.0"), "{screen}");
     assert!(screen.contains("Load 120%"), "{screen}");
@@ -214,7 +214,7 @@ fn empty_planning_sprint_shows_actionable_dim_message() {
     let (_temp, db) = fixture();
     sprint(&mut Store::open(&db).unwrap(), "Empty");
     let mut app = app(&db);
-    app.handle_key(Key::Char('5')).unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
     let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
     terminal.draw(|frame| ui::draw(frame, &app)).unwrap();
     let buffer = terminal.backend().buffer();
@@ -233,7 +233,7 @@ fn empty_planning_sprint_shows_actionable_dim_message() {
         Box::new(NoopEditor),
     )
     .unwrap();
-    japanese.handle_key(Key::Char('5')).unwrap();
+    japanese.handle_key(Key::Char('3')).unwrap();
     let mut terminal = Terminal::new(TestBackend::new(160, 24)).unwrap();
     terminal.draw(|frame| ui::draw(frame, &japanese)).unwrap();
     let buffer = terminal.backend().buffer();
@@ -260,7 +260,7 @@ fn planning_screen_moves_marked_issues_as_one_operation_and_undoes_together() {
     drop(store);
 
     let mut app = app(&db);
-    app.handle_key(Key::Char('5')).unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
     assert!(app.is_planning());
     assert_eq!(app.planning_backlog_keys(), vec![first.as_str(), second.as_str()]);
     app.handle_key(Key::Char(' ')).unwrap();
@@ -285,7 +285,7 @@ fn planning_points_filter_and_cursor_identity_survive_edits() {
     sprint(&mut store, "Sprint plan");
     drop(store);
     let mut app = app(&db);
-    app.handle_key(Key::Char('5')).unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
     app.handle_key(Key::Char('p')).unwrap();
     app.handle_key(Key::Char('8')).unwrap();
     app.handle_key(Key::Enter).unwrap();
@@ -318,7 +318,7 @@ fn planning_does_not_remove_completed_issue_from_sprint() {
     drop(store);
 
     let mut app = app(&db);
-    app.handle_key(Key::Char('5')).unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
     app.handle_key(Key::Right).unwrap();
     app.handle_key(Key::Char('<')).unwrap();
     assert_eq!(app.planning_sprint_keys(), vec![key.as_str()]);
@@ -333,7 +333,7 @@ fn planning_points_typing_replaces_the_current_value() {
     sprint(&mut store, "Sprint plan");
     drop(store);
     let mut app = app(&db);
-    app.handle_key(Key::Char('5')).unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
     app.handle_key(Key::Char('p')).unwrap();
     app.handle_key(Key::Char('8')).unwrap();
     app.handle_key(Key::Enter).unwrap();

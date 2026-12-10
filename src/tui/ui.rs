@@ -24,7 +24,9 @@ const DUE_WIDTH: usize = 11;
 const PROGRESS_IMAGE_COLUMNS: u16 = 10;
 
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
-    let footer_height = if frame.area().height < 20 { 2 } else { 3 };
+    // The status line, the keys of the screen (one line on a short terminal, else two), and the
+    // shared keys.
+    let footer_height = if frame.area().height < 20 { 3 } else { 4 };
     let header_height = if app.screen() == Screen::List && app.list_summary().is_some() {
         3
     } else {
@@ -50,42 +52,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
 fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let labels = i18n::tui_labels(app.lang);
     let query = truncate_to_width(&format!("{}: {}", labels.query, app.query()), usize::from(area.width));
-    let count = format!("{} {}", app.issue_count(), labels.issues);
-    let mut header = vec![Span::styled(" rs-tickets ", Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD))];
-    let tabs = [
-        (Screen::List, "1", labels.tab_issues),
-        (Screen::Sprint, "2", labels.tab_sprint),
-        (Screen::Planning, "5", labels.tab_planning),
-        (Screen::Wbs, "3", labels.tab_wbs),
-        (Screen::Settings, "4", labels.tab_settings),
-    ];
-    for (index, (screen, number, label)) in tabs.into_iter().enumerate() {
-        if index > 0 {
-            header.push(Span::raw("   "));
-        }
-        let text = format!("{number} {label}");
-        if app.tab_screen() == screen {
-            header.push(Span::styled(text, Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)));
-        } else {
-            header.push(Span::styled(text, Style::new().fg(Color::Cyan)));
-        }
-    }
-    let header_width = header
-        .iter()
-        .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()))
-        .sum::<usize>();
-    let switch = format!("  {}", labels.tab_switch);
-    let switch_width = unicode_width::UnicodeWidthStr::width(switch.as_str());
-    let count_width = unicode_width::UnicodeWidthStr::width(count.as_str());
-    let available = usize::from(area.width);
-    if header_width + switch_width + 1 + count_width <= available {
-        header.push(Span::styled(switch, Style::new().fg(Color::DarkGray)));
-        header.push(Span::raw(" ".repeat(available - header_width - switch_width - count_width)));
-        header.push(Span::raw(count));
-    } else if header_width + 1 + count_width <= available {
-        header.push(Span::raw(" ".repeat(available - header_width - count_width)));
-        header.push(Span::raw(count));
-    }
+    let tab_line = header_tab_line(app, &labels, usize::from(area.width));
     let query_line = if app.is_backlog() {
         let marker = format!("{}  ", labels.backlog);
         let marker_width = unicode_width::UnicodeWidthStr::width(marker.as_str());
@@ -97,7 +64,7 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         Line::styled(query, Style::new().fg(Color::DarkGray))
     };
-    let mut lines = vec![Line::from(header), query_line];
+    let mut lines = vec![tab_line, query_line];
     if app.screen() == Screen::List
         && let Some(summary) = app.list_summary()
     {
@@ -107,6 +74,89 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ));
     }
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// The tab row: the five screens in the order of the work, the current one marked (the list for
+/// the details), and at the right the issue count and the ledger shown. On a narrow terminal the
+/// `Tab switch` hint goes first, then the count, then the name of the program and the room between
+/// the tabs; the ledger stays while anything at the right does.
+fn header_tab_line(app: &App, labels: &i18n::TuiLabels, width: usize) -> Line<'static> {
+    let count = format!("{} {}", app.issue_count(), labels.issues);
+    let ledger = app.ledger_label();
+    let hint = format!("  {}", labels.tab_switch);
+    // (hint, count, ledger)
+    let rights: &[(bool, bool, bool)] = if ledger.is_some() {
+        &[(true, true, true), (false, true, true), (false, false, true)]
+    } else {
+        &[(true, true, false), (false, true, false)]
+    };
+    let layouts = [(true, 3), (true, 2), (false, 2), (false, 1)];
+    for (brand, gap) in layouts {
+        let left = header_tab_spans(app, labels, brand, gap);
+        let left_width = spans_width(&left);
+        for &(show_hint, show_count, show_ledger) in rights {
+            let mut right = Vec::new();
+            if show_count {
+                right.push(Span::raw(count.clone()));
+            }
+            if show_ledger && let Some(ledger) = &ledger {
+                if !right.is_empty() {
+                    right.push(Span::raw("  "));
+                }
+                right.push(Span::styled(ledger.clone(), Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)));
+            }
+            let hint_width = if show_hint {
+                unicode_width::UnicodeWidthStr::width(hint.as_str())
+            } else {
+                0
+            };
+            let right_width = spans_width(&right);
+            if left_width + hint_width + 1 + right_width <= width {
+                let mut spans = left;
+                if show_hint {
+                    spans.push(Span::styled(hint.clone(), Style::new().fg(Color::DarkGray)));
+                }
+                spans.push(Span::raw(" ".repeat(width - left_width - hint_width - right_width)));
+                spans.extend(right);
+                return Line::from(spans);
+            }
+        }
+    }
+    Line::from(header_tab_spans(app, labels, false, 1))
+}
+
+fn header_tab_spans(app: &App, labels: &i18n::TuiLabels, brand: bool, gap: usize) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    if brand {
+        spans.push(Span::styled(" rs-tickets ", Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)));
+    }
+    for (index, screen) in Screen::TABS.into_iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" ".repeat(gap)));
+        }
+        let label = match screen {
+            Screen::Sprint => labels.tab_sprint,
+            Screen::Planning => labels.tab_planning,
+            Screen::Wbs => labels.tab_wbs,
+            Screen::Settings => labels.tab_settings,
+            Screen::List | Screen::Detail => labels.tab_issues,
+        };
+        let text = format!("{} {label}", index + 1);
+        let style = if app.tab_screen() == screen {
+            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        } else {
+            Style::new().fg(Color::Cyan)
+        };
+        spans.push(Span::styled(text, style));
+    }
+    spans
+}
+
+fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans
+        .iter()
+        .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()))
+        .sum()
 }
 
 fn draw_settings(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -145,6 +195,7 @@ fn draw_settings(frame: &mut Frame<'_>, app: &App, area: Rect) {
             }
         })
         .collect::<Vec<_>>();
+    app.set_page_rows(usize::from(area.height.saturating_sub(2)));
     frame.render_widget(
         Paragraph::new(lines).block(Block::new().borders(Borders::ALL).title(format!(" {} ", labels.settings))),
         area,
@@ -281,6 +332,7 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
         table_lines.push(Line::styled(empty, Style::new().fg(Color::DarkGray)));
     }
     let visible_height = usize::from(rows_area.height);
+    app.set_page_rows(visible_height);
     let offset = selected_line.saturating_sub(visible_height.saturating_sub(1));
     frame.render_widget(
         Paragraph::new(table_lines.into_iter().skip(offset).take(visible_height).collect::<Vec<_>>()),
@@ -476,6 +528,10 @@ fn draw_planning_table(frame: &mut Frame<'_>, app: &App, area: Rect, focus: Plan
     let active = app.planning_focus() == focus;
     let border = if active { Color::Cyan } else { Color::DarkGray };
     let height = usize::from(area.height.saturating_sub(2));
+    if active {
+        // The table's own heading takes a row.
+        app.set_page_rows(height.saturating_sub(1));
+    }
     let offset = selected.saturating_sub(height.saturating_sub(2));
     let mut lines = vec![Line::styled(
         "  Key        Type      Priority Points Due         Summary",
@@ -591,6 +647,7 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
     );
 
     let visible_rows = usize::from(left_rows.height.min(right_rows.height));
+    app.set_page_rows(visible_rows);
     let offset = wbs_scroll_offset(app.wbs_selected(), visible_rows, app.wbs_rows().len());
     let left_lines = app
         .wbs_rows()
@@ -783,6 +840,7 @@ fn draw_list(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .and_then(|key| app.rows().iter().position(|row| row.key == key))
         .unwrap_or(0);
     let height = usize::from(rows_area.height);
+    app.set_page_rows(height);
     let offset = selected.saturating_sub(height.saturating_sub(1));
     let lines = if app.rows().is_empty() {
         vec![Line::styled(i18n::tui_labels(app.lang).no_items, Style::new().fg(Color::DarkGray))]
@@ -996,6 +1054,12 @@ fn draw_detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
         }
         _ => lines.push(Line::styled("-", Style::new().fg(Color::DarkGray))),
     }
+    let inner_height = usize::from(area.height.saturating_sub(2));
+    app.set_page_rows(inner_height);
+    let inner_width = usize::from(area.width.saturating_sub(2)).max(1);
+    // Lines wider than the window wrap onto more rows.
+    let rows = lines.iter().map(|line| line.width().max(1).div_ceil(inner_width)).sum::<usize>();
+    app.set_detail_max_scroll(u16::try_from(rows.saturating_sub(inner_height)).unwrap_or(u16::MAX));
     frame.render_widget(
         Paragraph::new(lines)
             .block(Block::new().borders(Borders::ALL).title(format!(" {} ", issue.key)))
@@ -1043,7 +1107,8 @@ fn markdown_line(line: &str) -> Line<'static> {
 
 fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let labels = i18n::tui_labels(app.lang);
-    let help = screen_help_groups(app, &labels);
+    let mut help = screen_help_groups(app, &labels).to_vec();
+    help.resize(4, ("", &[]));
     let status = app.status_message().unwrap_or("");
     let width = usize::from(area.width);
     let mut lines = vec![match app.sync_status_line() {
@@ -1061,12 +1126,65 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         }
         None => Line::styled(truncate_to_width(status, width), Style::new().fg(Color::Yellow)),
     }];
-    if area.height < 3 {
-        lines.push(compact_key_help_line(help, usize::from(area.width)));
+    // The keys of the screen take one or two lines; the shared keys have the last line to
+    // themselves, so that neither takes room from the other.
+    if area.height < 4 {
+        lines.push(compact_key_help_line(&help, width));
     } else {
-        lines.extend(grouped_key_help_lines(help, usize::from(area.width)));
+        lines.extend(grouped_key_help_lines(&help, width));
     }
+    lines.push(shared_key_line(app, &labels, width));
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// The line of the keys every screen shares. Narrower terminals get shorter words, then the
+/// keys alone; the line never leaves a key out while the keys alone fit.
+fn shared_key_line(app: &App, labels: &i18n::TuiLabels, width: usize) -> Line<'static> {
+    let heading_style = Style::new().fg(Color::DarkGray).add_modifier(Modifier::BOLD);
+    let full = shared_pairs(app, labels, labels.shared_help);
+    let short = shared_pairs(app, labels, labels.shared_help_short);
+    let pairs_width =
+        |pairs: &[i18n::KeyHelpPair]| pairs.iter().map(|pair| key_help_pair_width(*pair)).sum::<usize>() + pairs.len().saturating_sub(1) * 2;
+    let heading = format!("{} ", labels.shared_heading);
+    let heading_width = unicode_width::UnicodeWidthStr::width(heading.as_str());
+    for (with_heading, pairs) in [(true, &full), (false, &full), (true, &short), (false, &short)] {
+        let needed = pairs_width(pairs) + if with_heading { heading_width } else { 0 };
+        if needed <= width {
+            let mut spans = Vec::new();
+            if with_heading {
+                spans.push(Span::styled(heading.clone(), heading_style));
+            }
+            for (index, pair) in pairs.iter().enumerate() {
+                if index > 0 {
+                    spans.push(Span::raw("  "));
+                }
+                spans.extend(key_help_pair_spans(*pair));
+            }
+            return Line::from(spans);
+        }
+    }
+    // The keys alone. Should even they not fit, `u`, `r`, `A`, `L`, `Tab`, and `q` go in turn;
+    // `?` stays.
+    let mut keys = short.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+    let keys_width =
+        |keys: &[&str]| keys.iter().map(|key| unicode_width::UnicodeWidthStr::width(*key) + 2).sum::<usize>() + keys.len().saturating_sub(1);
+    for drop in ["u", "r", "A", "L", "Tab", "q"] {
+        if keys_width(&keys) <= width {
+            break;
+        }
+        keys.retain(|key| *key != drop);
+    }
+    let mut spans = Vec::new();
+    for key in keys {
+        if !spans.is_empty() {
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(
+            format!(" {key} "),
+            Style::new().fg(Color::Gray).add_modifier(Modifier::REVERSED | Modifier::BOLD),
+        ));
+    }
+    Line::from(spans)
 }
 
 fn screen_help_groups(app: &App, labels: &i18n::TuiLabels) -> &'static [i18n::KeyHelpGroup] {
@@ -1081,25 +1199,38 @@ fn screen_help_groups(app: &App, labels: &i18n::TuiLabels) -> &'static [i18n::Ke
     }
 }
 
-fn compact_key_help_line(groups: &'static [i18n::KeyHelpGroup], width: usize) -> Line<'static> {
+/// The keys every screen shares, in the last group of the footer: `u` goes in the view of every
+/// ledger, where it does nothing, and `q` goes back on the details.
+fn shared_pairs(app: &App, labels: &i18n::TuiLabels, pairs: &[i18n::KeyHelpPair]) -> Vec<i18n::KeyHelpPair> {
+    pairs
+        .iter()
+        .copied()
+        .filter(|(key, _)| !(app.is_all_stores() && *key == "u"))
+        .map(|pair| if app.is_detail() && pair.0 == "q" { labels.detail_back } else { pair })
+        .collect()
+}
+
+/// A group of the footer: its heading and its pairs.
+type HelpGroup<'a> = (&'static str, &'a [i18n::KeyHelpPair]);
+
+fn compact_key_help_line(groups: &[HelpGroup<'_>], width: usize) -> Line<'static> {
     let pairs = groups.iter().flat_map(|(_, pairs)| pairs.iter().copied()).collect::<Vec<_>>();
-    let Some(help) = pairs.iter().copied().find(|(key, _)| *key == "?") else {
-        return Line::default();
-    };
-    let optional = pairs.into_iter().filter(|pair| *pair != help);
-    let help_width = key_help_pair_width(help);
+    // `?` is kept to the end when the screen's own keys hold it; the shared line holds it now.
+    let help = pairs.iter().copied().find(|(key, _)| *key == "?");
+    let optional = pairs.into_iter().filter(|pair| Some(*pair) != help);
+    let help_width = help.map_or(0, |help| key_help_pair_width(help) + 2);
     let mut prefix_width = 0;
     let mut visible = Vec::new();
     for pair in optional {
         let pair_width = key_help_pair_width(pair);
-        let candidate = prefix_width + usize::from(!visible.is_empty()) * 2 + pair_width + 2 + help_width;
+        let candidate = prefix_width + usize::from(!visible.is_empty()) * 2 + pair_width + help_width;
         if candidate > width {
             break;
         }
         prefix_width += usize::from(!visible.is_empty()) * 2 + pair_width;
         visible.push(pair);
     }
-    visible.push(help);
+    visible.extend(help);
 
     let mut spans = Vec::new();
     for (index, pair) in visible.into_iter().enumerate() {
@@ -1112,15 +1243,15 @@ fn compact_key_help_line(groups: &'static [i18n::KeyHelpGroup], width: usize) ->
 }
 
 #[derive(Clone, Copy)]
-struct VisibleHelpGroup {
+struct VisibleHelpGroup<'a> {
     heading: &'static str,
-    pairs: &'static [i18n::KeyHelpPair],
+    pairs: &'a [i18n::KeyHelpPair],
     visible: usize,
     omitted: bool,
     dropped: bool,
 }
 
-impl VisibleHelpGroup {
+impl VisibleHelpGroup<'_> {
     const EMPTY: Self = Self {
         heading: "",
         pairs: &[],
@@ -1147,7 +1278,7 @@ impl VisibleHelpGroup {
     }
 }
 
-fn grouped_key_help_lines(groups: &'static [i18n::KeyHelpGroup], width: usize) -> [Line<'static>; 2] {
+fn grouped_key_help_lines(groups: &[HelpGroup<'_>], width: usize) -> [Line<'static>; 2] {
     let mut visible = [VisibleHelpGroup::EMPTY; 4];
     for (slot, (heading, pairs)) in visible.iter_mut().zip(groups.iter().copied()) {
         *slot = VisibleHelpGroup {
@@ -1203,7 +1334,7 @@ fn grouped_key_help_lines(groups: &'static [i18n::KeyHelpGroup], width: usize) -
 
 /// Pairs shown in one cell of the 2 x 2 footer grid (`column` 0 = left, 1 = right).
 /// A `? help` pair whose right-hand group was dropped moves to the end of the left cell.
-fn cell_pairs(groups: &[VisibleHelpGroup; 4], row: usize, column: usize) -> Vec<i18n::KeyHelpPair> {
+fn cell_pairs(groups: &[VisibleHelpGroup<'_>; 4], row: usize, column: usize) -> Vec<i18n::KeyHelpPair> {
     let group = groups[row * 2 + column];
     let mut pairs = if group.dropped {
         Vec::new()
@@ -1218,7 +1349,7 @@ fn cell_pairs(groups: &[VisibleHelpGroup; 4], row: usize, column: usize) -> Vec<
     pairs
 }
 
-fn cell_heading(groups: &[VisibleHelpGroup; 4], row: usize, column: usize) -> &'static str {
+fn cell_heading(groups: &[VisibleHelpGroup<'_>; 4], row: usize, column: usize) -> &'static str {
     let group = groups[row * 2 + column];
     if group.dropped { "" } else { group.heading }
 }
@@ -1230,7 +1361,7 @@ struct FooterColumn {
 }
 
 impl FooterColumn {
-    fn new(groups: &[VisibleHelpGroup; 4], column: usize) -> Self {
+    fn new(groups: &[VisibleHelpGroup<'_>; 4], column: usize) -> Self {
         let heading = (0..2)
             .map(|row| unicode_width::UnicodeWidthStr::width(cell_heading(groups, row, column)))
             .max()
@@ -1280,12 +1411,12 @@ impl FooterColumn {
     }
 }
 
-fn right_cell_visible(groups: &[VisibleHelpGroup; 4], row: usize) -> bool {
+fn right_cell_visible(groups: &[VisibleHelpGroup<'_>; 4], row: usize) -> bool {
     let right = groups[row * 2 + 1];
     right.has_content() && !right.dropped
 }
 
-fn footer_max_width(groups: &[VisibleHelpGroup; 4]) -> usize {
+fn footer_max_width(groups: &[VisibleHelpGroup<'_>; 4]) -> usize {
     let left = FooterColumn::new(groups, 0).width();
     let right = FooterColumn::new(groups, 1).width();
     (0..2)
@@ -1298,12 +1429,12 @@ fn footer_max_width(groups: &[VisibleHelpGroup; 4]) -> usize {
         .unwrap_or(0)
 }
 
-fn relocated_help(groups: &[VisibleHelpGroup; 4], row: usize) -> Option<i18n::KeyHelpPair> {
+fn relocated_help(groups: &[VisibleHelpGroup<'_>; 4], row: usize) -> Option<i18n::KeyHelpPair> {
     let right = groups[row * 2 + 1];
     right.dropped.then(|| right.pairs.iter().copied().find(|(key, _)| *key == "?")).flatten()
 }
 
-fn render_grouped_help_row(groups: &[VisibleHelpGroup; 4], row: usize) -> Line<'static> {
+fn render_grouped_help_row(groups: &[VisibleHelpGroup<'_>; 4], row: usize) -> Line<'static> {
     let left_column = FooterColumn::new(groups, 0);
     let mut spans = left_column.spans(cell_heading(groups, row, 0), &cell_pairs(groups, row, 0));
     if right_cell_visible(groups, row) {
@@ -1346,7 +1477,7 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
     }
     let (title, lines, height) = match modal {
         Modal::Help => {
-            let lines = help_modal_lines(screen_help_groups(app, &labels), labels.help_body);
+            let lines = help_modal_lines(app, &labels, usize::from(frame.area().width.saturating_sub(4)).min(100));
             let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
             (labels.key_help, lines, height)
         }
@@ -1979,25 +2110,64 @@ fn draw_modal_content(frame: &mut Frame<'_>, title: &str, lines: Vec<Line<'_>>, 
     );
 }
 
-fn help_modal_lines(groups: &'static [i18n::KeyHelpGroup], help_body: &'static str) -> Vec<Line<'static>> {
-    let mut lines = groups
+/// The help of the current screen: its own keys (every group of its footer), then the movement
+/// and the keys every screen shares. Pairs flow onto further lines within `width`.
+fn help_modal_lines(app: &App, labels: &i18n::TuiLabels, width: usize) -> Vec<Line<'static>> {
+    let screen = screen_help_groups(app, labels)
         .iter()
+        .copied()
         .filter(|(heading, pairs)| !heading.is_empty() || !pairs.is_empty())
-        .map(|(heading, pairs)| {
-            let mut spans = vec![Span::styled(*heading, Style::new().fg(Color::DarkGray).add_modifier(Modifier::BOLD))];
-            for (key, description) in *pairs {
-                spans.push(Span::raw("  "));
-                spans.push(Span::styled(
-                    *key,
-                    Style::new().fg(Color::Gray).add_modifier(Modifier::REVERSED | Modifier::BOLD),
-                ));
-                spans.push(Span::raw(format!(" {description}")));
-            }
-            Line::from(spans)
-        })
         .collect::<Vec<_>>();
+    let movement = if app.is_detail() {
+        labels.detail_movement_help
+    } else {
+        labels.movement_help
+    };
+    let mut shared = labels.screen_switch_help.to_vec();
+    shared.extend(
+        shared_pairs(app, labels, labels.shared_help)
+            .into_iter()
+            .filter(|(key, _)| !matches!(*key, "Tab" | "L" | "A")),
+    );
+    let common: [HelpGroup<'_>; 2] = [(labels.movement_heading, movement), (labels.shared_heading, &shared)];
+    let heading_width = screen
+        .iter()
+        .chain(common.iter())
+        .map(|(heading, _)| unicode_width::UnicodeWidthStr::width(*heading))
+        .max()
+        .unwrap_or(0);
+    let mut lines = Vec::new();
+    for (heading, pairs) in &screen {
+        lines.extend(help_section_lines(heading, pairs, heading_width, width));
+    }
     lines.push(Line::default());
-    lines.extend(help_body.lines().map(Line::raw));
+    for (heading, pairs) in &common {
+        lines.extend(help_section_lines(heading, pairs, heading_width, width));
+    }
+    lines
+}
+
+fn help_section_lines(heading: &'static str, pairs: &[i18n::KeyHelpPair], heading_width: usize, width: usize) -> Vec<Line<'static>> {
+    let heading_style = Style::new().fg(Color::DarkGray).add_modifier(Modifier::BOLD);
+    let mut lines = Vec::new();
+    let mut spans = vec![Span::styled(pad_to_width(heading, heading_width), heading_style)];
+    let mut used = heading_width;
+    for (key, description) in pairs.iter().copied() {
+        let pair_width = key_help_pair_width((key, description));
+        if used > heading_width && used + pair_width > width {
+            lines.push(Line::from(std::mem::take(&mut spans)));
+            spans.push(Span::raw(" ".repeat(heading_width)));
+            used = heading_width;
+        }
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            key,
+            Style::new().fg(Color::Gray).add_modifier(Modifier::REVERSED | Modifier::BOLD),
+        ));
+        spans.push(Span::raw(format!(" {description}")));
+        used += pair_width;
+    }
+    lines.push(Line::from(spans));
     lines
 }
 

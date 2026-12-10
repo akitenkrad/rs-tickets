@@ -228,7 +228,7 @@ fn tui_saves_reopens_and_applies_type_sort_and_backlog_view_matching_cli() {
     app.handle_key(Key::Char('b')).unwrap();
     let before = app.visible_keys().into_iter().map(str::to_owned).collect::<Vec<_>>();
 
-    app.handle_key(Key::Char('S')).unwrap();
+    app.handle_key(Key::Char('V')).unwrap();
     type_text(&mut app, "roots");
     app.handle_key(Key::Enter).unwrap();
     assert!(render(&app).contains("View: roots"));
@@ -257,17 +257,17 @@ fn tui_saves_reopens_and_applies_type_sort_and_backlog_view_matching_cli() {
 #[test]
 fn tui_overwrite_delete_confirmations_and_rename_change_persisted_views() {
     let (_temp, db, mut app) = tui_fixture();
-    app.handle_key(Key::Char('S')).unwrap();
+    app.handle_key(Key::Char('V')).unwrap();
     type_text(&mut app, "mine");
     app.handle_key(Key::Enter).unwrap();
     app.handle_key(Key::Char('x')).unwrap();
 
-    app.handle_key(Key::Char('S')).unwrap();
+    app.handle_key(Key::Char('V')).unwrap();
     app.handle_key(Key::Enter).unwrap();
     assert!(render(&app).contains("Overwrite"));
     app.handle_key(Key::Char('n')).unwrap();
     assert!(Store::open(&db).unwrap().view("DEMO", "mine").unwrap().definition.show_done);
-    app.handle_key(Key::Char('S')).unwrap();
+    app.handle_key(Key::Char('V')).unwrap();
     app.handle_key(Key::Enter).unwrap();
     app.handle_key(Key::Char('y')).unwrap();
     assert!(!Store::open(&db).unwrap().view("DEMO", "mine").unwrap().definition.show_done);

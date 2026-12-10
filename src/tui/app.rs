@@ -1,6 +1,6 @@
 //! TUI state and key handling, independent of drawing and terminal setup.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
@@ -45,9 +45,16 @@ pub enum Key {
     Enter,
     Esc,
     Tab,
+    /// Shift+Tab.
+    BackTab,
     Backspace,
     Char(char),
+    /// A letter with Ctrl held (`Ctrl+d` is `Ctrl('d')`).
+    Ctrl(char),
 }
+
+/// The rows a list shows when it has not been drawn yet.
+const DEFAULT_PAGE_ROWS: usize = 20;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Screen {
@@ -57,6 +64,27 @@ pub(crate) enum Screen {
     Planning,
     Wbs,
     Settings,
+}
+
+impl Screen {
+    /// The screens of the tab row, in the order of the work: 1 list, 2 sprint, 3 planning, 4 WBS,
+    /// 5 settings.
+    pub(crate) const TABS: [Screen; 5] = [Screen::List, Screen::Sprint, Screen::Planning, Screen::Wbs, Screen::Settings];
+
+    /// The screen of number key `character` (`'1'`–`'5'`).
+    fn of_number(character: char) -> Option<Screen> {
+        let index = character.to_digit(10)?.checked_sub(1)?;
+        Self::TABS.get(usize::try_from(index).ok()?).copied()
+    }
+
+    /// The tab `step` places after this one (backwards for a negative step). The details count
+    /// as the list.
+    fn tab_after(self, step: isize) -> Screen {
+        let tab = if self == Screen::Detail { Screen::List } else { self };
+        let index = Self::TABS.iter().position(|screen| *screen == tab).unwrap_or(0);
+        let count = Self::TABS.len() as isize;
+        Self::TABS[(index as isize + step).rem_euclid(count) as usize]
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -670,6 +698,12 @@ pub struct App {
     note_index_receiver: Option<Receiver<NoteIndexMessage>>,
     note_indexing: bool,
     pub(crate) detail_scroll: u16,
+    /// The last line the details can scroll to, as last drawn.
+    detail_max_scroll: Cell<u16>,
+    /// The rows the list of the current screen showed when last drawn (half of it is Ctrl+d).
+    page_rows: Cell<usize>,
+    /// The query and Backlog state before a search on the list, restored by Esc.
+    search_previous: Option<(String, Option<String>)>,
     pub(crate) modal: Option<Modal>,
     status: Option<String>,
     quit: bool,
@@ -822,6 +856,9 @@ impl App {
             note_index_receiver: None,
             note_indexing: false,
             detail_scroll: 0,
+            detail_max_scroll: Cell::new(0),
+            page_rows: Cell::new(DEFAULT_PAGE_ROWS),
+            search_previous: None,
             modal: None,
             status: None,
             quit: false,
@@ -918,22 +955,13 @@ impl App {
                 }
                 return Ok(());
             }
-            Key::Char('1') => return self.switch_screen(Screen::List),
-            Key::Char('2') => return self.switch_screen(Screen::Sprint),
-            Key::Char('3') => return self.switch_screen(Screen::Wbs),
-            Key::Char('4') => return self.switch_screen(Screen::Settings),
-            Key::Char('5') => return self.switch_screen(Screen::Planning),
-            Key::Tab if self.screen != Screen::Detail => {
-                let next = match self.screen {
-                    Screen::List => Screen::Sprint,
-                    Screen::Sprint => Screen::Planning,
-                    Screen::Planning => Screen::Wbs,
-                    Screen::Wbs => Screen::Settings,
-                    Screen::Settings => Screen::List,
-                    Screen::Detail => Screen::List,
-                };
-                return self.switch_screen(next);
+            Key::Char(character @ '1'..='5') => {
+                if let Some(screen) = Screen::of_number(character) {
+                    return self.switch_screen(screen);
+                }
             }
+            Key::Tab => return self.switch_screen(self.screen.tab_after(1)),
+            Key::BackTab => return self.switch_screen(self.screen.tab_after(-1)),
             _ => {}
         }
         match self.screen {
@@ -1153,11 +1181,56 @@ impl App {
         self.screen
     }
 
+    /// The screen the tab row marks: the list while the details are open.
     pub(crate) fn tab_screen(&self) -> Screen {
-        if self.screen == Screen::Detail {
-            self.detail_return
-        } else {
-            self.screen
+        if self.screen == Screen::Detail { Screen::List } else { self.screen }
+    }
+
+    /// The row the cursor of the current screen is on (the line scrolled to, on the details).
+    pub fn cursor(&self) -> usize {
+        match self.screen {
+            Screen::List => self
+                .selected
+                .as_ref()
+                .and_then(|key| self.rows.iter().position(|row| &row.key == key))
+                .unwrap_or(0),
+            Screen::Detail => usize::from(self.detail_scroll),
+            Screen::Sprint => self.sprint_selected,
+            Screen::Planning => match self.planning_focus {
+                PlanningFocus::Backlog => self.planning_backlog_selected,
+                PlanningFocus::Sprint => self.planning_sprint_selected,
+            },
+            Screen::Wbs => self.wbs_selected,
+            Screen::Settings => self.settings_selected,
+        }
+    }
+
+    /// Records how many rows the list of the current screen shows (called while drawing).
+    pub(crate) fn set_page_rows(&self, rows: usize) {
+        self.page_rows.set(rows.max(1));
+    }
+
+    /// Records the last line the details can scroll to (called while drawing).
+    pub(crate) fn set_detail_max_scroll(&self, line: u16) {
+        self.detail_max_scroll.set(line);
+    }
+
+    /// Half the rows shown: what Ctrl+d and Ctrl+u move.
+    fn half_page(&self) -> isize {
+        isize::try_from((self.page_rows.get() / 2).max(1)).unwrap_or(1)
+    }
+
+    /// The step of a movement key shared by every screen: ↑↓/jk one row, Ctrl+d/Ctrl+u half a
+    /// page, g/G the first and the last row (`isize::MIN` / `isize::MAX`).
+    fn movement(&self, key: Key) -> Option<isize> {
+        match key {
+            Key::Up | Key::Char('k') => Some(-1),
+            Key::Down | Key::Char('j') => Some(1),
+            Key::Ctrl('d') => Some(self.half_page()),
+            Key::Ctrl('u') => Some(-self.half_page()),
+            Key::Char('g') => Some(isize::MIN),
+            Key::Char('G') => Some(isize::MAX),
+            _ => None,
         }
     }
 
@@ -1334,7 +1407,7 @@ impl App {
     fn handle_list_key(&mut self, key: Key) -> AppResult<()> {
         if self.all_stores {
             match key {
-                Key::Char('n' | 'b' | '/' | 'f' | 'o' | 'v' | 'S') => {
+                Key::Char('n' | 'b' | '/' | 'f' | 'o' | 'v' | 'V') => {
                     self.not_in_all_stores();
                     return Ok(());
                 }
@@ -1345,17 +1418,20 @@ impl App {
                 }
                 // What acts on the selected issue acts in its ledger (05 §9.4).
                 Key::Enter | Key::Char('s' | 'd' | 'm' | 'O') => self.focus_selected_row()?,
+                Key::Esc => return Ok(()),
                 _ => {}
             }
         }
+        if let Some(step) = self.movement(key) {
+            self.move_selection(step);
+            return Ok(());
+        }
         match key {
-            Key::Up | Key::Char('k') => self.move_selection(-1),
-            Key::Down | Key::Char('j') => self.move_selection(1),
             Key::Right | Key::Char('l') => self.expand_selected()?,
             Key::Enter => self.enter_selected()?,
             Key::Left | Key::Char('h') => self.collapse_or_parent()?,
             Key::Char(' ') => self.toggle_selected_fold()?,
-            Key::Esc => {}
+            Key::Esc => self.clear_search()?,
             Key::Char('s') => self.open_status()?,
             Key::Char('d') => self.open_dates()?,
             Key::Char('n') => self.open_create()?,
@@ -1365,7 +1441,7 @@ impl App {
             Key::Char('f') => self.open_filter()?,
             Key::Char('o') => self.open_sort(),
             Key::Char('v') => self.open_views()?,
-            Key::Char('S') => self.open_view_save(),
+            Key::Char('V') => self.open_view_save(),
             Key::Char('x') => self.toggle_done()?,
             Key::Char('z') => {
                 self.expanded.clear();
@@ -1389,15 +1465,27 @@ impl App {
     }
 
     fn handle_detail_key(&mut self, key: Key) -> AppResult<()> {
+        if let Some(step) = self.movement(key) {
+            self.detail_scroll = match step {
+                isize::MIN => 0,
+                isize::MAX => self.detail_max_scroll.get(),
+                // One line at a time scrolls on as before; half pages stop at the end.
+                -1 | 1 => self.detail_scroll.saturating_add_signed(step as i16),
+                _ => {
+                    let max = self.detail_max_scroll.get();
+                    let scrolled = self.detail_scroll.saturating_add_signed(i16::try_from(step).unwrap_or(i16::MAX));
+                    if step > 0 { scrolled.min(max.max(self.detail_scroll)) } else { scrolled }
+                }
+            };
+            return Ok(());
+        }
         match key {
-            Key::Up | Key::Char('k') => self.detail_scroll = self.detail_scroll.saturating_sub(1),
-            Key::Down | Key::Char('j') => self.detail_scroll = self.detail_scroll.saturating_add(1),
             Key::Left | Key::Char('h') | Key::Esc | Key::Char('q') => self.close_detail(),
             Key::Char('s') => self.open_status()?,
             Key::Char('d') => self.open_dates()?,
             Key::Char('p') => self.open_properties()?,
             Key::Char('m') => self.open_issue_sprint_move()?,
-            Key::Char('o') => self.open_selected_notes()?,
+            Key::Char('O') => self.open_selected_notes()?,
             Key::Char('e') => self.edit_description()?,
             Key::Char('c') => self.add_comment()?,
             Key::Char('r') => {
@@ -1412,11 +1500,11 @@ impl App {
     }
 
     fn handle_sprint_key(&mut self, key: Key) -> AppResult<()> {
+        if let Some(step) = self.movement(key) {
+            self.sprint_selected = moved(self.sprint_selected, step, self.sprint_rows.len());
+            return Ok(());
+        }
         match key {
-            Key::Up | Key::Char('k') => self.sprint_selected = self.sprint_selected.saturating_sub(1),
-            Key::Down | Key::Char('j') => {
-                self.sprint_selected = (self.sprint_selected + 1).min(self.sprint_rows.len().saturating_sub(1));
-            }
             Key::Char('[') => self.cycle_sprint(-1)?,
             Key::Char(']') => self.cycle_sprint(1)?,
             Key::Char('/') => {
@@ -1470,29 +1558,24 @@ impl App {
     }
 
     fn handle_planning_key(&mut self, key: Key) -> AppResult<()> {
+        if let Some(step) = self.movement(key) {
+            match self.planning_focus {
+                PlanningFocus::Backlog => {
+                    self.planning_backlog_selected = moved(self.planning_backlog_selected, step, self.planning_backlog.len());
+                }
+                PlanningFocus::Sprint => {
+                    self.planning_sprint_selected = moved(self.planning_sprint_selected, step, self.planning_sprint.len());
+                }
+            }
+            return Ok(());
+        }
         match key {
             Key::Left | Key::Char('h') => self.planning_focus = PlanningFocus::Backlog,
             Key::Right | Key::Char('l') => self.planning_focus = PlanningFocus::Sprint,
-            Key::Up | Key::Char('k') => match self.planning_focus {
-                PlanningFocus::Backlog => self.planning_backlog_selected = self.planning_backlog_selected.saturating_sub(1),
-                PlanningFocus::Sprint => self.planning_sprint_selected = self.planning_sprint_selected.saturating_sub(1),
-            },
-            Key::Down | Key::Char('j') => match self.planning_focus {
-                PlanningFocus::Backlog => {
-                    self.planning_backlog_selected = (self.planning_backlog_selected + 1).min(self.planning_backlog.len().saturating_sub(1));
-                }
-                PlanningFocus::Sprint => {
-                    self.planning_sprint_selected = (self.planning_sprint_selected + 1).min(self.planning_sprint.len().saturating_sub(1));
-                }
-            },
-            Key::Char('g') => match self.planning_focus {
-                PlanningFocus::Backlog => self.planning_backlog_selected = 0,
-                PlanningFocus::Sprint => self.planning_sprint_selected = 0,
-            },
-            Key::Char('G') => match self.planning_focus {
-                PlanningFocus::Backlog => self.planning_backlog_selected = self.planning_backlog.len().saturating_sub(1),
-                PlanningFocus::Sprint => self.planning_sprint_selected = self.planning_sprint.len().saturating_sub(1),
-            },
+            Key::Esc if !self.planning_filter.is_empty() => {
+                self.planning_filter.clear();
+                self.apply_planning_filter();
+            }
             Key::Char('[') => self.cycle_sprint(-1)?,
             Key::Char(']') => self.cycle_sprint(1)?,
             Key::Char(' ') => self.toggle_planning_mark(),
@@ -1540,14 +1623,16 @@ impl App {
     }
 
     fn handle_wbs_key(&mut self, key: Key) -> AppResult<()> {
+        if let Some(step) = self.movement(key) {
+            self.wbs_selected = moved(self.wbs_selected, step, self.wbs_rows.len());
+            return Ok(());
+        }
         match key {
-            Key::Up | Key::Char('k') => self.wbs_selected = self.wbs_selected.saturating_sub(1),
-            Key::Down | Key::Char('j') => self.wbs_selected = (self.wbs_selected + 1).min(self.wbs_rows.len().saturating_sub(1)),
-            Key::Left => self.wbs_window = shift_window(self.wbs_window, -7.0),
-            Key::Right => self.wbs_window = shift_window(self.wbs_window, 7.0),
+            Key::Char('[') => self.wbs_window = shift_window(self.wbs_window, -7.0),
+            Key::Char(']') => self.wbs_window = shift_window(self.wbs_window, 7.0),
             Key::Char(' ') => self.toggle_wbs_selected()?,
-            Key::Char('l') => self.expand_wbs_selected()?,
-            Key::Char('h') => self.collapse_wbs_or_select_parent()?,
+            Key::Right | Key::Char('l') => self.expand_wbs_selected()?,
+            Key::Left | Key::Char('h') => self.collapse_wbs_or_select_parent()?,
             Key::Char('z') => {
                 self.collapse_all_wbs();
                 self.rebuild_wbs_rows()?;
@@ -1585,11 +1670,11 @@ impl App {
 
     fn handle_settings_key(&mut self, key: Key) -> AppResult<()> {
         const SETTING_COUNT: usize = 4;
+        if let Some(step) = self.movement(key) {
+            self.settings_selected = moved(self.settings_selected, step, SETTING_COUNT);
+            return Ok(());
+        }
         match key {
-            Key::Up | Key::Char('k') => self.settings_selected = self.settings_selected.saturating_sub(1),
-            Key::Down | Key::Char('j') => {
-                self.settings_selected = (self.settings_selected + 1).min(SETTING_COUNT.saturating_sub(1));
-            }
             Key::Enter | Key::Char('e') => {
                 let loaded = config::load(&self.database)?;
                 self.modal = Some(match self.settings_selected {
@@ -1609,6 +1694,11 @@ impl App {
                         value: loaded.obsidian.frontmatter_keys.join(", "),
                     },
                 });
+            }
+            Key::Char('r') => {
+                self.restart_note_index()?;
+                self.reload()?;
+                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
             Key::Char('?') => self.modal = Some(Modal::Help),
             Key::Char('q') => self.quit = true,
@@ -1633,6 +1723,14 @@ impl App {
         let keep = match &mut modal {
             Modal::Help => key != Key::Char('q'),
             Modal::LedgerChoice { options, selected } => match key {
+                Key::Char('g') => {
+                    *selected = 0;
+                    true
+                }
+                Key::Char('G') => {
+                    *selected = options.len().saturating_sub(1);
+                    true
+                }
                 Key::Up | Key::Char('k') => {
                     *selected = selected.saturating_sub(1);
                     true
@@ -1667,6 +1765,14 @@ impl App {
                 options,
                 selected,
             } => match key {
+                Key::Char('g') => {
+                    *selected = 0;
+                    true
+                }
+                Key::Char('G') => {
+                    *selected = options.len().saturating_sub(1);
+                    true
+                }
                 Key::Up | Key::Char('k') => {
                     *selected = selected.saturating_sub(1);
                     true
@@ -1770,6 +1876,14 @@ impl App {
                 let field = PropertyField::from_index(*selected);
                 match editor {
                     None => match key {
+                        Key::Char('g') => {
+                            *selected = 0;
+                            true
+                        }
+                        Key::Char('G') => {
+                            *selected = PropertyField::COUNT - 1;
+                            true
+                        }
                         Key::Up | Key::Char('k') => {
                             *selected = selected.saturating_sub(1);
                             true
@@ -1808,6 +1922,14 @@ impl App {
                         _ => true,
                     },
                     Some(PropertyEditor::Choice { options, selected }) => match key {
+                        Key::Char('g') => {
+                            *selected = 0;
+                            true
+                        }
+                        Key::Char('G') => {
+                            *selected = options.len().saturating_sub(1);
+                            true
+                        }
                         Key::Up | Key::Char('k') => {
                             *selected = selected.saturating_sub(1);
                             true
@@ -1888,7 +2010,7 @@ impl App {
                     editor.change_field(editor.field.next());
                     true
                 }
-                Key::Left => {
+                Key::BackTab | Key::Left => {
                     editor.change_field(editor.field.previous());
                     true
                 }
@@ -1936,6 +2058,11 @@ impl App {
                 _ => true,
             },
             Modal::Sort(editor) => match key {
+                Key::Char('g' | 'G') => {
+                    editor.selected = if key == Key::Char('g') { 0 } else { ListSortField::ALL.len() };
+                    update_sort_editor_direction(editor, self.list_sort);
+                    true
+                }
                 Key::Up | Key::Char('k') => {
                     editor.selected = editor.selected.saturating_sub(1);
                     update_sort_editor_direction(editor, self.list_sort);
@@ -1968,6 +2095,14 @@ impl App {
                 _ => true,
             },
             Modal::Views { project, views, selected } => match key {
+                Key::Char('g') => {
+                    *selected = 0;
+                    true
+                }
+                Key::Char('G') => {
+                    *selected = views.len().saturating_sub(1);
+                    true
+                }
                 Key::Up | Key::Char('k') => {
                     *selected = selected.saturating_sub(1);
                     true
@@ -2215,6 +2350,14 @@ impl App {
                 _ => true,
             },
             Modal::NoteChoice { notes, selected } => match key {
+                Key::Char('g') => {
+                    *selected = 0;
+                    true
+                }
+                Key::Char('G') => {
+                    *selected = notes.len().saturating_sub(1);
+                    true
+                }
                 Key::Up | Key::Char('k') => {
                     *selected = selected.saturating_sub(1);
                     true
@@ -2374,6 +2517,14 @@ impl App {
                 options,
                 selected,
             } => match key {
+                Key::Char('g') => {
+                    *selected = 0;
+                    true
+                }
+                Key::Char('G') => {
+                    *selected = options.len().saturating_sub(1);
+                    true
+                }
                 Key::Up | Key::Char('k') => {
                     *selected = selected.saturating_sub(1);
                     true
@@ -2422,7 +2573,7 @@ impl App {
             .as_ref()
             .and_then(|key| self.rows.iter().position(|row| &row.key == key))
             .unwrap_or(0);
-        let next = current.saturating_add_signed(delta).min(self.rows.len() - 1);
+        let next = moved(current, delta, self.rows.len());
         self.selected = Some(self.rows[next].key.clone());
     }
 
@@ -3486,8 +3637,24 @@ impl App {
         } else {
             format!("summary ~ \"{}\"", escape_query_string(input))
         };
+        let before = (self.query.clone(), self.backlog_previous_query.clone());
         if self.set_query(query)? {
+            // A second search still goes back to the list before the first one.
+            self.search_previous.get_or_insert(before);
             self.backlog_previous_query = None;
+        }
+        Ok(())
+    }
+
+    /// Esc on the list: goes back from a search to the list before it, else drops the filter.
+    /// Does nothing when neither is shown.
+    fn clear_search(&mut self) -> AppResult<()> {
+        if let Some((query, backlog)) = self.search_previous.take() {
+            if self.set_query(query)? {
+                self.backlog_previous_query = backlog;
+            }
+        } else if !self.list_filter.is_empty() {
+            self.apply_filter(ListFilter::default())?;
         }
         Ok(())
     }
@@ -3572,6 +3739,7 @@ impl App {
     }
 
     fn apply_saved_view(&mut self, view: &StoredView) -> AppResult<()> {
+        self.search_previous = None;
         let resolved = view_jql(&self.store, &view.project, &view.definition, None, self.today)?;
         let list_sort = view.definition.sort.map_or(ListSort::Default, ListSort::from);
         let mut tree = self.store.issue_tree(&resolved.jql, None, false)?;
@@ -3684,6 +3852,7 @@ impl App {
     }
 
     fn toggle_backlog(&mut self) -> AppResult<()> {
+        self.search_previous = None;
         if let Some(previous) = self.backlog_previous_query.clone() {
             if self.set_query(previous)? {
                 self.backlog_previous_query = None;
@@ -4089,6 +4258,26 @@ impl App {
         self.ledgers.ledgers.iter().map(|entry| entry.name.as_str()).collect()
     }
 
+    /// The ledger the tab row names at its right: the ledger shown, or every ledger in the view of
+    /// every ledger; none for a single file.
+    pub fn ledger_label(&self) -> Option<String> {
+        if self.all_stores {
+            return Some(
+                match self.lang {
+                    Lang::En => "All ledgers",
+                    Lang::Ja => "全台帳",
+                }
+                .to_owned(),
+            );
+        }
+        self.ledgers.current.clone().or_else(|| {
+            self.store
+                .ledger_root()
+                .and_then(Path::file_name)
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+    }
+
     /// The sync part of the status line (05 §7.4); none for a single file.
     pub fn sync_status_line(&self) -> Option<String> {
         let glance = self.sync_glance?;
@@ -4413,6 +4602,7 @@ impl App {
 
     fn reset_view_state(&mut self) {
         self.backlog_previous_query = None;
+        self.search_previous = None;
         self.list_filter = ListFilter::default();
         self.list_sort = ListSort::default();
         self.active_view = None;
@@ -4950,6 +5140,19 @@ fn active_sprint_create<'a>(
         SprintCreateField::Start => start,
         SprintCreateField::End => end,
         SprintCreateField::Goal => goal,
+    }
+}
+
+/// The row `step` rows from `current` among `len` rows, kept on the list; `isize::MIN` and
+/// `isize::MAX` reach the first and the last row.
+fn moved(current: usize, step: isize, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    match step {
+        isize::MIN => 0,
+        isize::MAX => len - 1,
+        _ => current.saturating_add_signed(step).min(len - 1),
     }
 }
 

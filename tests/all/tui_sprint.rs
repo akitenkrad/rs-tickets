@@ -260,7 +260,7 @@ fn closed_sprint_delete_is_rejected_in_the_status_line_without_a_modal() {
 fn deleting_the_wbs_sprint_target_falls_back_to_the_issue_source() {
     let (_temp, db, mut app, id) = fixture(Lang::En);
     app.handle_key(Key::Char('2')).unwrap();
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Char('v')).unwrap();
     assert!(render(&app, 110, 30).contains("WBS · Sprint: Week-49"));
 
@@ -269,7 +269,7 @@ fn deleting_the_wbs_sprint_target_falls_back_to_the_issue_source() {
     app.handle_key(Key::Char('y')).unwrap();
     assert_eq!(app.selected_sprint_id(), None);
     assert!(Store::open(&db).unwrap().sprint(id, false).is_err());
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     let wbs = render(&app, 110, 30);
     assert!(wbs.contains("WBS · Issues"), "{wbs}");
     assert!(!wbs.contains("Week-49"), "{wbs}");

@@ -391,7 +391,7 @@ fn issue_hidden_in_folded_list_can_change_parent_from_wbs_detail() {
     let mut fixture = fixture(Lang::En);
     fixture.app.handle_key(Key::Esc).unwrap();
     fixture.app.handle_key(Key::Char('z')).unwrap();
-    fixture.app.handle_key(Key::Char('3')).unwrap();
+    fixture.app.handle_key(Key::Char('4')).unwrap();
     fixture.app.handle_key(Key::Down).unwrap();
     fixture.app.handle_key(Key::Enter).unwrap();
     assert!(fixture.app.is_detail());

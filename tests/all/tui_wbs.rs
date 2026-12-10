@@ -63,7 +63,10 @@ fn fixture() -> (TempDir, std::path::PathBuf, App) {
 }
 
 fn render(app: &App) -> String {
-    let (width, height) = (110, 28);
+    render_at(app, 110, 28)
+}
+
+fn render_at(app: &App, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| ui::draw(frame, app)).unwrap();
     let buffer = terminal.backend().buffer();
@@ -218,7 +221,7 @@ fn year_boundary_fixture(lang: Lang) -> (TempDir, App) {
         Box::new(NoopEditor),
     )
     .unwrap();
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Char('v')).unwrap();
     (temp, app)
 }
@@ -385,7 +388,7 @@ fn selected_wbs_line(screen: &str) -> &str {
 #[test]
 fn wbs_screen_draws_terminal_headings_numbers_and_text_gantt() {
     let (_temp, _db, mut app) = fixture();
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     assert!(app.is_wbs());
     let screen = render(&app);
     assert!(screen.contains("1 "), "{screen}");
@@ -399,7 +402,7 @@ fn wbs_screen_draws_terminal_headings_numbers_and_text_gantt() {
 #[test]
 fn wbs_header_count_matches_all_issue_rows() {
     let (_temp, _db, mut app) = fixture();
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
 
     let screen = render(&app);
     assert!(screen.lines().next().unwrap().contains("2 件"), "{screen}");
@@ -409,7 +412,7 @@ fn wbs_header_count_matches_all_issue_rows() {
 #[test]
 fn wbs_v_switches_between_issue_list_and_selected_sprint_tree() {
     let (_temp, _db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     let issues = render(&app);
     assert!(issues.contains("MYTASK-1"), "{issues}");
     assert!(issues.contains("MYTASK-2"), "{issues}");
@@ -474,13 +477,13 @@ fn wbs_sprint_source_follows_sprint_screen_selection() {
     drop(store);
 
     app.handle_key(Key::Char('r')).unwrap();
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Char('v')).unwrap();
     app.handle_key(Key::Char('2')).unwrap();
     assert_eq!(app.selected_sprint_id(), Some(first_id));
     app.handle_key(Key::Char(']')).unwrap();
     assert_eq!(app.selected_sprint_id(), Some(second.sprint.id));
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
 
     let screen = render(&app);
     assert!(screen.contains("WBS · スプリント: Week-49"), "{screen}");
@@ -493,7 +496,7 @@ fn wbs_sprint_source_follows_sprint_screen_selection() {
 #[test]
 fn wbs_sprint_source_survives_refresh_and_date_edit_reload() {
     let (_temp, db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Char('v')).unwrap();
     app.handle_key(Key::Char('r')).unwrap();
     assert!(render(&app).contains("WBS · スプリント: Week-48"));
@@ -522,7 +525,7 @@ fn wbs_sprint_done_visibility_is_shared_with_sprint_screen() {
     drop(store);
 
     app.handle_key(Key::Char('r')).unwrap();
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Char('v')).unwrap();
     let hidden = render(&app);
     assert!(!hidden.contains("スプリント内の課題"), "{hidden}");
@@ -536,7 +539,7 @@ fn wbs_sprint_done_visibility_is_shared_with_sprint_screen() {
     assert!(sprint_shown.contains("スプリント内の課題"), "{sprint_shown}");
 
     app.handle_key(Key::Char('x')).unwrap();
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     let hidden_again = render(&app);
     assert!(!hidden_again.contains("スプリント内の課題"), "{hidden_again}");
 }
@@ -544,7 +547,7 @@ fn wbs_sprint_done_visibility_is_shared_with_sprint_screen() {
 #[test]
 fn wbs_sprint_source_uses_sprint_start_and_end_as_window() {
     let (_temp, _db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Char('v')).unwrap();
 
     assert_eq!(app.wbs_window().from.to_string(), "2026-11-24");
@@ -554,7 +557,7 @@ fn wbs_sprint_source_uses_sprint_start_and_end_as_window() {
 #[test]
 fn wbs_v_without_sprints_keeps_issue_source_and_reports_reason() {
     let (_temp, _db, mut app) = fixture();
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Char('v')).unwrap();
 
     assert_eq!(app.status_message(), Some("スプリントがないため，対象を切り替えられません"));
@@ -565,7 +568,7 @@ fn wbs_v_without_sprints_keeps_issue_source_and_reports_reason() {
 #[test]
 fn wbs_status_header_and_row_values_share_a_display_column() {
     let (_temp, _db, mut app) = fixture();
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     let screen = render(&app);
     let header = screen
         .lines()
@@ -583,7 +586,7 @@ fn wbs_status_header_and_row_values_share_a_display_column() {
 #[test]
 fn wbs_sprint_header_count_matches_sprint_tree_rows() {
     let (_temp, _db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Char('v')).unwrap();
     let screen = render(&app);
 
@@ -598,7 +601,7 @@ fn wbs_heading_names_issue_and_sprint_sources_in_both_languages() {
         (Lang::En, "WBS · Issues", "WBS · Sprint: Week-48"),
     ] {
         let (_temp, _db, mut app, _sprint_id) = sprint_fixture(lang);
-        app.handle_key(Key::Char('3')).unwrap();
+        app.handle_key(Key::Char('4')).unwrap();
         let issues = render(&app);
         assert!(issues.contains(issues_title), "{issues}");
 
@@ -611,30 +614,34 @@ fn wbs_heading_names_issue_and_sprint_sources_in_both_languages() {
 #[test]
 fn wbs_footer_shows_source_and_only_offers_done_for_sprint_source() {
     let (_temp, _db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
-    app.handle_key(Key::Char('3')).unwrap();
-    let issues = render(&app);
-    let issues_footer = issues.lines().last().unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
+    let issues = render_at(&app, 110, 28);
+    let issues_footer = issues.lines().rev().nth(1).unwrap();
     assert!(issues_footer.contains("v  対象"), "{issues}");
     assert!(!issues_footer.contains("x  完了済み"), "{issues}");
 
     app.handle_key(Key::Char('x')).unwrap();
-    assert_eq!(render(&app), issues);
+    assert_eq!(render_at(&app, 110, 28), issues);
 
     app.handle_key(Key::Char('v')).unwrap();
-    let sprint = render(&app);
-    let sprint_footer = sprint.lines().last().unwrap();
+    let sprint = render_at(&app, 110, 28);
+    let sprint_footer = sprint.lines().rev().nth(1).unwrap();
     assert!(sprint_footer.contains("v  対象"), "{sprint}");
     assert!(sprint_footer.contains("x  完了済み"), "{sprint}");
 }
 
 #[test]
 fn wbs_help_mentions_source_and_sprint_done_keys_in_both_languages() {
-    for (lang, source, done) in [
-        (Lang::Ja, "v 対象切替", "x 完了済み（WBS のスプリント対象）"),
-        (Lang::En, "v WBS source", "x completed (WBS sprint source)"),
-    ] {
+    for (lang, source, done) in [(Lang::Ja, "v 対象", "x 完了済み"), (Lang::En, "v source", "x completed")] {
         let (_temp, _db, mut app, _sprint_id) = sprint_fixture(lang);
-        app.handle_key(Key::Char('3')).unwrap();
+        app.handle_key(Key::Char('4')).unwrap();
+        // The help shows the keys of the source shown: `x` only for the sprint.
+        app.handle_key(Key::Char('?')).unwrap();
+        let issues = render(&app);
+        assert!(issues.contains(source), "{issues}");
+        assert!(!issues.contains(done), "{issues}");
+        app.handle_key(Key::Esc).unwrap();
+        app.handle_key(Key::Char('v')).unwrap();
         app.handle_key(Key::Char('?')).unwrap();
         let screen = render(&app);
         assert!(screen.contains(source), "{screen}");
@@ -645,11 +652,11 @@ fn wbs_help_mentions_source_and_sprint_done_keys_in_both_languages() {
 #[test]
 fn wbs_moves_zooms_shows_all_and_returns_to_today() {
     let (_temp, _db, mut app) = fixture();
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     let initial = app.wbs_window();
-    app.handle_key(Key::Right).unwrap();
+    app.handle_key(Key::Char(']')).unwrap();
     assert_eq!((app.wbs_window().from - initial.from).num_days(), 7);
-    app.handle_key(Key::Left).unwrap();
+    app.handle_key(Key::Char('[')).unwrap();
     assert_eq!(app.wbs_window(), initial);
     app.handle_key(Key::Char('+')).unwrap();
     assert!((app.wbs_window().to - app.wbs_window().from).num_days() < (initial.to - initial.from).num_days());
@@ -664,7 +671,7 @@ fn wbs_moves_zooms_shows_all_and_returns_to_today() {
 #[test]
 fn wbs_zoom_reaches_fourteen_days_and_only_then_draws_the_day_header() {
     let (_temp, _db, mut app) = fixture();
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     assert_eq!((app.wbs_window().to - app.wbs_window().from).num_days(), 180);
     let distant = render(&app);
     assert!(
@@ -701,7 +708,7 @@ fn wbs_week_header_uses_iso_week_numbers_at_monday_columns_across_years() {
 #[test]
 fn wbs_date_edit_writes_through_store_with_tui_actor() {
     let (_temp, db, mut app) = fixture();
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Char('d')).unwrap();
     for _ in 0..10 {
@@ -778,7 +785,7 @@ fn wbs_progress_includes_done_subtasks_excluded_by_the_search() {
 
     let mut app = App::open_with_editor(&db, None, GraphicsPreference::Off, Lang::En, Box::new(NoopEditor)).unwrap();
     assert!(app.query().contains("statusCategory != Done"));
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
 
     assert_eq!(
         app.wbs_progress(&task.key),
@@ -824,7 +831,7 @@ fn wbs_scrolls_to_keep_the_selected_row_visible_and_draws_only_visible_rows() {
         Box::new(NoopEditor),
     )
     .unwrap();
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     for _ in 0..50 {
         app.handle_key(Key::Down).unwrap();
     }
@@ -842,7 +849,7 @@ fn wbs_scrolls_to_keep_the_selected_row_visible_and_draws_only_visible_rows() {
 #[test]
 fn wbs_space_toggles_an_epic_and_shows_hidden_descendant_count() {
     let (_temp, _db, mut app) = folding_fixture(Lang::En);
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     let expanded = render(&app);
     assert!(selected_wbs_line(&expanded).contains("▾ 1"), "{expanded}");
     assert!(expanded.contains("Subtask One"), "{expanded}");
@@ -863,7 +870,7 @@ fn wbs_space_toggles_an_epic_and_shows_hidden_descendant_count() {
 #[test]
 fn wbs_space_on_a_task_hides_only_its_subtasks() {
     let (_temp, _db, mut app) = folding_fixture(Lang::En);
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Char(' ')).unwrap();
 
@@ -884,7 +891,7 @@ fn wbs_space_on_a_task_hides_only_its_subtasks() {
 #[test]
 fn wbs_z_folds_everything_moves_selection_to_the_epic_and_uppercase_z_restores_rows() {
     let (_temp, _db, mut app) = folding_fixture(Lang::En);
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     for _ in 0..3 {
         app.handle_key(Key::Down).unwrap();
     }
@@ -905,7 +912,7 @@ fn wbs_z_folds_everything_moves_selection_to_the_epic_and_uppercase_z_restores_r
 #[test]
 fn wbs_h_collapses_an_expanded_parent_or_moves_a_child_to_its_parent_and_l_expands() {
     let (_temp, _db, mut app) = folding_fixture(Lang::En);
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
 
     app.handle_key(Key::Char('h')).unwrap();
     assert!(selected_wbs_line(&render(&app)).contains("▸ 1"));
@@ -925,7 +932,7 @@ fn wbs_h_collapses_an_expanded_parent_or_moves_a_child_to_its_parent_and_l_expan
 #[test]
 fn wbs_fold_keeps_original_numbers_and_header_total() {
     let (_temp, _db, mut app) = folding_fixture(Lang::En);
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Char(' ')).unwrap();
 
     let screen = render(&app);
@@ -937,7 +944,7 @@ fn wbs_fold_keeps_original_numbers_and_header_total() {
 #[test]
 fn wbs_detail_and_date_edit_target_the_selected_visible_row_after_a_fold() {
     let (_temp, db, mut app) = folding_fixture(Lang::En);
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Char(' ')).unwrap();
     app.handle_key(Key::Down).unwrap();
@@ -965,7 +972,7 @@ fn wbs_detail_and_date_edit_target_the_selected_visible_row_after_a_fold() {
 #[test]
 fn wbs_fold_state_survives_refresh_and_source_round_trip() {
     let (_temp, _db, mut app) = folding_fixture(Lang::En);
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Char(' ')).unwrap();
     assert!(!render(&app).contains("Task One"));
 
@@ -984,7 +991,7 @@ fn wbs_fold_state_survives_refresh_and_source_round_trip() {
 #[test]
 fn wbs_header_and_rows_align_columns_with_mixed_fold_markers() {
     let (_temp, _db, mut app) = folding_fixture(Lang::Ja);
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Char(' ')).unwrap();
     let screen = render(&app);
@@ -1012,13 +1019,13 @@ fn wbs_header_and_rows_align_columns_with_mixed_fold_markers() {
 #[test]
 fn wbs_footer_and_help_describe_fold_keys_in_both_languages() {
     for (lang, footer, space, horizontal, all) in [
-        (Lang::Ja, "Space  折畳", "Space 折畳", "h/l 畳む・開く・親", "z/Z 全て畳む・開く"),
-        (Lang::En, "Space  fold", "Space fold", "h/l fold, open, or parent", "z/Z fold/open all"),
+        (Lang::Ja, "Space  折畳", "Space 折畳", "←→/hl 畳む/開く", "z/Z 全部畳む/開く"),
+        (Lang::En, "Space  fold", "Space fold", "←→/hl fold/open", "z/Z fold/open all"),
     ] {
         let (_temp, _db, mut app) = folding_fixture(lang);
-        app.handle_key(Key::Char('3')).unwrap();
-        let screen = render(&app);
-        assert!(screen.lines().rev().take(2).any(|line| line.contains(footer)), "{screen}");
+        app.handle_key(Key::Char('4')).unwrap();
+        let screen = render_at(&app, 110, 28);
+        assert!(screen.lines().rev().take(3).any(|line| line.contains(footer)), "{screen}");
         app.handle_key(Key::Char('?')).unwrap();
         let help = render(&app);
         assert!(help.contains(space), "{help}");
@@ -1048,7 +1055,7 @@ fn detail_opened_from_wbs_edits_and_comments_on_the_shown_issue() {
         )
         .unwrap();
         // The task sits under a collapsed epic on the list screen, so it is not a list row.
-        app.handle_key(Key::Char('3')).unwrap();
+        app.handle_key(Key::Char('4')).unwrap();
         app.handle_key(Key::Down).unwrap();
         app.handle_key(Key::Enter).unwrap();
         app.handle_key(Key::Char(key)).unwrap();

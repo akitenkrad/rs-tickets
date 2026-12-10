@@ -264,7 +264,10 @@ fn japanese_modals_and_help_have_no_english_fixed_labels() {
     app.handle_key(Key::Esc).unwrap();
     app.handle_key(Key::Char('?')).unwrap();
     let help = render(&app, 110, 28);
-    assert!(help.contains("キー一覧") && help.contains("移動・スクロール"), "{help}");
+    assert!(
+        help.contains("キー一覧") && help.contains("スクロール") && help.contains("移動（全画面）"),
+        "{help}"
+    );
     assert_no_english_dialog_text(&help);
     app.handle_key(Key::Esc).unwrap();
     app.handle_key(Key::Char('q')).unwrap();

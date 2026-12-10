@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ratatui::backend::Backend as _;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use term_graphics::graphics::{GraphicsMode, GraphicsPreference};
 use term_graphics::terminal;
 
@@ -57,7 +57,7 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> std::io::R
         if event::poll(EVENT_POLL)? {
             match event::read()? {
                 Event::Key(event) if event.kind == KeyEventKind::Press => {
-                    if let Some(key) = map_key(event.code) {
+                    if let Some(key) = map_key(event) {
                         app.handle_key(key).map_err(std::io::Error::other)?;
                     }
                 }
@@ -79,17 +79,39 @@ fn purge_chart_images(app: &App) -> std::io::Result<()> {
     Ok(())
 }
 
-fn map_key(code: KeyCode) -> Option<Key> {
-    match code {
+/// The key of a terminal key press. Ctrl+letter is `Key::Ctrl`, never the letter itself, and
+/// Shift+Tab is `Key::BackTab`.
+fn map_key(event: KeyEvent) -> Option<Key> {
+    match event.code {
         KeyCode::Up => Some(Key::Up),
         KeyCode::Down => Some(Key::Down),
         KeyCode::Left => Some(Key::Left),
         KeyCode::Right => Some(Key::Right),
         KeyCode::Enter => Some(Key::Enter),
         KeyCode::Esc => Some(Key::Esc),
-        KeyCode::Tab | KeyCode::BackTab => Some(Key::Tab),
+        KeyCode::BackTab => Some(Key::BackTab),
+        KeyCode::Tab if event.modifiers.contains(KeyModifiers::SHIFT) => Some(Key::BackTab),
+        KeyCode::Tab => Some(Key::Tab),
         KeyCode::Backspace | KeyCode::Delete => Some(Key::Backspace),
+        KeyCode::Char(character) if event.modifiers.contains(KeyModifiers::CONTROL) => Some(Key::Ctrl(character.to_ascii_lowercase())),
         KeyCode::Char(character) => Some(Key::Char(character)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_letters_and_shift_tab_keep_their_modifiers() {
+        let key = |code, modifiers| map_key(KeyEvent::new(code, modifiers));
+        assert_eq!(key(KeyCode::Char('d'), KeyModifiers::CONTROL), Some(Key::Ctrl('d')));
+        assert_eq!(key(KeyCode::Char('U'), KeyModifiers::CONTROL | KeyModifiers::SHIFT), Some(Key::Ctrl('u')));
+        assert_eq!(key(KeyCode::Char('d'), KeyModifiers::NONE), Some(Key::Char('d')));
+        assert_eq!(key(KeyCode::Char('G'), KeyModifiers::SHIFT), Some(Key::Char('G')));
+        assert_eq!(key(KeyCode::BackTab, KeyModifiers::SHIFT), Some(Key::BackTab));
+        assert_eq!(key(KeyCode::Tab, KeyModifiers::NONE), Some(Key::Tab));
+        assert_eq!(key(KeyCode::PageDown, KeyModifiers::NONE), None);
     }
 }

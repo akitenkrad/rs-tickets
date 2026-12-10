@@ -424,7 +424,7 @@ fn sync_r3_m3_planning_screen_uses_the_sprint_number() {
     assert_eq!(id, 2);
 
     let mut app = App::open_with_editor(&db, None, GraphicsPreference::Off, Lang::En, Box::new(NoopEditor)).unwrap();
-    app.handle_key(Key::Char('5')).unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
     assert!(app.is_planning());
     assert_eq!(app.planning_sprint_keys(), vec![issue.key.as_str()]);
 }

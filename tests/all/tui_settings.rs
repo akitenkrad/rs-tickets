@@ -144,12 +144,12 @@ fn description_and_comment_request_one_full_redraw_for_every_editor_outcome() {
 }
 
 #[test]
-fn four_opens_settings_and_tab_cycles_wbs_settings_list() {
+fn five_opens_settings_and_tab_cycles_wbs_settings_list() {
     let directory = tempfile::tempdir().unwrap();
     let (_db, mut app) = app_with_environment(&directory, None, None);
-    app.handle_key(Key::Char('4')).unwrap();
+    app.handle_key(Key::Char('5')).unwrap();
     assert!(app.is_settings());
-    app.handle_key(Key::Char('3')).unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Tab).unwrap();
     assert!(app.is_settings());
     app.handle_key(Key::Tab).unwrap();
@@ -190,7 +190,7 @@ fn editor_source_priority_and_settings_display_cover_all_four_sources() {
             loaded.tui.editor = Some(configured.to_owned());
             config::save(&db, &loaded).unwrap();
         }
-        app.handle_key(Key::Char('4')).unwrap();
+        app.handle_key(Key::Char('5')).unwrap();
         let screen = render(&app);
         assert!(screen.contains(expected), "missing value {expected:?}:\n{screen}");
         assert!(screen.contains(source_label), "missing source {source_label:?}:\n{screen}");
@@ -216,7 +216,7 @@ fn settings_input_saves_and_removes_editor_without_losing_existing_content() {
     executable(&executable_path, "exit 0");
     let command = "editor-command --wait";
 
-    app.handle_key(Key::Char('4')).unwrap();
+    app.handle_key(Key::Char('5')).unwrap();
     app.handle_key(Key::Enter).unwrap();
     type_text(&mut app, command);
     app.handle_key(Key::Enter).unwrap();
@@ -243,7 +243,7 @@ fn settings_input_saves_and_removes_editor_without_losing_existing_content() {
 fn missing_editor_is_not_saved_and_reports_a_localized_reason() {
     let directory = tempfile::tempdir().unwrap();
     let (db, mut app) = app_with_environment(&directory, None, None);
-    app.handle_key(Key::Char('4')).unwrap();
+    app.handle_key(Key::Char('5')).unwrap();
     app.handle_key(Key::Enter).unwrap();
     type_text(&mut app, "definitely-missing-editor --wait");
     app.handle_key(Key::Enter).unwrap();
@@ -269,7 +269,7 @@ fn editor_saved_in_settings_is_used_by_the_next_description_edit() {
     )
     .unwrap();
 
-    app.handle_key(Key::Char('4')).unwrap();
+    app.handle_key(Key::Char('5')).unwrap();
     app.handle_key(Key::Enter).unwrap();
     type_text(&mut app, &command.display().to_string());
     app.handle_key(Key::Enter).unwrap();
