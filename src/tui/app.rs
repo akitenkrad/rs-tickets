@@ -4609,6 +4609,11 @@ impl App {
         self.expanded.clear();
         self.selected = None;
         self.rows.clear();
+        // current_project() falls back on these rows: rows of another ledger name its projects.
+        self.sprint_rows.clear();
+        self.planning_backlog.clear();
+        self.planning_sprint.clear();
+        self.wbs_rows.clear();
         self.selected_sprint_row = None;
         self.sprint_selected_from_search = false;
         self.sprint_selected = 0;

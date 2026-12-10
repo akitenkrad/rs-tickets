@@ -433,3 +433,30 @@ fn the_sprint_screen_opens_the_sprint_chosen_while_two_share_a_number() {
     let detail = screen(&app, 110, 30);
     assert!(detail.contains("loser (1~"), "{detail}");
 }
+
+/// Ledgers personal (project TASK) and work (project WORK), each with one issue.
+fn ledgers_with_different_projects() -> (Remote, Machine) {
+    let own = Remote::new();
+    let machine = Machine::new(&own);
+    machine.init("personal", None);
+    machine.init("work", None);
+    json(&machine.run(&["store", "default", "personal"]));
+    for (name, project) in [("personal", "TASK"), ("work", "WORK")] {
+        machine.ok(name, &["project", "create", project, "--name", "Tasks"]);
+        machine.ok(name, &["create", "--project", project, "--type", "Task", "--summary", "one"]);
+    }
+    (own, machine)
+}
+
+#[test]
+fn switching_to_a_ledger_without_the_current_project_works_on_every_screen() {
+    let (_remote, machine) = ledgers_with_different_projects();
+    for start in ['1', '2', '3', '4', '5'] {
+        let (mut app, _launches) = open(&machine, "personal");
+        app.handle_key(Key::Char(start)).unwrap();
+        app.switch_ledger("work").unwrap_or_else(|error| panic!("screen {start}: {error}"));
+        assert_eq!(app.current_store(), Some("work"));
+        app.switch_ledger("personal")
+            .unwrap_or_else(|error| panic!("screen {start} back: {error}"));
+    }
+}
