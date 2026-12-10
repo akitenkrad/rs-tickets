@@ -169,23 +169,25 @@ fn number_keys_open_the_screens_in_the_order_of_the_work() {
     press(&mut app, &[Key::Char('4')]);
     assert!(app.is_wbs());
     press(&mut app, &[Key::Char('5')]);
+    assert!(app.is_calendar());
+    press(&mut app, &[Key::Char('6')]);
     assert!(app.is_settings());
     press(&mut app, &[Key::Char('1')]);
     assert!(!app.is_sprint() && !app.is_planning() && !app.is_wbs() && !app.is_settings() && !app.is_detail());
 }
 
 #[test]
-fn tab_goes_forward_and_shift_tab_goes_back_around_the_five_screens() {
+fn tab_goes_forward_and_shift_tab_goes_back_around_the_six_screens() {
     let (_temp, mut app) = fixture(Lang::En);
-    let forward: [fn(&App) -> bool; 5] = [App::is_sprint, App::is_planning, App::is_wbs, App::is_settings, |app| {
-        !app.is_sprint() && !app.is_planning() && !app.is_wbs() && !app.is_settings()
+    let forward: [fn(&App) -> bool; 6] = [App::is_sprint, App::is_planning, App::is_wbs, App::is_calendar, App::is_settings, |app| {
+        !app.is_sprint() && !app.is_planning() && !app.is_wbs() && !app.is_calendar() && !app.is_settings()
     }];
     for check in forward {
         press(&mut app, &[Key::Tab]);
         assert!(check(&app));
     }
-    let backward: [fn(&App) -> bool; 5] = [App::is_settings, App::is_wbs, App::is_planning, App::is_sprint, |app| {
-        !app.is_sprint() && !app.is_planning() && !app.is_wbs() && !app.is_settings()
+    let backward: [fn(&App) -> bool; 6] = [App::is_settings, App::is_calendar, App::is_wbs, App::is_planning, App::is_sprint, |app| {
+        !app.is_sprint() && !app.is_planning() && !app.is_wbs() && !app.is_calendar() && !app.is_settings()
     }];
     for check in backward {
         press(&mut app, &[Key::BackTab]);
@@ -236,7 +238,7 @@ fn g_and_shift_g_and_half_pages_move_on_the_list() {
 
 #[test]
 fn g_and_shift_g_and_half_pages_move_on_every_screen() {
-    for (screen_key, rows) in [('2', SPRINT_ISSUES), ('3', ISSUES - SPRINT_ISSUES), ('4', ISSUES), ('5', 4)] {
+    for (screen_key, rows) in [('2', SPRINT_ISSUES), ('3', ISSUES - SPRINT_ISSUES), ('4', ISSUES), ('6', 4)] {
         let (_temp, mut app) = fixture(Lang::En);
         press(&mut app, &[Key::Char(screen_key)]);
         render(&app, 110, 28);
@@ -416,8 +418,16 @@ fn esc_clears_the_planning_filter() {
 #[test]
 fn the_tab_row_numbers_the_screens_and_names_the_ledger() {
     for (lang, tabs, all) in [
-        (Lang::En, ["1 Issues", "2 Sprint", "3 Planning", "4 WBS", "5 Settings"], "All ledgers"),
-        (Lang::Ja, ["1 課題", "2 スプリント", "3 計画", "4 WBS", "5 設定"], "全台帳"),
+        (
+            Lang::En,
+            ["1 Issues", "2 Sprint", "3 Planning", "4 WBS", "5 Calendar", "6 Settings"],
+            "All ledgers",
+        ),
+        (
+            Lang::Ja,
+            ["1 課題", "2 スプリント", "3 計画", "4 WBS", "5 カレンダー", "6 設定"],
+            "全台帳",
+        ),
     ] {
         let (_temp, mut app) = ledger_fixture(lang);
         for width in [110, 80] {
@@ -462,6 +472,7 @@ fn every_footer_offers_the_shared_keys_and_drops_undo_in_the_view_of_every_ledge
         vec![Key::Char('3')],
         vec![Key::Char('4')],
         vec![Key::Char('5')],
+        vec![Key::Char('6')],
         vec![Key::Char('1'), Key::Enter],
     ] {
         press(&mut app, &keys);

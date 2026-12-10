@@ -65,6 +65,7 @@ mod tree;
 #[cfg(unix)]
 mod tui_actions;
 mod tui_backlog;
+mod tui_calendar;
 mod tui_detail;
 mod tui_layout;
 mod tui_list;

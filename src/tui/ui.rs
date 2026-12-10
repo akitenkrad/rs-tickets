@@ -2,7 +2,7 @@
 
 use crate::i18n::{self, Lang};
 use crate::text::{pad_to_width, truncate_to_width};
-use chrono::{Datelike as _, Weekday};
+use chrono::{Datelike as _, Days, NaiveDate, Weekday};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -14,6 +14,7 @@ use super::app::{
     App, CreateField, DateField, DueFilter, FilterEditor, FilterField, ListSortField, Modal, ObsidianSettingField, PlanningFocus, PropertyEditor,
     Row, Screen, SortEditor, SprintChoiceKind, SprintCreateField, parent_choice_indices,
 };
+use super::calendar::{self, CalendarIssue, CalendarMode, PlacedBand};
 use super::editor::EditorCommandSource;
 
 const TREE_WIDTH: usize = 20;
@@ -41,6 +42,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         Screen::Sprint => draw_sprint(frame, app, content),
         Screen::Planning => draw_planning(frame, app, content),
         Screen::Wbs => draw_wbs(frame, app, content),
+        Screen::Calendar => draw_calendar(frame, app, content),
         Screen::Settings => draw_settings(frame, app, content),
     }
     draw_footer(frame, app, footer);
@@ -51,7 +53,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
 
 fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let labels = i18n::tui_labels(app.lang);
-    let query = truncate_to_width(&format!("{}: {}", labels.query, app.query()), usize::from(area.width));
+    let query = if app.screen() == Screen::Calendar {
+        truncate_to_width(&app.calendar_heading(), usize::from(area.width))
+    } else {
+        truncate_to_width(&format!("{}: {}", labels.query, app.query()), usize::from(area.width))
+    };
     let tab_line = header_tab_line(app, &labels, usize::from(area.width));
     let query_line = if app.is_backlog() {
         let marker = format!("{}  ", labels.backlog);
@@ -76,7 +82,7 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-/// The tab row: the five screens in the order of the work, the current one marked (the list for
+/// The tab row: the six screens in the order of the work, the current one marked (the list for
 /// the details), and at the right the issue count and the ledger shown. On a narrow terminal the
 /// `Tab switch` hint goes first, then the count, then the name of the program and the room between
 /// the tabs; the ledger stays while anything at the right does.
@@ -138,6 +144,7 @@ fn header_tab_spans(app: &App, labels: &i18n::TuiLabels, brand: bool, gap: usize
             Screen::Sprint => labels.tab_sprint,
             Screen::Planning => labels.tab_planning,
             Screen::Wbs => labels.tab_wbs,
+            Screen::Calendar => labels.tab_calendar,
             Screen::Settings => labels.tab_settings,
             Screen::List | Screen::Detail => labels.tab_issues,
         };
@@ -157,6 +164,194 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
         .iter()
         .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()))
         .sum()
+}
+
+fn draw_calendar(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    match app.calendar_mode() {
+        CalendarMode::Month => draw_calendar_month(frame, app, area),
+        CalendarMode::Week => draw_calendar_week(frame, app, area),
+    }
+}
+
+fn draw_calendar_month(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    if area.height == 0 {
+        return;
+    }
+    let [weekday_area, grid_area] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+    draw_calendar_weekdays(frame, app, weekday_area);
+    let (from, to) = calendar::month_range(app.calendar_date());
+    let weeks = usize::try_from((to - from).num_days() / 7 + 1).expect("month has a finite number of weeks");
+    if weeks == 0 || grid_area.height == 0 {
+        return;
+    }
+    let base_height = usize::from(grid_area.height) / weeks;
+    let extra = usize::from(grid_area.height) % weeks;
+    let mut y = grid_area.y;
+    let mut max_lanes = 0;
+    for week in 0..weeks {
+        let height = base_height + usize::from(week < extra);
+        let height = u16::try_from(height).unwrap_or(u16::MAX);
+        if height == 0 {
+            continue;
+        }
+        let monday = from
+            .checked_add_days(Days::new(u64::try_from(week * 7).expect("calendar week offset")))
+            .expect("calendar month range");
+        let week_area = Rect::new(grid_area.x, y, grid_area.width, height);
+        let lanes = usize::from(height.saturating_sub(1));
+        max_lanes = max_lanes.max(lanes);
+        let placed = calendar::place_week(app.calendar_issues(), monday);
+        draw_calendar_dates(frame, app, week_area, monday, Some(&placed), lanes, false);
+        for band in placed.iter().filter(|band| band.lane < lanes) {
+            draw_calendar_band(frame, app, week_area, band, band.lane + 1, false);
+        }
+        y = y.saturating_add(height);
+    }
+    app.set_page_rows(max_lanes.max(1));
+}
+
+fn draw_calendar_weekdays(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let labels = i18n::tui_labels(app.lang);
+    for (day, weekday) in labels.calendar_weekdays.iter().enumerate() {
+        let rect = day_rect(area, day, 0);
+        frame.render_widget(Paragraph::new(truncate_to_width(weekday, usize::from(rect.width))), rect);
+    }
+}
+
+fn draw_calendar_week(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    if area.height == 0 {
+        return;
+    }
+    let monday = calendar::week_start(app.calendar_date());
+    draw_calendar_dates(frame, app, area, monday, None, 0, true);
+    let indices = app.calendar_week_indices();
+    let visible = usize::from(area.height.saturating_sub(1)).max(1);
+    app.set_page_rows(visible);
+    let selected = app.calendar_selected().min(indices.len().saturating_sub(1));
+    let offset = selected
+        .saturating_sub(visible.saturating_sub(1))
+        .min(indices.len().saturating_sub(visible));
+    for (line, issue_index) in indices.iter().skip(offset).take(visible).enumerate() {
+        let issue = &app.calendar_issues()[*issue_index];
+        let sunday = monday.checked_add_days(Days::new(6)).expect("calendar week range");
+        let clipped_start = issue.start.max(monday);
+        let clipped_due = issue.due.min(sunday);
+        let band = PlacedBand {
+            issue: *issue_index,
+            lane: line,
+            first_day: usize::try_from((clipped_start - monday).num_days()).expect("day lies in week"),
+            last_day: usize::try_from((clipped_due - monday).num_days()).expect("day lies in week"),
+            continues_before: issue.start < monday,
+            continues_after: issue.due > sunday,
+        };
+        draw_calendar_band(frame, app, area, &band, line + 1, offset + line == selected);
+    }
+}
+
+fn draw_calendar_dates(
+    frame: &mut Frame<'_>,
+    app: &App,
+    area: Rect,
+    monday: NaiveDate,
+    placed: Option<&[PlacedBand]>,
+    visible_lanes: usize,
+    show_weekday: bool,
+) {
+    let labels = i18n::tui_labels(app.lang);
+    for (day_index, weekday) in labels.calendar_weekdays.iter().enumerate() {
+        let day = monday
+            .checked_add_days(Days::new(u64::try_from(day_index).expect("calendar day offset")))
+            .expect("calendar week range");
+        let overflow = placed.map_or(0, |bands| {
+            bands
+                .iter()
+                .filter(|band| band.lane >= visible_lanes && band.first_day <= day_index && day_index <= band.last_day)
+                .count()
+        });
+        let text = if show_weekday {
+            format!("{weekday} {}", day.day())
+        } else if overflow > 0 {
+            format!("{} +{overflow}", day.day())
+        } else {
+            day.day().to_string()
+        };
+        let mut style = Style::new();
+        if day.month() != app.calendar_date().month() {
+            style = style.add_modifier(Modifier::DIM);
+        }
+        if day == app.today() {
+            style = style.fg(Color::Yellow).add_modifier(Modifier::BOLD);
+        }
+        if day == app.calendar_date() {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
+        frame.render_widget(
+            Paragraph::new(truncate_to_width(&text, usize::from(day_rect(area, day_index, 0).width))).style(style),
+            day_rect(area, day_index, 0),
+        );
+    }
+}
+
+fn draw_calendar_band(frame: &mut Frame<'_>, app: &App, area: Rect, band: &PlacedBand, row: usize, selected: bool) {
+    let start = day_rect(area, band.first_day, row);
+    let end = day_rect(area, band.last_day, row);
+    if start.width == 0 || end.width == 0 || start.y >= area.bottom() {
+        return;
+    }
+    let rect = Rect::new(start.x, start.y, end.right().saturating_sub(start.x), 1);
+    let issue = &app.calendar_issues()[band.issue];
+    let mut style = calendar_issue_style(issue, app.today());
+    if selected {
+        style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+    }
+    let text = calendar_band_text(issue, band, usize::from(rect.width));
+    frame.render_widget(Paragraph::new(text).style(style), rect);
+}
+
+fn day_rect(area: Rect, day: usize, row: usize) -> Rect {
+    let width = usize::from(area.width);
+    let left = width.saturating_mul(day) / 7;
+    let right = width.saturating_mul(day + 1) / 7;
+    Rect::new(
+        area.x.saturating_add(u16::try_from(left).unwrap_or(u16::MAX)),
+        area.y.saturating_add(u16::try_from(row).unwrap_or(u16::MAX)),
+        u16::try_from(right.saturating_sub(left)).unwrap_or(u16::MAX),
+        1,
+    )
+}
+
+fn calendar_band_text(issue: &CalendarIssue, band: &PlacedBand, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let left = if band.continues_before { "‹" } else { "" };
+    let right = if band.continues_after { "›" } else { "" };
+    if width == 1 {
+        return if band.continues_before {
+            left.to_owned()
+        } else if band.continues_after {
+            right.to_owned()
+        } else {
+            "─".to_owned()
+        };
+    }
+    let marker_width = usize::from(band.continues_before) + usize::from(band.continues_after);
+    let middle_width = width.saturating_sub(marker_width);
+    let label = truncate_to_width(&format!("{} {}", issue.key, issue.summary), middle_width);
+    let label_width = unicode_width::UnicodeWidthStr::width(label.as_str());
+    format!("{left}{label}{}{right}", "─".repeat(middle_width.saturating_sub(label_width)))
+}
+
+fn calendar_issue_style(issue: &CalendarIssue, today: NaiveDate) -> Style {
+    let mut style = if issue.category != "done" && issue.due < today {
+        Style::new().fg(Color::Red)
+    } else {
+        category_style(&issue.category)
+    };
+    if issue.category == "done" {
+        style = style.add_modifier(Modifier::DIM);
+    }
+    style
 }
 
 fn draw_settings(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -1195,6 +1390,7 @@ fn screen_help_groups(app: &App, labels: &i18n::TuiLabels) -> &'static [i18n::Ke
         Screen::Planning => labels.planning_help,
         Screen::Wbs if app.wbs_uses_sprint() => labels.wbs_sprint_help,
         Screen::Wbs => labels.wbs_help,
+        Screen::Calendar => labels.calendar_help,
         Screen::Settings => labels.settings_help,
     }
 }
@@ -1670,6 +1866,60 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX).clamp(4, 16);
             (labels.views, lines, height)
         }
+        Modal::CalendarViews {
+            views,
+            selected,
+            show_project,
+        } => {
+            let mut lines = if views.is_empty() {
+                vec![Line::styled(labels.no_views, Style::new().fg(Color::DarkGray))]
+            } else {
+                views
+                    .iter()
+                    .enumerate()
+                    .map(|(index, view)| {
+                        let name = if *show_project {
+                            format!("{}: {}", view.project, view.name)
+                        } else {
+                            view.name.clone()
+                        };
+                        let line = Line::raw(format!("{} {name}", if index == *selected { ">" } else { " " }));
+                        if index == *selected {
+                            line.style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+                        } else {
+                            line
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            };
+            lines.push(Line::styled(labels.calendar_views_hint, Style::new().fg(Color::DarkGray)));
+            let height = (lines.len() as u16 + 2).clamp(5, 18);
+            (labels.views, lines, height)
+        }
+        Modal::CalendarIssues { issues, selected } => {
+            let mut lines = issues
+                .iter()
+                .enumerate()
+                .filter_map(|(row, index)| app.calendar_issues().get(*index).map(|issue| (row, issue)))
+                .map(|(row, issue)| {
+                    let line = Line::raw(format!(
+                        "{} {} {} · {}",
+                        if row == *selected { ">" } else { " " },
+                        issue.key,
+                        issue.summary,
+                        issue.status
+                    ));
+                    if row == *selected {
+                        line.style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+                    } else {
+                        line
+                    }
+                })
+                .collect::<Vec<_>>();
+            lines.push(Line::styled(labels.calendar_issue_choice_hint, Style::new().fg(Color::DarkGray)));
+            let height = (lines.len() as u16 + 2).clamp(5, 18);
+            (labels.calendar_issue_choice, lines, height)
+        }
         Modal::ViewName { value } => (
             labels.view_name,
             vec![Line::raw(value), Line::styled(labels.view_name_hint, Style::new().fg(Color::DarkGray))],
@@ -1859,7 +2109,10 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
     };
     // Sprint choices can name a new sprint with its dates, so that list widens past the usual
     // 64 columns to fit its longest option. Other windows keep their fixed width.
-    let width = if matches!(modal, Modal::SprintChoice { .. } | Modal::Help) {
+    let width = if matches!(
+        modal,
+        Modal::SprintChoice { .. } | Modal::Help | Modal::CalendarViews { .. } | Modal::CalendarIssues { .. }
+    ) {
         let content = lines.iter().map(Line::width).max().unwrap_or(0);
         u16::try_from(content + 2)
             .unwrap_or(u16::MAX)

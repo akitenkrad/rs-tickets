@@ -451,7 +451,7 @@ fn ledgers_with_different_projects() -> (Remote, Machine) {
 #[test]
 fn switching_to_a_ledger_without_the_current_project_works_on_every_screen() {
     let (_remote, machine) = ledgers_with_different_projects();
-    for start in ['1', '2', '3', '4', '5'] {
+    for start in ['1', '2', '3', '4', '5', '6'] {
         let (mut app, _launches) = open(&machine, "personal");
         app.handle_key(Key::Char(start)).unwrap();
         app.switch_ledger("work").unwrap_or_else(|error| panic!("screen {start}: {error}"));

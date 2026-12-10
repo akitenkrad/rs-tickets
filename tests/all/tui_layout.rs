@@ -214,8 +214,8 @@ fn assert_styled_heading(buffer: &Buffer, width: u16, height: u16, heading: &str
 
 fn assert_header_tabs(buffer: &Buffer, width: u16, lang: Lang, active: usize) {
     let tabs = match lang {
-        Lang::En => ["1 Issues", "2 Sprint", "3 Planning", "4 WBS", "5 Settings"],
-        Lang::Ja => ["1 課題", "2 スプリント", "3 計画", "4 WBS", "5 設定"],
+        Lang::En => ["1 Issues", "2 Sprint", "3 Planning", "4 WBS", "5 Calendar", "6 Settings"],
+        Lang::Ja => ["1 課題", "2 スプリント", "3 計画", "4 WBS", "5 カレンダー", "6 設定"],
     };
     for (index, tab) in tabs.into_iter().enumerate() {
         let column = find_text(buffer, width, 0, tab).unwrap_or_else(|| panic!("missing tab {tab:?}: {}", line_text(buffer, width, 0)));
@@ -306,6 +306,7 @@ fn header_tabs_mark_current_screen_and_the_list_for_details_in_both_languages() 
             (vec![Key::Char('3')], 2),
             (vec![Key::Char('4')], 3),
             (vec![Key::Char('5')], 4),
+            (vec![Key::Char('6')], 5),
             // The details mark the list, wherever they were opened from.
             (vec![Key::Enter], 0),
             (vec![Key::Char('2'), Key::Enter], 0),
@@ -493,7 +494,12 @@ fn every_screen_footer_uses_its_localized_group_headings() {
             &["Move", "Period", "View", "General"],
             &["移動", "期間", "表示", "共通"],
         ),
-        (&[Key::Char('5')], &["Move", "Settings", "General"], &["移動", "設定", "共通"]),
+        (
+            &[Key::Char('5')],
+            &["Move", "Period", "View", "General"],
+            &["移動", "期間", "表示", "共通"],
+        ),
+        (&[Key::Char('6')], &["Move", "Settings", "General"], &["移動", "設定", "共通"]),
     ];
 
     for lang in [Lang::En, Lang::Ja] {
@@ -672,6 +678,21 @@ fn help_modal_contains_every_footer_group_and_pair_for_each_screen_and_language(
         (
             &[Key::Char('5')],
             &[
+                ("Move", &[("←→/hl", "day"), ("↑↓/jk", "week/row"), ("g/G", "first/last")]),
+                ("Period", &[("[]", "prev/next"), ("t", "today"), ("m", "month⇄week")]),
+                ("View", &[("v", "saved view"), ("Esc", "clear view"), ("Enter", "details")]),
+                ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
+            ],
+            &[
+                ("移動", &[("←→/hl", "日"), ("↑↓/jk", "週/行"), ("g/G", "先頭/末尾")]),
+                ("期間", &[("[]", "前/次"), ("t", "今日"), ("m", "月⇄週")]),
+                ("表示", &[("v", "保存ビュー"), ("Esc", "ビュー解除"), ("Enter", "詳細")]),
+                ("共通", &[("r", "再読込"), ("?", "ヘルプ"), ("q", "終了")]),
+            ],
+        ),
+        (
+            &[Key::Char('6')],
+            &[
                 ("Move", &[("↑↓/jk", "move")]),
                 ("Settings", &[("Enter/e", "change")]),
                 ("General", &[("r", "refresh"), ("?", "help"), ("q", "quit")]),
@@ -710,9 +731,9 @@ fn help_modal_mentions_screen_switching_in_both_languages() {
         (
             Lang::En,
             "Tab/Shift+Tab next/previous screen",
-            "1-5 Issues, Sprint, Planning, WBS, Settings",
+            "1-6 Issues, Sprint, Planning, WBS, Calendar, Settings",
         ),
-        (Lang::Ja, "Tab/Shift+Tab 次/前の画面", "1-5 課題・スプリント・計画・WBS・設定"),
+        (Lang::Ja, "Tab/Shift+Tab 次/前の画面", "1-6 課題・スプリント・計画・WBS・カレンダー・設定"),
     ] {
         let (_temp, mut app) = fixture_with_lang(lang);
         app.handle_key(Key::Char('?')).unwrap();

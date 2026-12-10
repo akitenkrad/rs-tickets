@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::{Days, NaiveDate};
+use chrono::{Datelike as _, Days, NaiveDate};
 use term_graphics::graphics::{GraphicsDetection, GraphicsMode, GraphicsPreference, GraphicsReason};
 
 use crate::config;
@@ -29,6 +29,7 @@ use crate::viz::cache::ChartImageCache;
 use crate::viz::geometry::{DateSpan, Window, gantt_window, shift_window};
 use crate::viz::progress::ProgressCounts;
 
+use super::calendar::{self, CalendarIssue, CalendarMode};
 use super::editor::{CrosstermTerminalMode, Editor, EditorCommand, ProcessEditor, command_exists, resolve_editor_command};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -63,15 +64,23 @@ pub(crate) enum Screen {
     Sprint,
     Planning,
     Wbs,
+    Calendar,
     Settings,
 }
 
 impl Screen {
     /// The screens of the tab row, in the order of the work: 1 list, 2 sprint, 3 planning, 4 WBS,
-    /// 5 settings.
-    pub(crate) const TABS: [Screen; 5] = [Screen::List, Screen::Sprint, Screen::Planning, Screen::Wbs, Screen::Settings];
+    /// 5 calendar, 6 settings.
+    pub(crate) const TABS: [Screen; 6] = [
+        Screen::List,
+        Screen::Sprint,
+        Screen::Planning,
+        Screen::Wbs,
+        Screen::Calendar,
+        Screen::Settings,
+    ];
 
-    /// The screen of number key `character` (`'1'`–`'5'`).
+    /// The screen of number key `character` (`'1'`–`'6'`).
     fn of_number(character: char) -> Option<Screen> {
         let index = character.to_digit(10)?.checked_sub(1)?;
         Self::TABS.get(usize::try_from(index).ok()?).copied()
@@ -491,6 +500,15 @@ pub(crate) enum Modal {
         views: Vec<StoredView>,
         selected: usize,
     },
+    CalendarViews {
+        views: Vec<StoredView>,
+        selected: usize,
+        show_project: bool,
+    },
+    CalendarIssues {
+        issues: Vec<usize>,
+        selected: usize,
+    },
     ViewName {
         value: String,
     },
@@ -742,6 +760,12 @@ pub struct App {
     wbs_collapsed: BTreeSet<String>,
     wbs_window: Window,
     wbs_zoom: usize,
+    calendar_mode: CalendarMode,
+    calendar_date: NaiveDate,
+    calendar_issues: Vec<CalendarIssue>,
+    calendar_undated: usize,
+    calendar_selected: usize,
+    calendar_view: Option<StoredView>,
     pub(crate) graphics_detection: GraphicsDetection,
     pub(crate) chart_images: RefCell<ChartImageCache>,
     /// The registered ledgers (empty for a single file).
@@ -897,6 +921,12 @@ impl App {
             wbs_collapsed: BTreeSet::new(),
             wbs_window: gantt_window("3m", today, &[]),
             wbs_zoom: 4,
+            calendar_mode: CalendarMode::Month,
+            calendar_date: today,
+            calendar_issues: Vec::new(),
+            calendar_undated: 0,
+            calendar_selected: 0,
+            calendar_view: None,
             graphics_detection: GraphicsDetection {
                 mode: GraphicsMode::Off,
                 cell_pixels: None,
@@ -920,6 +950,7 @@ impl App {
         app.rebuild_rows()?;
         app.rebuild_wbs_rows()?;
         app.reload_sprints()?;
+        app.reload_calendar()?;
         app.restart_note_index()?;
         Ok(app)
     }
@@ -974,7 +1005,7 @@ impl App {
                 }
                 return Ok(());
             }
-            Key::Char(character @ '1'..='5') => {
+            Key::Char(character @ '1'..='6') => {
                 if let Some(screen) = Screen::of_number(character) {
                     return self.switch_screen(screen);
                 }
@@ -989,6 +1020,7 @@ impl App {
             Screen::Sprint => self.handle_sprint_key(key),
             Screen::Planning => self.handle_planning_key(key),
             Screen::Wbs => self.handle_wbs_key(key),
+            Screen::Calendar => self.handle_calendar_key(key),
             Screen::Settings => self.handle_settings_key(key),
         }
     }
@@ -1064,6 +1096,10 @@ impl App {
 
     pub fn is_wbs(&self) -> bool {
         self.screen == Screen::Wbs
+    }
+
+    pub fn is_calendar(&self) -> bool {
+        self.screen == Screen::Calendar
     }
 
     pub fn is_settings(&self) -> bool {
@@ -1220,6 +1256,7 @@ impl App {
                 PlanningFocus::Sprint => self.planning_sprint_selected,
             },
             Screen::Wbs => self.wbs_selected,
+            Screen::Calendar => self.calendar_selected,
             Screen::Settings => self.settings_selected,
         }
     }
@@ -1269,6 +1306,7 @@ impl App {
             Screen::Sprint => self.sprint_rows.len(),
             Screen::Planning => self.planning_backlog.len() + self.planning_sprint.len(),
             Screen::Wbs => self.wbs_all_rows.len(),
+            Screen::Calendar => self.calendar_issues.len() + self.calendar_undated,
             Screen::Settings => 0,
         }
     }
@@ -1406,6 +1444,62 @@ impl App {
 
     pub(crate) fn wbs_uses_sprint(&self) -> bool {
         self.wbs_source == WbsSource::Sprint
+    }
+
+    pub(crate) fn calendar_mode(&self) -> CalendarMode {
+        self.calendar_mode
+    }
+
+    pub fn calendar_date(&self) -> NaiveDate {
+        self.calendar_date
+    }
+
+    pub fn calendar_is_week(&self) -> bool {
+        self.calendar_mode == CalendarMode::Week
+    }
+
+    pub(crate) fn today(&self) -> NaiveDate {
+        self.today
+    }
+
+    pub(crate) fn calendar_issues(&self) -> &[CalendarIssue] {
+        &self.calendar_issues
+    }
+
+    pub(crate) fn calendar_selected(&self) -> usize {
+        self.calendar_selected
+    }
+
+    pub(crate) fn calendar_week_indices(&self) -> Vec<usize> {
+        let from = calendar::week_start(self.calendar_date);
+        let to = from.checked_add_days(Days::new(6)).expect("calendar week range");
+        calendar::sorted_issue_indices(&self.calendar_issues, from, to)
+    }
+
+    pub(crate) fn calendar_view_name(&self) -> Option<&str> {
+        self.calendar_view.as_ref().map(|view| view.name.as_str())
+    }
+
+    pub(crate) fn calendar_heading(&self) -> String {
+        let labels = i18n::tui_labels(self.lang);
+        let period = match self.calendar_mode {
+            CalendarMode::Month => format!("{:04}-{:02}", self.calendar_date.year(), self.calendar_date.month()),
+            CalendarMode::Week => {
+                let from = calendar::week_start(self.calendar_date);
+                let to = from.checked_add_days(Days::new(6)).expect("calendar week range");
+                format!("{from} – {to}")
+            }
+        };
+        let mode = match self.calendar_mode {
+            CalendarMode::Month => labels.calendar_month,
+            CalendarMode::Week => labels.calendar_week,
+        };
+        let view = self.calendar_view_name().unwrap_or(labels.calendar_incomplete_all);
+        let undated = match self.lang {
+            Lang::En => format!("{} {} {}", self.calendar_undated, labels.calendar_undated, labels.issues),
+            Lang::Ja => format!("{} {} {}", labels.calendar_undated, self.calendar_undated, labels.issues),
+        };
+        format!("{period} · {mode} · {}: {view} · {undated}", labels.view)
     }
 
     pub(crate) fn burndown_points(&self) -> Vec<crate::viz::burndown::BurndownPoint> {
@@ -1684,6 +1778,137 @@ impl App {
             Key::Char('q') => self.quit = true,
             _ => {}
         }
+        Ok(())
+    }
+
+    fn handle_calendar_key(&mut self, key: Key) -> AppResult<()> {
+        if self.calendar_mode == CalendarMode::Week
+            && let Some(step) = self.movement(key)
+        {
+            let rows = self.calendar_week_indices().len();
+            self.calendar_selected = moved(self.calendar_selected, step, rows);
+            return Ok(());
+        }
+        if self.calendar_mode == CalendarMode::Month
+            && let Some(step) = self.movement(key)
+        {
+            self.calendar_date = match step {
+                isize::MIN => calendar::first_of_month(self.calendar_date),
+                isize::MAX => calendar::last_of_month(self.calendar_date),
+                _ => add_calendar_days(self.calendar_date, step.saturating_mul(7)),
+            };
+            return Ok(());
+        }
+        match key {
+            Key::Left | Key::Char('h') => self.move_calendar_day(-1),
+            Key::Right | Key::Char('l') => self.move_calendar_day(1),
+            Key::Char('[') => {
+                self.calendar_date = match self.calendar_mode {
+                    CalendarMode::Month => calendar::shift_month(self.calendar_date, -1),
+                    CalendarMode::Week => add_calendar_days(self.calendar_date, -7),
+                };
+                self.calendar_selected = 0;
+            }
+            Key::Char(']') => {
+                self.calendar_date = match self.calendar_mode {
+                    CalendarMode::Month => calendar::shift_month(self.calendar_date, 1),
+                    CalendarMode::Week => add_calendar_days(self.calendar_date, 7),
+                };
+                self.calendar_selected = 0;
+            }
+            Key::Char('t') => {
+                self.calendar_date = self.today;
+                self.calendar_selected = 0;
+            }
+            Key::Char('m') => {
+                self.calendar_mode = match self.calendar_mode {
+                    CalendarMode::Month => CalendarMode::Week,
+                    CalendarMode::Week => CalendarMode::Month,
+                };
+                self.calendar_selected = 0;
+            }
+            Key::Char('v') if self.all_stores => self.not_in_all_stores(),
+            Key::Char('v') => self.open_calendar_views()?,
+            Key::Esc if self.calendar_view.is_some() => {
+                self.calendar_view = None;
+                self.reload_calendar()?;
+            }
+            Key::Enter => self.enter_calendar_issue()?,
+            Key::Char('r') => {
+                self.restart_note_index()?;
+                self.reload()?;
+                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
+            }
+            Key::Char('?') => self.modal = Some(Modal::Help),
+            Key::Char('q') => self.quit = true,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn move_calendar_day(&mut self, days: isize) {
+        self.calendar_date = add_calendar_days(self.calendar_date, days);
+        if self.calendar_mode == CalendarMode::Week {
+            self.calendar_selected = self.calendar_selected.min(self.calendar_week_indices().len().saturating_sub(1));
+        }
+    }
+
+    fn enter_calendar_issue(&mut self) -> AppResult<()> {
+        let issues = match self.calendar_mode {
+            CalendarMode::Week => self.calendar_week_indices(),
+            CalendarMode::Month => calendar::sorted_issue_indices(&self.calendar_issues, self.calendar_date, self.calendar_date),
+        };
+        let selected = match self.calendar_mode {
+            CalendarMode::Week => issues.get(self.calendar_selected).copied(),
+            CalendarMode::Month if issues.len() == 1 => issues.first().copied(),
+            CalendarMode::Month if issues.len() > 1 => {
+                self.modal = Some(Modal::CalendarIssues { issues, selected: 0 });
+                return Ok(());
+            }
+            CalendarMode::Month => None,
+        };
+        if let Some(selected) = selected {
+            self.open_calendar_detail(selected)?;
+        }
+        Ok(())
+    }
+
+    fn open_calendar_detail(&mut self, index: usize) -> AppResult<()> {
+        let Some(display_key) = self.calendar_issues.get(index).map(|issue| issue.key.clone()) else {
+            return Ok(());
+        };
+        if self.all_stores
+            && let Some(name) = split_row_key(&display_key).0.map(str::to_owned)
+        {
+            self.focus(&name)?;
+        }
+        let key = split_row_key(&display_key).1.to_owned();
+        self.detail = Some(self.store.issue(&key, true, true)?);
+        self.detail_notes = self.notes_for_key(&key)?;
+        self.detail_scroll = 0;
+        self.detail_return = Screen::Calendar;
+        self.screen = Screen::Detail;
+        Ok(())
+    }
+
+    fn open_calendar_views(&mut self) -> AppResult<()> {
+        let projects = self.store.projects()?.projects;
+        let show_project = projects.len() > 1;
+        let mut views = Vec::new();
+        for project in projects {
+            views.extend(self.store.views(&project.key)?);
+        }
+        views.sort_by(|left, right| {
+            left.project
+                .cmp(&right.project)
+                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        self.modal = Some(Modal::CalendarViews {
+            views,
+            selected: 0,
+            show_project,
+        });
         Ok(())
     }
 
@@ -2148,6 +2373,53 @@ impl App {
                         old: views[*selected].name.clone(),
                         value: String::new(),
                     });
+                    false
+                }
+                _ => true,
+            },
+            Modal::CalendarViews { views, selected, .. } => match key {
+                Key::Char('g') => {
+                    *selected = 0;
+                    true
+                }
+                Key::Char('G') => {
+                    *selected = views.len().saturating_sub(1);
+                    true
+                }
+                Key::Up | Key::Char('k') => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                Key::Down | Key::Char('j') => {
+                    *selected = (*selected + 1).min(views.len().saturating_sub(1));
+                    true
+                }
+                Key::Enter if !views.is_empty() => {
+                    self.calendar_view = Some(views[*selected].clone());
+                    self.reload_calendar()?;
+                    false
+                }
+                _ => true,
+            },
+            Modal::CalendarIssues { issues, selected } => match key {
+                Key::Char('g') => {
+                    *selected = 0;
+                    true
+                }
+                Key::Char('G') => {
+                    *selected = issues.len().saturating_sub(1);
+                    true
+                }
+                Key::Up | Key::Char('k') => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                Key::Down | Key::Char('j') => {
+                    *selected = (*selected + 1).min(issues.len().saturating_sub(1));
+                    true
+                }
+                Key::Enter if !issues.is_empty() => {
+                    self.open_calendar_detail(issues[*selected])?;
                     false
                 }
                 _ => true,
@@ -2652,7 +2924,7 @@ impl App {
 
     fn switch_screen(&mut self, screen: Screen) -> AppResult<()> {
         // The other screens show one ledger: leaving the list leaves the view of every ledger.
-        if self.all_stores && !matches!(screen, Screen::List | Screen::Detail) {
+        if self.all_stores && !matches!(screen, Screen::List | Screen::Detail | Screen::Calendar) {
             self.set_all_stores(false)?;
         }
         self.detail = None;
@@ -2667,6 +2939,8 @@ impl App {
         } else if screen == Screen::Wbs && self.wbs_source == WbsSource::Sprint {
             self.reload_wbs_tree()?;
             self.rebuild_wbs_rows()?;
+        } else if screen == Screen::Calendar {
+            self.reload_calendar()?;
         }
         Ok(())
     }
@@ -2694,6 +2968,7 @@ impl App {
             .or_else(|| self.planning_backlog.first().map(|issue| issue.project.clone()))
             .or_else(|| self.planning_sprint.first().map(|issue| issue.project.clone()))
             .or_else(|| self.wbs_rows.first().map(|row| row.project.clone()))
+            .or_else(|| self.calendar_issues.first().map(|issue| issue.project.clone()))
             .or_else(|| {
                 self.store
                     .projects()
@@ -3924,10 +4199,13 @@ impl App {
             sort_tree(&mut self.tree, self.list_sort, &self.status_ranks);
         }
         self.rebuild_rows()?;
-        self.reload_wbs_tree()?;
-        self.rebuild_wbs_rows()?;
-        self.reload_sprints()?;
-        if self.screen == Screen::Planning || (self.screen == Screen::Detail && self.detail_return == Screen::Planning) {
+        if !self.all_stores {
+            self.reload_wbs_tree()?;
+            self.rebuild_wbs_rows()?;
+            self.reload_sprints()?;
+        }
+        self.reload_calendar()?;
+        if !self.all_stores && (self.screen == Screen::Planning || (self.screen == Screen::Detail && self.detail_return == Screen::Planning)) {
             self.reload_planning_rows()?;
             self.reload_planning_velocity()?;
         }
@@ -3946,6 +4224,49 @@ impl App {
             }
         }
         self.revision = self.combined_revision()?;
+        Ok(())
+    }
+
+    fn reload_calendar(&mut self) -> AppResult<()> {
+        const DEFAULT_QUERY: &str = "statusCategory != Done ORDER BY key ASC";
+        let selected_key = self
+            .calendar_week_indices()
+            .get(self.calendar_selected)
+            .and_then(|index| self.calendar_issues.get(*index))
+            .map(|issue| issue.key.clone());
+        let mut dated = Vec::new();
+        let mut undated = 0;
+        if self.all_stores {
+            let mut failures = Vec::new();
+            for entry in &self.ledgers.ledgers {
+                let Some(store) = self.store_named(&entry.name) else { continue };
+                match store.list_issues(DEFAULT_QUERY, None, false) {
+                    Ok(list) => append_calendar_issues(&mut dated, &mut undated, list.issues, Some(&entry.name)),
+                    Err(error) => failures.push(format!("{}: {}", entry.name, error.render(false, self.lang))),
+                }
+            }
+            if !failures.is_empty() {
+                self.status = Some(failures.join(" · "));
+            }
+        } else {
+            let query = match &self.calendar_view {
+                Some(view) => view_jql(&self.store, &view.project, &view.definition, None, self.today)?.jql,
+                None => DEFAULT_QUERY.to_owned(),
+            };
+            let list = self.store.list_issues(&query, None, false)?;
+            append_calendar_issues(&mut dated, &mut undated, list.issues, None);
+        }
+        self.calendar_issues = dated;
+        self.calendar_undated = undated;
+        let indices = self.calendar_week_indices();
+        self.calendar_selected = selected_key
+            .as_ref()
+            .and_then(|key| {
+                indices
+                    .iter()
+                    .position(|index| self.calendar_issues.get(*index).is_some_and(|issue| &issue.key == key))
+            })
+            .unwrap_or_else(|| self.calendar_selected.min(indices.len().saturating_sub(1)));
         Ok(())
     }
 
@@ -4245,6 +4566,7 @@ impl App {
             Screen::Sprint => self.sprint_rows.get(self.sprint_selected).map(|issue| (issue.key.clone(), issue.version)),
             Screen::Planning => self.planning_selected_issue().map(|issue| (issue.key.clone(), issue.version)),
             Screen::Wbs => self.wbs_rows.get(self.wbs_selected).map(|row| (row.key.clone(), row.version)),
+            Screen::Calendar => None,
             // The detail screen acts on the issue it shows. It may have been opened from the
             // sprint or WBS screen, where the issue is often not a visible row of the list.
             Screen::Detail => self.detail.as_ref().map(|issue| (issue.key.clone(), issue.version)),
@@ -4633,6 +4955,9 @@ impl App {
         self.planning_backlog.clear();
         self.planning_sprint.clear();
         self.wbs_rows.clear();
+        self.calendar_issues.clear();
+        self.calendar_undated = 0;
+        self.calendar_view = None;
         self.selected_sprint_row = None;
         self.sprint_selected_from_search = false;
         self.sprint_selected = 0;
@@ -4650,7 +4975,7 @@ impl App {
         if self.screen == Screen::Detail {
             self.screen = self.detail_return;
         }
-        if self.all_stores {
+        if self.all_stores && self.screen != Screen::Calendar {
             self.screen = Screen::List;
         }
     }
@@ -4841,6 +5166,27 @@ pub fn default_sprint_fields(today: NaiveDate) -> (String, String, String) {
     use chrono::Datelike as _;
     let end = today.checked_add_days(Days::new(6)).unwrap_or(today);
     (format!("Sprint-{}", today.iso_week().week()), today.to_string(), end.to_string())
+}
+
+fn add_calendar_days(day: NaiveDate, days: isize) -> NaiveDate {
+    let magnitude = u64::try_from(days.unsigned_abs()).unwrap_or(u64::MAX);
+    if days >= 0 {
+        day.checked_add_days(Days::new(magnitude)).unwrap_or(day)
+    } else {
+        day.checked_sub_days(Days::new(magnitude)).unwrap_or(day)
+    }
+}
+
+fn append_calendar_issues(output: &mut Vec<CalendarIssue>, undated: &mut usize, issues: Vec<ListIssue>, ledger: Option<&str>) {
+    for issue in issues {
+        let start = issue.start.as_deref().and_then(crate::viz::geometry::parse_day);
+        let due = issue.due.as_deref().and_then(crate::viz::geometry::parse_day);
+        let key = ledger.map_or_else(|| issue.key.clone(), |ledger| format!("{ledger}:{}", issue.key));
+        match CalendarIssue::from_dates(key, issue.project, issue.summary, issue.status, issue.category, start, due) {
+            Some(issue) => output.push(issue),
+            None => *undated += 1,
+        }
+    }
 }
 
 fn default_query(store: &Store) -> AppResult<String> {

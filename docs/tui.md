@@ -12,7 +12,7 @@ rs-tickets tui --graphics off
 
 `--graphics` accepts `auto` (default), `kitty`, `sixel`, `iterm2`, and `off`. WBS Gantt bars, sprint burndown charts, and epic progress are drawn as terminal images when the terminal reports an image protocol and its cell size. Headings and issue text always stay text. With `off`, or when no protocol is available, text versions are drawn instead (`▕█▏`, `◆`, `•`, `·`, and `█▓░`).
 
-The TUI has five screens, numbered in the order of the work (1 Issues, 2 Sprint, 3 Planning, 4 WBS, 5 Settings), and an issue detail view that opens from the first four.
+The TUI has six screens, numbered in the order of the work (1 Issues, 2 Sprint, 3 Planning, 4 WBS, 5 Calendar, 6 Settings), and an issue detail view that opens from the first five.
 
 ## Initial query
 
@@ -31,7 +31,7 @@ The query language is described in [Query language](query.md).
 
 ## Global keys
 
-**Keys changed from earlier versions:** the screens are renumbered (`3` Planning, `4` WBS, `5` Settings; previously `3` WBS, `4` Settings, `5` Planning); the WBS period moves with `[` / `]` instead of `←` / `→`, which now fold and open like `h` / `l`; notes open with `O` on the detail view too (`o` no longer does); and the list saves a view with `V` instead of `S`.
+**Keys changed from earlier versions:** Calendar is now `5`, and Settings has moved from `5` to `6`. The other screens were previously renumbered (`3` Planning and `4` WBS; before that, `3` WBS, `4` Settings, and `5` Planning); the WBS period moves with `[` / `]` instead of `←` / `→`, which now fold and open like `h` / `l`; notes open with `O` on the detail view too (`o` no longer does); and the list saves a view with `V` instead of `S`.
 
 The TUI only uses keys every keyboard has: letters, arrows, `Enter`, `Esc`, `Tab`, `Shift+Tab`, `Backspace`, and `Ctrl`+letter. No function, `PageUp`/`PageDown`, or `Home`/`End` keys are needed.
 
@@ -39,8 +39,8 @@ These work on every screen, the detail view included, when no dialog is open.
 
 | Key | Action |
 |---|---|
-| `1` `2` `3` `4` `5` | Show Issues, Sprint, Planning, WBS, or Settings |
-| `Tab` / `Shift+Tab` | Next / previous screen (Issues → Sprint → Planning → WBS → Settings → Issues) |
+| `1` `2` `3` `4` `5` `6` | Show Issues, Sprint, Planning, WBS, Calendar, or Settings |
+| `Tab` / `Shift+Tab` | Next / previous screen (Issues → Sprint → Planning → WBS → Calendar → Settings → Issues) |
 | `L` | Choose a ledger, or the view of every ledger (see [Ledgers](#ledgers)) |
 | `A` | Show the issues of every ledger, or return to the current ledger |
 | `u` | Confirm and undo the newest undoable operation (not in the view of every ledger) |
@@ -50,7 +50,7 @@ These work on every screen, the detail view included, when no dialog is open.
 
 Leaving the detail view with a number or `Tab` does not come back to it. In every dialog, `Esc` cancels.
 
-**Tab row.** The top line always shows the five screens, with the current one in bold and underlined (Issues while the details are open). At its right are the issue count and, in a [ledger](#ledgers), the ledger shown (`All ledgers` in the view of every ledger); a single file shows no name. On a narrow terminal the `Tab switch` hint goes first, then the count, then the program name and some of the room between the tabs; the ledger name stays as long as anything on the right does.
+**Tab row.** The top line always shows the six screens, with the current one in bold and underlined (Issues while the details are open). At its right are the issue count and, in a [ledger](#ledgers), the ledger shown (`All ledgers` in the view of every ledger); a single file shows no name. On a narrow terminal the `Tab switch` hint goes first, then the count, then the program name and some of the room between the tabs; the ledger name stays as long as anything on the right does.
 
 **Footer.** Below the status line, two lines list the keys of the screen in groups; when the terminal is too narrow, pairs at the end of the groups are left out first (`…` marks it). The last line has the shared keys to itself, so that the two never take room from each other: `Tab`, `L`, `A`, `u` (left out in the view of every ledger), `r`, `?`, and `q` (`q back` on the detail view). On a narrow terminal it uses shorter words, then the keys alone (`Tab L A u r ? q`). On a terminal under 20 lines, the keys of the screen take one line.
 
@@ -69,7 +69,7 @@ The same keys move on every screen and in every dialog that lists choices.
 | `Ctrl+d` / `Ctrl+u` | Half a page down / up (half the rows shown) |
 | `Enter` | Show the details of the selected issue |
 | `Esc` | Go back from the details; on Issues, leave a search, or else clear the filter; on Planning, clear the filter; otherwise nothing |
-| `←` `→`, `h` `l` | The arrows always mean the same as `h` / `l`: on Issues and WBS fold / open (or select the parent); on Planning switch tables |
+| `←` `→`, `h` `l` | The arrows always mean the same as `h` / `l`: on Issues and WBS fold / open (or select the parent); on Planning switch tables; on Calendar move one day |
 
 Pressing `u` opens a confirmation dialog with the operation summary and affected issue count. Press `y` to undo or `n`/`Esc` to cancel. The screen reloads after success and keeps the current cursor position. A conflict or a non-undoable state is shown in the status line.
 
@@ -141,7 +141,7 @@ The header shows `View: <name>` beside the Query/Filter/Sort lines while the rec
 
 ## Detail view
 
-`Enter` on the Issues, Sprint, or WBS screen opens the details of an issue: fields, links, the Markdown description, comments, and history.
+`Enter` on the Issues, Sprint, Planning, WBS, or Calendar screen opens the details of an issue: fields, links, the Markdown description, comments, and history.
 
 | Key | Action |
 |---|---|
@@ -149,7 +149,7 @@ The header shows `View: <name>` beside the Query/Filter/Sort lines while the rec
 | `g` / `G` | Scroll to the top / end |
 | `Ctrl+d` / `Ctrl+u` | Scroll half a page down / up |
 | `←`, `h`, `Esc`, `q` | Return to the screen the view was opened from |
-| `1`–`5`, `Tab`, `Shift+Tab` | Go to another screen |
+| `1`–`6`, `Tab`, `Shift+Tab` | Go to another screen |
 | `e` | Edit the description in the editor |
 | `c` | Write a comment in the editor |
 | `p` | Open the properties window |
@@ -234,6 +234,31 @@ The WBS screen shows issues as a numbered work breakdown (1, 1.1, 1.1.1) next to
 
 With the issue-query source, the WBS uses the query of the Issues screen without its filter and sort settings. With the sprint source, it shows the issues of the selected sprint and aligns the calendar window with the sprint's dates.
 
+## Calendar screen
+
+The Calendar screen is read-only. By default it shows every unfinished issue in the displayed ledger, across all projects. An issue is omitted only when both its start and due dates are missing; the heading reports the omitted count as `N undated issues`. When one date is missing, the issue occupies the other date only. If the start is after the due date, it occupies the due date only.
+
+The default month view starts weeks on Monday and includes the complete Monday-to-Sunday weeks that contain the month. A Monday-to-Sunday heading appears above the grid. Each week has a date row followed by as many issue lanes as the remaining terminal height permits. A band covers the days from start through due; `‹` and `›` show continuation from or into another week. Before assigning the first free lane, bands are ordered deterministically by full duration (shortest first), due date, start date, and natural key order (project name and numeric issue number). A hidden band adds to the `+N` count on every date it overlaps. Today is emphasized, the selected date is reversed, days outside the month are dimmed, overdue unfinished bands are red, completed bands are dimmed, and other band colors follow status categories used on the Issues screen.
+
+Press `m` for the week view. It keeps the selected date and shows its Monday-to-Sunday week, with one issue per row in the same deterministic order. In the view of every ledger, the ledger name precedes the project and numeric issue number in the natural-key tie-breaker. The selected row stays visible when the list scrolls.
+
+| Key | Month view | Week view |
+|---|---|---|
+| `←` / `→`, `h` / `l` | Previous / next day; crossing a month changes the displayed month | Previous / next day; crossing a week changes the displayed week |
+| `↑` / `↓`, `k` / `j` | Previous / next week | Previous / next issue row |
+| `g` / `G` | First / last day of the month | First / last issue row |
+| `Ctrl+u` / `Ctrl+d` | Move by half a page of weeks | Move by half a page of issue rows |
+| `[` / `]` | Previous / next month | Previous / next week |
+| `t` | Return to today | Return to today |
+| `m` | Switch to week view | Switch to month view |
+| `v` | Choose a saved view | Choose a saved view |
+| `Esc` | Remove the selected view | Remove the selected view |
+| `Enter` | Open the only issue on the selected date, or choose one when several overlap | Open the selected row's issue |
+
+Saved views are listed from every project in the ledger. With several projects, choices are labeled `PROJECT: name`. Applying one uses the same query construction as the Issues screen, including its completed, backlog, filter, and sort settings. `Esc` restores the default unfinished-all-projects view. The heading shows the month or week range, `Month` or `Week`, the view name (or `All incomplete`), and the undated count.
+
+Calendar also works in the view of every ledger. Keys are displayed as `ledger:KEY`; saved views are unavailable there and the status line reports the same unavailable message as other unsupported operations.
+
 ## Settings screen
 
 | Key | Action |
@@ -265,12 +290,12 @@ When [ledgers](sync.md) are registered, the TUI opens the ledger chosen as for a
 
 **Switching (`L`).** A list of the registered ledgers, the default marked `(default)` and the shown one `*`, followed by "All ledgers". `↑` `↓` select and `Enter` opens. The ledger opens with its own `[tui] default_jql` or default query, and the filters, sort, and view of the previous ledger are reset.
 
-**Every ledger (`A`).** The Issues screen lists the unfinished issues of every ledger as a tree, with keys such as `work:TASK-12`. In this view:
+**Every ledger (`A`).** The Issues screen lists the unfinished issues of every ledger as a tree, and Calendar shows them as bands, with keys such as `work:TASK-12`. In this view:
 
 - `x` shows or hides completed issues, and `Z` opens every branch.
 - `Enter`, `s`, `d`, `m`, and `O` act on the selected issue in its own ledger, so changes are written there.
 - Query, filter, sort, saved views, backlog, creating issues, and `u` are not available; the status line says so. Press `A` again to leave the view.
-- Moving to the Sprint, Planning, WBS, or Settings screen leaves the view, since those screens show one ledger.
+- Moving to the Sprint, Planning, WBS, or Settings screen leaves the view, since those screens show one ledger. Calendar remains available.
 
 **Sync.** Writes from the TUI are committed and start a background sync, as on the command line, and creating an issue or sprint fetches first. The TUI also starts a background sync of the ledgers it shows when it opens and then every `[sync] tui_fetch_minutes` (5 minutes by default; `0` turns the periodic sync off). When a sync imports something, the revision check below reloads the screen. See [Synchronization](sync.md#synchronization).
 
@@ -286,7 +311,7 @@ All writes use the same operations as the CLI, record the actor `tui`, and pass 
 
 ## Sprint planning
 
-Open Planning with `3` (previously `5`), or press `P` on the Sprint screen. Tab order is Issues → Sprint → Planning → WBS → Settings. The left table contains incomplete, unarchived level-zero Backlog issues which are not in an active or future sprint. The right table contains every issue in the selected active or future sprint, including dimmed completed issues.
+Open Planning with `3` (previously `5`), or press `P` on the Sprint screen. Tab order is Issues → Sprint → Planning → WBS → Calendar → Settings. The left table contains incomplete, unarchived level-zero Backlog issues which are not in an active or future sprint. The right table contains every issue in the selected active or future sprint, including dimmed completed issues.
 
 Use `[`/`]` to select a sprint, `h`/`l` or the arrow keys to change tables, `j`/`k`, `g`/`G`, and `Ctrl+d`/`Ctrl+u` to move, and Space to mark multiple rows. `>` moves marked Backlog issues into the sprint and `<` returns marked incomplete sprint issues to the Backlog. Each batch is one undoable operation. `p` edits points, `o` cycles Backlog ordering, `/` filters by key or summary (`Esc` clears the filter), `N` creates a sprint, and Enter opens details. The summary shows planned and completed points, the average velocity of the latest three closed sprints, load, and unestimated count. Up to six closed-sprint velocity rows are shown when space permits.
 
