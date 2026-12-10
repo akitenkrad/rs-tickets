@@ -646,12 +646,13 @@ rs-tickets config set <KEY> <VALUE>
 rs-tickets config unset <KEY>
 ```
 
-The keys are `snapshot.path`, `sync.auto`, `sync.tui_fetch_minutes`, and `sync.create_fetch_timeout_ms`; the `sync.*` keys exist only in a ledger. In a ledger, they are written to its `local/config.toml`. See [`rs-tickets config`](configuration.md#rs-tickets-config).
+The keys are `snapshot.path`, `sync.auto`, `sync.tui_fetch_minutes`, `sync.create_fetch_timeout_ms`, and `tui.footer`. The `sync.*` keys exist only in a ledger. Ledger-specific keys are written to its `local/config.toml`; `tui.footer` is written to the data directory's `config.toml`. See [`rs-tickets config`](configuration.md#rs-tickets-config).
 
 ```sh
 rs-tickets config set snapshot.path ~/dashboard/rs-tickets.snapshot.json
 rs-tickets --store work config set sync.auto false
 rs-tickets config get sync.tui_fetch_minutes
+rs-tickets config set tui.footer compact
 ```
 
 ## Sprint velocity

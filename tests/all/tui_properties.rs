@@ -522,6 +522,7 @@ fn p_does_not_open_properties_from_list() {
 fn property_footer_and_help_are_localized_in_english_and_japanese() {
     for (lang, footer, help) in [(Lang::En, "properties", "p properties"), (Lang::Ja, "プロパティ", "p プロパティ")] {
         let mut fixture = fixture(lang);
+        super::support::show_full_footer(&mut fixture.app);
         let detail = render_at_width(&fixture.app, 180);
         assert!(detail.contains(footer), "{detail}");
         fixture.app.handle_key(Key::Char('?')).unwrap();

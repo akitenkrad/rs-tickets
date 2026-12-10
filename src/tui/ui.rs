@@ -25,9 +25,12 @@ const DUE_WIDTH: usize = 11;
 const PROGRESS_IMAGE_COLUMNS: u16 = 10;
 
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
-    // The status line, the keys of the screen (one line on a short terminal, else two), and the
-    // shared keys.
-    let footer_height = if frame.area().height < 20 { 3 } else { 4 };
+    let footer_height = match app.footer_mode() {
+        crate::config::FooterMode::Full if frame.area().height < 20 => 3,
+        crate::config::FooterMode::Full => 4,
+        crate::config::FooterMode::Compact => 2,
+        crate::config::FooterMode::Hidden => 1,
+    };
     let header_height = if app.screen() == Screen::List && app.list_summary().is_some() {
         3
     } else {
@@ -367,12 +370,18 @@ fn draw_settings(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let vault_name = obsidian.vault_name.as_deref().unwrap_or("-");
     let vault_path = obsidian.vault_path.as_deref().unwrap_or("-");
     let frontmatter_keys = obsidian.frontmatter_keys.join(", ");
+    let footer = match app.footer_mode() {
+        crate::config::FooterMode::Full => labels.footer_full,
+        crate::config::FooterMode::Compact => labels.footer_compact,
+        crate::config::FooterMode::Hidden => labels.footer_hidden,
+    };
     let (vault_name_label, vault_path_label, keys_label) = match app.lang {
         Lang::En => ("Vault name", "Vault path", "Frontmatter keys"),
         Lang::Ja => ("Vault 名", "Vault パス", "frontmatter キー"),
     };
     let items = [
         (labels.editor, choice.command.as_str(), source),
+        (labels.key_guide, footer, ""),
         (vault_name_label, vault_name, ""),
         (vault_path_label, vault_path, ""),
         (keys_label, frontmatter_keys.as_str(), ""),
@@ -1302,47 +1311,155 @@ fn markdown_line(line: &str) -> Line<'static> {
 
 fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let labels = i18n::tui_labels(app.lang);
-    let mut help = screen_help_groups(app, &labels).to_vec();
-    help.resize(4, ("", &[]));
-    let status = app.status_message().unwrap_or("");
     let width = usize::from(area.width);
-    let mut lines = vec![match app.sync_status_line() {
-        // A ledger: the sync state at the right of the status line (05 §7.4).
-        Some(sync) => {
-            let sync_width = unicode_width::UnicodeWidthStr::width(sync.as_str()).min(width);
-            let status = truncate_to_width(status, width.saturating_sub(sync_width + 1));
-            let status_width = unicode_width::UnicodeWidthStr::width(status.as_str());
-            let gap = width.saturating_sub(status_width + sync_width);
-            Line::from(vec![
-                Span::styled(status, Style::new().fg(Color::Yellow)),
-                Span::raw(" ".repeat(gap)),
-                Span::styled(truncate_to_width(&sync, width), Style::new().fg(Color::Cyan)),
-            ])
+    let hidden = app.footer_mode() == crate::config::FooterMode::Hidden;
+    let mut lines = vec![status_line(app, width, hidden)];
+    match app.footer_mode() {
+        crate::config::FooterMode::Full => {
+            let mut help = screen_help_groups(app, &labels).to_vec();
+            help.resize(4, ("", &[]));
+            if area.height < 4 {
+                lines.push(compact_key_help_line(&help, width));
+            } else {
+                lines.extend(grouped_key_help_lines(&help, width));
+            }
+            lines.push(shared_key_line(app, &labels, width));
         }
-        None => Line::styled(truncate_to_width(status, width), Style::new().fg(Color::Yellow)),
-    }];
-    // The keys of the screen take one or two lines; the shared keys have the last line to
-    // themselves, so that neither takes room from the other.
-    if area.height < 4 {
-        lines.push(compact_key_help_line(&help, width));
-    } else {
-        lines.extend(grouped_key_help_lines(&help, width));
+        crate::config::FooterMode::Compact => lines.push(compact_footer_line(app, &labels, width)),
+        crate::config::FooterMode::Hidden => {}
     }
-    lines.push(shared_key_line(app, &labels, width));
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn status_line(app: &App, width: usize, hidden_hint: bool) -> Line<'static> {
+    let status = app.status_message().unwrap_or("");
+    let hint = hidden_hint.then_some("? F");
+    let sync = app.sync_status_line();
+    let hint_width = hint.map_or(0, unicode_width::UnicodeWidthStr::width);
+    let sync_width = sync
+        .as_deref()
+        .map_or(0, unicode_width::UnicodeWidthStr::width)
+        .min(width.saturating_sub(hint_width + usize::from(hint.is_some())));
+    let right_width = hint_width + sync_width + usize::from(hint.is_some() && sync_width > 0);
+    let status = truncate_to_width(status, width.saturating_sub(right_width + usize::from(right_width > 0)));
+    let status_width = unicode_width::UnicodeWidthStr::width(status.as_str());
+    let gap = width.saturating_sub(status_width + right_width);
+    let mut spans = vec![Span::styled(status, Style::new().fg(Color::Yellow)), Span::raw(" ".repeat(gap))];
+    if let Some(hint) = hint {
+        spans.push(Span::styled(hint, Style::new().fg(Color::DarkGray)));
+    }
+    if let Some(sync) = sync.filter(|_| sync_width > 0) {
+        if hint.is_some() {
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(truncate_to_width(&sync, sync_width), Style::new().fg(Color::Cyan)));
+    }
+    Line::from(spans)
+}
+
+fn compact_screen_pairs(app: &App, labels: &i18n::TuiLabels) -> &'static [i18n::KeyHelpPair] {
+    match app.screen() {
+        Screen::List => labels.list_compact,
+        Screen::Detail => labels.detail_compact,
+        Screen::Sprint => labels.sprint_compact,
+        Screen::Planning => labels.planning_compact,
+        Screen::Wbs => labels.wbs_compact,
+        Screen::Calendar => labels.calendar_compact,
+        Screen::Settings => labels.settings_compact,
+    }
+}
+
+fn compact_footer_line(app: &App, labels: &i18n::TuiLabels, width: usize) -> Line<'static> {
+    let screen = compact_screen_pairs(app, labels);
+    let shared = labels.compact_shared;
+    let full_width = |screen_count: usize| {
+        let pair_count = screen_count + shared.len();
+        screen
+            .iter()
+            .take(screen_count)
+            .chain(shared.iter())
+            .map(|pair| key_help_pair_width(*pair))
+            .sum::<usize>()
+            + pair_count.saturating_sub(1) * 2
+            + usize::from(screen_count < screen.len()) * 3
+    };
+    let mut visible = screen.len();
+    while visible > 1 && full_width(visible) > width {
+        visible -= 1;
+    }
+    if full_width(visible) <= width {
+        let mut spans = Vec::new();
+        for pair in screen.iter().take(visible).chain(shared.iter()).copied() {
+            if !spans.is_empty() {
+                spans.push(Span::raw("  "));
+            }
+            spans.extend(key_help_pair_spans(pair));
+            if visible < screen.len() && pair == screen[visible.saturating_sub(1)] {
+                spans.push(Span::styled("  …", Style::new().fg(Color::DarkGray)));
+            }
+        }
+        return Line::from(spans);
+    }
+
+    let mut keys = screen
+        .iter()
+        .map(|(key, _)| *key)
+        .chain(shared.iter().map(|(key, _)| *key))
+        .collect::<Vec<_>>();
+    let keys_width =
+        |keys: &[&str]| keys.iter().map(|key| unicode_width::UnicodeWidthStr::width(*key) + 2).sum::<usize>() + keys.len().saturating_sub(1);
+    while keys_width(&keys) > width && keys.len() > 2 {
+        let removable = keys.len().saturating_sub(shared.len());
+        if removable > 0 {
+            keys.remove(removable - 1);
+        } else if let Some(tab) = keys.iter().position(|key| *key == "Tab") {
+            keys.remove(tab);
+        } else {
+            break;
+        }
+    }
+    let mut spans = Vec::new();
+    for key in keys {
+        if !spans.is_empty() {
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(
+            format!(" {key} "),
+            Style::new().fg(Color::Gray).add_modifier(Modifier::REVERSED | Modifier::BOLD),
+        ));
+    }
+    Line::from(spans)
 }
 
 /// The line of the keys every screen shares. Narrower terminals get shorter words, then the
 /// keys alone; the line never leaves a key out while the keys alone fit.
 fn shared_key_line(app: &App, labels: &i18n::TuiLabels, width: usize) -> Line<'static> {
     let heading_style = Style::new().fg(Color::DarkGray).add_modifier(Modifier::BOLD);
-    let full = shared_pairs(app, labels, labels.shared_help);
-    let short = shared_pairs(app, labels, labels.shared_help_short);
+    let with_toggle = |mut pairs: Vec<i18n::KeyHelpPair>, toggle: i18n::KeyHelpPair| {
+        // How to fold the footer, beside the help.
+        let at = pairs.iter().position(|(key, _)| *key == "?").map_or(pairs.len(), |index| index + 1);
+        pairs.insert(at, toggle);
+        pairs
+    };
+    let full = with_toggle(shared_pairs(app, labels, labels.shared_help), labels.footer_toggle);
+    let short = with_toggle(shared_pairs(app, labels, labels.shared_help_short), labels.footer_toggle_short);
+    // `F` gives way before the words do: `?` lists it in any case.
+    let full_without_toggle = shared_pairs(app, labels, labels.shared_help);
+    let short_without_toggle = shared_pairs(app, labels, labels.shared_help_short);
     let pairs_width =
         |pairs: &[i18n::KeyHelpPair]| pairs.iter().map(|pair| key_help_pair_width(*pair)).sum::<usize>() + pairs.len().saturating_sub(1) * 2;
     let heading = format!("{} ", labels.shared_heading);
     let heading_width = unicode_width::UnicodeWidthStr::width(heading.as_str());
-    for (with_heading, pairs) in [(true, &full), (false, &full), (true, &short), (false, &short)] {
+    for (with_heading, pairs) in [
+        (true, &full),
+        (false, &full),
+        (true, &short),
+        (false, &short),
+        (true, &full_without_toggle),
+        (false, &full_without_toggle),
+        (true, &short_without_toggle),
+        (false, &short_without_toggle),
+    ] {
         let needed = pairs_width(pairs) + if with_heading { heading_width } else { 0 };
         if needed <= width {
             let mut spans = Vec::new();
@@ -1985,6 +2102,23 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             ],
             4,
         ),
+        Modal::FooterSetting { selected } => {
+            let values = [labels.footer_full, labels.footer_compact, labels.footer_hidden];
+            let mut lines = values
+                .into_iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    let line = Line::raw(format!("{} {value}", if index == *selected { ">" } else { " " }));
+                    if index == *selected {
+                        line.style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+                    } else {
+                        line
+                    }
+                })
+                .collect::<Vec<_>>();
+            lines.push(Line::styled(labels.footer_setting_hint, Style::new().fg(Color::DarkGray)));
+            (labels.key_guide, lines, 6)
+        }
         Modal::ObsidianSetting { field, value } => (
             match (lang, field) {
                 (Lang::En, ObsidianSettingField::VaultName) => "Vault name",
@@ -2382,6 +2516,7 @@ fn help_modal_lines(app: &App, labels: &i18n::TuiLabels, width: usize) -> Vec<Li
             .into_iter()
             .filter(|(key, _)| !matches!(*key, "Tab" | "L" | "A")),
     );
+    shared.push(labels.footer_toggle);
     let common: [HelpGroup<'_>; 2] = [(labels.movement_heading, movement), (labels.shared_heading, &shared)];
     let heading_width = screen
         .iter()

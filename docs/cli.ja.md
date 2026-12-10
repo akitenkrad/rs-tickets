@@ -646,12 +646,13 @@ rs-tickets config set <KEY> <VALUE>
 rs-tickets config unset <KEY>
 ```
 
-キーは `snapshot.path`，`sync.auto`，`sync.tui_fetch_minutes`，`sync.create_fetch_timeout_ms` です．`sync.*` は台帳にだけあります．台帳では，その `local/config.toml` に書きます．[`rs-tickets config`](configuration.ja.md#rs-tickets-config) を参照してください．
+キーは `snapshot.path`，`sync.auto`，`sync.tui_fetch_minutes`，`sync.create_fetch_timeout_ms`，`tui.footer` です．`sync.*` は台帳にだけあります．台帳固有のキーはその `local/config.toml` に書き，`tui.footer` はデータディレクトリの `config.toml` に書きます．[`rs-tickets config`](configuration.ja.md#rs-tickets-config) を参照してください．
 
 ```sh
 rs-tickets config set snapshot.path ~/dashboard/rs-tickets.snapshot.json
 rs-tickets --store work config set sync.auto false
 rs-tickets config get sync.tui_fetch_minutes
+rs-tickets config set tui.footer compact
 ```
 
 ## スプリント velocity

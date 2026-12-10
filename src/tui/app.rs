@@ -533,6 +533,9 @@ pub(crate) enum Modal {
     EditorSetting {
         value: String,
     },
+    FooterSetting {
+        selected: usize,
+    },
     ObsidianSetting {
         field: ObsidianSettingField,
         value: String,
@@ -730,6 +733,7 @@ pub struct App {
     editor: Box<dyn Editor>,
     editor_environment: EditorEnvironment,
     settings_selected: usize,
+    footer_mode: config::FooterMode,
     full_redraw: bool,
     sprints: Vec<SprintData>,
     navigable_sprint_rows: Vec<i64>,
@@ -845,7 +849,8 @@ impl App {
         editor.set_database(database);
         let mut store = Store::open(database)?;
         store.set_names(ledgers.names(ledgers.current.as_deref()));
-        let query = match jql.or(config::load(database)?.tui.default_jql) {
+        let loaded_config = config::load(database)?;
+        let query = match jql.or(loaded_config.tui.default_jql.clone()) {
             Some(query) => query,
             None => default_query(&store)?,
         };
@@ -884,13 +889,17 @@ impl App {
             page_rows: Cell::new(DEFAULT_PAGE_ROWS),
             search_previous: None,
             modal: None,
-            status: None,
+            status: loaded_config.tui.invalid_footer.as_deref().map(|value| match lang {
+                Lang::En => format!("Unknown key guide setting {value:?}; using 1 line"),
+                Lang::Ja => format!("案内の設定値 {value:?} は不明です．1 行を使います"),
+            }),
             quit: false,
             revision,
             last_revision_check: Instant::now(),
             editor,
             editor_environment,
             settings_selected: 0,
+            footer_mode: loaded_config.tui.footer,
             full_redraw: false,
             sprints: Vec::new(),
             navigable_sprint_rows: Vec::new(),
@@ -980,6 +989,10 @@ impl App {
             return self.handle_modal(key);
         }
         match key {
+            Key::Char('F') => {
+                self.toggle_footer();
+                return Ok(());
+            }
             Key::Char('L') => {
                 self.open_ledger_choice();
                 return Ok(());
@@ -1321,7 +1334,11 @@ impl App {
     }
 
     pub(crate) fn config_path(&self) -> PathBuf {
-        config::path(&self.database)
+        config::shared_path(&self.database).unwrap_or_else(|_| config::path(&self.database))
+    }
+
+    pub(crate) fn footer_mode(&self) -> config::FooterMode {
+        self.footer_mode
     }
 
     pub(crate) fn settings_selected(&self) -> usize {
@@ -1913,7 +1930,7 @@ impl App {
     }
 
     fn handle_settings_key(&mut self, key: Key) -> AppResult<()> {
-        const SETTING_COUNT: usize = 4;
+        const SETTING_COUNT: usize = 5;
         if let Some(step) = self.movement(key) {
             self.settings_selected = moved(self.settings_selected, step, SETTING_COUNT);
             return Ok(());
@@ -1925,11 +1942,18 @@ impl App {
                     0 => Modal::EditorSetting {
                         value: loaded.tui.editor.unwrap_or_default(),
                     },
-                    1 => Modal::ObsidianSetting {
+                    1 => Modal::FooterSetting {
+                        selected: match self.footer_mode {
+                            config::FooterMode::Full => 0,
+                            config::FooterMode::Compact => 1,
+                            config::FooterMode::Hidden => 2,
+                        },
+                    },
+                    2 => Modal::ObsidianSetting {
                         field: ObsidianSettingField::VaultName,
                         value: loaded.obsidian.vault_name.unwrap_or_default(),
                     },
-                    2 => Modal::ObsidianSetting {
+                    3 => Modal::ObsidianSetting {
                         field: ObsidianSettingField::VaultPath,
                         value: loaded.obsidian.vault_path.unwrap_or_default(),
                     },
@@ -2543,6 +2567,22 @@ impl App {
                 Key::Enter => !self.save_editor_setting(value)?,
                 _ => true,
             },
+            Modal::FooterSetting { selected } => match key {
+                Key::Up | Key::Char('k') => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                Key::Down | Key::Char('j') => {
+                    *selected = (*selected + 1).min(2);
+                    true
+                }
+                Key::Enter => {
+                    let mode = [config::FooterMode::Full, config::FooterMode::Compact, config::FooterMode::Hidden][*selected];
+                    self.set_footer_mode(mode);
+                    false
+                }
+                _ => true,
+            },
             Modal::ObsidianSetting { field, value } => match key {
                 Key::Backspace => {
                     value.pop();
@@ -2959,6 +2999,32 @@ impl App {
         config::save(&self.database, &loaded)?;
         self.status = Some(i18n::tui_labels(self.lang).settings_saved.to_owned());
         Ok(true)
+    }
+
+    fn toggle_footer(&mut self) {
+        self.set_footer_mode(self.footer_mode.next());
+    }
+
+    fn set_footer_mode(&mut self, mode: config::FooterMode) {
+        self.footer_mode = mode;
+        let labels = i18n::tui_labels(self.lang);
+        let name = match mode {
+            config::FooterMode::Full => labels.footer_full,
+            config::FooterMode::Compact => labels.footer_compact,
+            config::FooterMode::Hidden => labels.footer_hidden,
+        };
+        self.status = Some(match self.lang {
+            Lang::En => format!("Guide: {name}"),
+            Lang::Ja => format!("案内: {name}"),
+        });
+        let saved = config::load(&self.database).and_then(|mut loaded| {
+            loaded.tui.footer = mode;
+            loaded.tui.invalid_footer = None;
+            config::save(&self.database, &loaded)
+        });
+        if let Err(error) = saved {
+            self.report_error(&error);
+        }
     }
 
     fn current_project(&self) -> AppResult<String> {

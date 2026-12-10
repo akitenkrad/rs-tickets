@@ -216,9 +216,9 @@ fn the_details_switch_screens_with_numbers_tab_and_shift_tab() {
 fn g_and_shift_g_and_half_pages_move_on_the_list() {
     let (_temp, mut app) = fixture(Lang::En);
     let screen = render(&app, 110, 28);
-    // 28 rows: the header (2), the column heading (1) and the footer (4) leave 21 rows.
+    // 28 rows: the header (2), the column heading (1) and the compact footer (2) leave 23 rows.
     assert!(screen.contains("Task number 00"), "{screen}");
-    let visible = 21;
+    let visible = 23;
     assert_eq!(app.cursor(), 0);
     press(&mut app, &[Key::Ctrl('d')]);
     assert_eq!(app.cursor(), visible / 2);
@@ -238,7 +238,7 @@ fn g_and_shift_g_and_half_pages_move_on_the_list() {
 
 #[test]
 fn g_and_shift_g_and_half_pages_move_on_every_screen() {
-    for (screen_key, rows) in [('2', SPRINT_ISSUES), ('3', ISSUES - SPRINT_ISSUES), ('4', ISSUES), ('6', 4)] {
+    for (screen_key, rows) in [('2', SPRINT_ISSUES), ('3', ISSUES - SPRINT_ISSUES), ('4', ISSUES), ('6', 5)] {
         let (_temp, mut app) = fixture(Lang::En);
         press(&mut app, &[Key::Char(screen_key)]);
         render(&app, 110, 28);
@@ -466,6 +466,7 @@ fn the_tab_row_stays_on_one_line_on_a_narrow_terminal() {
 #[test]
 fn every_footer_offers_the_shared_keys_and_drops_undo_in_the_view_of_every_ledger() {
     let (_temp, mut app) = ledger_fixture(Lang::En);
+    super::support::show_full_footer(&mut app);
     for keys in [
         vec![],
         vec![Key::Char('2')],
@@ -493,6 +494,7 @@ fn every_footer_offers_the_shared_keys_and_drops_undo_in_the_view_of_every_ledge
 #[test]
 fn q_on_the_details_footer_says_back() {
     let (_temp, mut app) = fixture(Lang::En);
+    super::support::show_full_footer(&mut app);
     press(&mut app, &[Key::Enter]);
     let footer = footer(&render(&app, 240, 28));
     assert!(footer.contains(" q  back"), "{footer}");
@@ -527,6 +529,7 @@ fn the_shared_keys_have_a_line_of_their_own_at_80_and_110_columns() {
     for lang in [Lang::En, Lang::Ja] {
         for width in [80, 110] {
             let (_temp, mut app) = fixture(lang);
+            super::support::show_full_footer(&mut app);
             for keys in [vec![], vec![Key::Char('4')]] {
                 press(&mut app, &keys);
                 let screen = render(&app, width, 28);

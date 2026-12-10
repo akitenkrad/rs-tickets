@@ -37,6 +37,7 @@ rs-tickets/
 [tui]
 default_jql = "project = DEMO AND statusCategory != Done ORDER BY due ASC"
 editor = "code -w"
+footer = "compact"
 
 [snapshot]
 path = "/home/me/dashboard/rs-tickets.snapshot.json"
@@ -52,13 +53,14 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 |---|---|---|---|
 | `tui.default_jql` | 文字列 | `--jql` を省いた `tui` の最初の検索条件 | 最初のプロジェクトの未完了課題 |
 | `tui.editor` | 文字列 | TUI で説明とコメントを書くエディタ | [エディタ](#エディタ)を参照 |
+| `tui.footer` | `full`，`compact`，`hidden` のいずれか | TUI のキー案内の段階 | `compact` |
 | `snapshot.path` | 文字列 | `--out` を省いた `snapshot` と，書き込みごとの自動スナップショット | 自動スナップショットなし |
 | `backup.mirrors` | 文字列の配列 | `backup` が作る追加の写し | ミラーなし |
 | `render.font` | 文字列 | `render` の PNG に描く文字 | 下記の OS 別候補で最初に使えるもの |
 
 `snapshot.path`，`backup.mirrors`，`render.font` の相対パスは，`config.toml` のディレクトリではなく，コマンドを実行したときのカレントディレクトリを基準に解決されます．絶対パスで書いてください．
 
-ファイルはコマンドのたびに読むため，読み直しの操作はありません．プログラム自身が設定を書き込むのは，TUI の設定画面（`tui.editor`）と [`rs-tickets config`](#rs-tickets-config) だけです．これらの書き込みでは，コメント・書式・未知の節を保ちます．
+ファイルはコマンドのたびに読むため，読み直しの操作はありません．プログラム自身が設定を書き込むのは，TUI の設定画面（`tui.editor` と `tui.footer`），`F` キー（`tui.footer`），[`rs-tickets config`](#rs-tickets-config) です．これらの書き込みでは，コメント・書式・未知の節を保ちます．
 
 ## 台帳の設定
 
@@ -99,12 +101,15 @@ rs-tickets config unset <KEY>
 | `sync.auto` | `true` または `false` | 台帳の `local/config.toml`（台帳のみ） |
 | `sync.tui_fetch_minutes` | 0 以上の整数 | 台帳の `local/config.toml`（台帳のみ） |
 | `sync.create_fetch_timeout_ms` | 0 以上の整数 | 台帳の `local/config.toml`（台帳のみ） |
+| `tui.footer` | `full`，`compact`，`hidden` のいずれか | データディレクトリの `config.toml`，または単一ファイルの隣の `config.toml` |
 
 どのサブコマンドも，キー・値・ファイルを表示します（例: `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`）．設定されていないキーは `(not set)`（`--lang ja` では `（未設定）`，JSON では `null`．`rs-tickets.config/v1`）と表示し，既定値が使われます．`unset` はキーを削除します．`tui.editor` や `backup.mirrors` などほかのキーは，ファイルを直接編集します．単一ファイルで `sync.*` を指定するとエラーです．台帳はほかのコマンドと同じように選ぶので，`rs-tickets --store work config set sync.auto false` は台帳 `work` の設定を変えます．
 
 ### tui
 
 `default_jql` は TUI が最初に使う検索条件です．優先順は，`tui --jql`，`default_jql`，`project = <最初のプロジェクト> AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC` の順です．[検索言語](query.ja.md)を参照してください．
+
+`footer` はキー案内の段階を保存します．設定が無い場合や値が不明な場合は `compact` を使い，不明な値は TUI の状態行で知らせます．`F` を押すか，設定画面の «キー案内» を変えるか，`config set tui.footer VALUE` を実行すると，共通の設定ファイルへすぐ書きます．
 
 ### エディタ
 
@@ -117,7 +122,7 @@ TUI は `e`（説明）と `c`（コメント）で外部エディタを開き�
 
 コマンドは空白でプログラムと引数に分け，一時 Markdown ファイルのパスを最後に加えます．たとえば `code -w` は `code -w /tmp/rs-tickets-editor-….md` として実行します．引用符は解釈しません．エディタは終了コード0で終わる必要があります．戻ったときにファイルが変わっていなければ「変更なし」とみなし，何も書きません．一時ファイルはモード 0600 で作り，終わったら削除します．
 
-TUI の設定画面（`4`）で `[tui] editor` を編集できます．既存のパスでも `PATH` 上でも見つからないプログラムは受け付けません．空にするとキーを削除します．
+TUI の設定画面（`6`）で `[tui] editor` を編集できます．既存のパスでも `PATH` 上でも見つからないプログラムは受け付けません．空にするとキーを削除します．
 
 ### snapshot
 

@@ -332,7 +332,8 @@ fn header_keeps_all_tabs_at_eighty_columns() {
 
 #[test]
 fn footer_styles_keys_and_descriptions_separately() {
-    let (_temp, app) = fixture_with_lang(Lang::En);
+    let (_temp, mut app) = fixture_with_lang(Lang::En);
+    super::support::show_full_footer(&mut app);
     let width = 110;
     let height = 28;
     let buffer = draw(&app, width, height);
@@ -350,7 +351,8 @@ fn footer_styles_keys_and_descriptions_separately() {
 
 #[test]
 fn narrow_footer_omits_whole_pairs_and_keeps_help() {
-    let (_temp, app) = fixture_with_lang(Lang::En);
+    let (_temp, mut app) = fixture_with_lang(Lang::En);
+    super::support::show_full_footer(&mut app);
     let width = 24;
     let height = 14;
     let buffer = draw(&app, width, height);
@@ -363,7 +365,8 @@ fn narrow_footer_omits_whole_pairs_and_keeps_help() {
 #[test]
 fn wide_list_footer_includes_saved_view_actions() {
     for (lang, views, save_view) in [(Lang::En, "views", "save view"), (Lang::Ja, "ビュー", "ビュー保存")] {
-        let (_temp, app) = fixture_with_lang(lang);
+        let (_temp, mut app) = fixture_with_lang(lang);
+        super::support::show_full_footer(&mut app);
         let width = 240;
         let height = 28;
         let footer = footer_text(&draw(&app, width, height), width, height);
@@ -375,6 +378,7 @@ fn wide_list_footer_includes_saved_view_actions() {
 #[test]
 fn wide_sprint_footer_uses_two_aligned_grouped_rows_with_all_pairs() {
     let (_temp, mut app) = fixture();
+    super::support::show_full_footer(&mut app);
     app.handle_key(Key::Char('2')).unwrap();
     let width = 160;
     let height = 28;
@@ -418,6 +422,7 @@ fn wide_sprint_footer_uses_two_aligned_grouped_rows_with_all_pairs() {
 #[test]
 fn eighty_column_footer_keeps_each_group_lead_help_and_omission_marks() {
     let (_temp, mut app) = fixture();
+    super::support::show_full_footer(&mut app);
     app.handle_key(Key::Char('2')).unwrap();
     let width = 80;
     let height = 24;
@@ -452,7 +457,8 @@ fn eighty_column_footer_keeps_each_group_lead_help_and_omission_marks() {
 
 #[test]
 fn short_terminal_uses_the_single_line_footer_fallback() {
-    let (_temp, app) = fixture_with_lang(Lang::En);
+    let (_temp, mut app) = fixture_with_lang(Lang::En);
+    super::support::show_full_footer(&mut app);
     let width = 80;
     let height = 18;
     let buffer = draw(&app, width, height);
@@ -505,6 +511,7 @@ fn every_screen_footer_uses_its_localized_group_headings() {
     for lang in [Lang::En, Lang::Ja] {
         for (keys, english, japanese) in cases {
             let (_temp, mut app) = fixture_with_lang(lang);
+            super::support::show_full_footer(&mut app);
             for key in *keys {
                 app.handle_key(*key).unwrap();
             }
@@ -843,6 +850,7 @@ fn every_modal_keeps_its_right_border_at_110_and_80_cells() {
 #[test]
 fn footer_headings_are_padded_and_pairs_line_up_across_rows() {
     let (_temp, mut app) = fixture_with_lang(Lang::En);
+    super::support::show_full_footer(&mut app);
     app.handle_key(Key::Char('2')).unwrap();
     let (width, height) = (160, 28);
     let buffer = draw(&app, width, height);

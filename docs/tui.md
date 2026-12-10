@@ -46,17 +46,18 @@ These work on every screen, the detail view included, when no dialog is open.
 | `u` | Confirm and undo the newest undoable operation (not in the view of every ledger) |
 | `r` | Reload now |
 | `?` | Show the keys of the current screen; `Esc` or `q` closes it |
+| `F` | Cycle the key guide through full, one line, and hidden |
 | `q` | Quit; on the detail view, go back |
 
 Leaving the detail view with a number or `Tab` does not come back to it. In every dialog, `Esc` cancels.
 
 **Tab row.** The top line always shows the six screens, with the current one in bold and underlined (Issues while the details are open). At its right are the issue count and, in a [ledger](#ledgers), the ledger shown (`All ledgers` in the view of every ledger); a single file shows no name. On a narrow terminal the `Tab switch` hint goes first, then the count, then the program name and some of the room between the tabs; the ledger name stays as long as anything on the right does.
 
-**Footer.** Below the status line, two lines list the keys of the screen in groups; when the terminal is too narrow, pairs at the end of the groups are left out first (`…` marks it). The last line has the shared keys to itself, so that the two never take room from each other: `Tab`, `L`, `A`, `u` (left out in the view of every ledger), `r`, `?`, and `q` (`q back` on the detail view). On a narrow terminal it uses shorter words, then the keys alone (`Tab L A u r ? q`). On a terminal under 20 lines, the keys of the screen take one line.
+**Footer.** The key guide has three levels, cycled with `F` and saved as `[tui] footer`. The default, `compact`, uses one line for the main keys of the current screen followed by `Tab screen`, `? help`, and `F guide`. It drops trailing screen keys and adds `…` when space is short, keeping at least one, then uses keys without words on narrower terminals. `full` uses the grouped two-line screen guide and separate shared-key line from earlier versions, which adds `F` after `?` when it fits (on a narrow terminal `F` gives way before the words do); on a terminal under 20 lines, its screen keys take one line. `hidden` leaves only the status line, with a dim `? F` reminder at the right. The full `?` help is unchanged at every level.
 
 **Errors.** When a key fails, or the periodic refresh does, the error is shown in the status line and the TUI stays open. The next key clears it.
 
-**Help (`?`).** Shows only the current screen: every key group of its footer, then the movement keys, then the shared keys.
+**Help (`?`).** Shows only the current screen: every full key group, then the movement keys, then the shared keys, including `F toggle guide`.
 
 ### Movement
 
@@ -266,7 +267,7 @@ Calendar also works in the view of every ledger. Keys are displayed as `ledger:K
 | `↑` `↓`, `k` `j`, `g` `G` | Select a setting |
 | `Enter`, `e` | Change the selected setting |
 
-One setting is the editor command, stored as `[tui] editor` in `config.toml`. Type the command and press `Enter`. A program that is neither an existing path nor on `PATH` is refused; an empty value removes the setting, so that `VISUAL`, `EDITOR`, or `vi` is used. See [Configuration](configuration.md#editor).
+The key-guide setting chooses Full, 1 line, or Hidden and saves `[tui] footer` immediately. The editor command is stored as `[tui] editor`: type it and press `Enter`. A program that is neither an existing path nor on `PATH` is refused; an empty value removes the setting, so that `VISUAL`, `EDITOR`, or `vi` is used. See [Configuration](configuration.md#tui).
 
 ## PNG export
 

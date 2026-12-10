@@ -614,6 +614,7 @@ fn wbs_heading_names_issue_and_sprint_sources_in_both_languages() {
 #[test]
 fn wbs_footer_shows_source_and_only_offers_done_for_sprint_source() {
     let (_temp, _db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
+    super::support::show_full_footer(&mut app);
     app.handle_key(Key::Char('4')).unwrap();
     let issues = render_at(&app, 110, 28);
     let issues_footer = issues.lines().rev().nth(1).unwrap();
@@ -1025,6 +1026,7 @@ fn wbs_footer_and_help_describe_fold_keys_in_both_languages() {
         (Lang::En, "Space  fold", "Space fold", "←→/hl fold/open", "z/Z fold/open all"),
     ] {
         let (_temp, _db, mut app) = folding_fixture(lang);
+        super::support::show_full_footer(&mut app);
         app.handle_key(Key::Char('4')).unwrap();
         let screen = render_at(&app, 110, 28);
         assert!(screen.lines().rev().take(3).any(|line| line.contains(footer)), "{screen}");

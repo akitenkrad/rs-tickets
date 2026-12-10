@@ -288,6 +288,7 @@ fn list_and_detail_footer_and_help_include_the_new_keys() {
     drop(store);
 
     let mut app = open_app(&db, "project = MYTASK", Lang::En);
+    super::support::show_full_footer(&mut app);
     let list = render(&app, 160, 28);
     assert!(list.contains("m  sprint") && list.contains("b  Backlog"), "{list}");
     app.handle_key(Key::Char('?')).unwrap();

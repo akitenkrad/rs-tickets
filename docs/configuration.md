@@ -37,6 +37,7 @@ All keys are optional:
 [tui]
 default_jql = "project = DEMO AND statusCategory != Done ORDER BY due ASC"
 editor = "code -w"
+footer = "compact"
 
 [snapshot]
 path = "/home/me/dashboard/rs-tickets.snapshot.json"
@@ -52,13 +53,14 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 |---|---|---|---|
 | `tui.default_jql` | string | Initial query of `tui` when `--jql` is not given | The first project's unfinished issues |
 | `tui.editor` | string | Editor for descriptions and comments in the TUI | See [Editor](#editor) |
+| `tui.footer` | `full`, `compact`, or `hidden` | TUI key-guide level | `compact` |
 | `snapshot.path` | string | `snapshot` without `--out`, and the automatic snapshot after each write | No automatic snapshot |
 | `backup.mirrors` | array of strings | Extra copies made by `backup` | No mirrors |
 | `render.font` | string | Text in `render` PNG files | First usable platform candidate listed below |
 
 Relative paths in `snapshot.path`, `backup.mirrors`, and `render.font` are resolved against the current working directory of the command, not the directory of `config.toml`. Use absolute paths.
 
-The file is read on every command; there is nothing to reload. The program writes settings only from the TUI's settings screen (`tui.editor`) and from [`rs-tickets config`](#rs-tickets-config). These writes keep comments, formatting, and unknown sections.
+The file is read on every command; there is nothing to reload. The program writes settings only from the TUI's settings screen (`tui.editor` and `tui.footer`), the `F` key (`tui.footer`), and [`rs-tickets config`](#rs-tickets-config). These writes keep comments, formatting, and unknown sections.
 
 ## Configuration of a ledger
 
@@ -99,12 +101,15 @@ rs-tickets config unset <KEY>
 | `sync.auto` | `true` or `false` | the ledger's `local/config.toml` (ledgers only) |
 | `sync.tui_fetch_minutes` | a whole number, 0 or more | the ledger's `local/config.toml` (ledgers only) |
 | `sync.create_fetch_timeout_ms` | a whole number, 0 or more | the ledger's `local/config.toml` (ledgers only) |
+| `tui.footer` | `full`, `compact`, or `hidden` | the data directory's `config.toml`, or the `config.toml` beside a single file |
 
 Every command prints the key, its value, and the file, for example `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`. A key that is not set is shown as `(not set)` (`null` in JSON, `rs-tickets.config/v1`); its default then applies. `unset` removes the key. Other keys, such as `tui.editor` or `backup.mirrors`, are edited in the file itself. A `sync.*` key on a single file is an error. The ledger is chosen as for any other command, so `rs-tickets --store work config set sync.auto false` changes the ledger `work`.
 
 ### tui
 
 `default_jql` is the query the TUI starts with. The order is: `tui --jql`, then `default_jql`, then `project = <first project> AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC`. See [Query language](query.md).
+
+`footer` stores the key-guide level. A missing or unknown value uses `compact`; the TUI reports an unknown value in its status line. Pressing `F`, changing Key guide on the Settings screen, or `config set tui.footer VALUE` writes the shared configuration immediately.
 
 ### Editor
 
@@ -117,7 +122,7 @@ The TUI opens an external editor for `e` (description) and `c` (comment). The co
 
 The command is split on whitespace into a program and its arguments, and the path of a temporary Markdown file is appended, so `code -w` runs `code -w /tmp/rs-tickets-editor-….md`. Quotes are not interpreted. The editor must exit with status 0; when it returns, an unchanged file means "no change" and nothing is written. The temporary file is created with mode 0600 and removed afterwards.
 
-The settings screen of the TUI (`4`) edits `[tui] editor`. It refuses a program that is neither an existing path nor found on `PATH`; an empty value removes the key.
+The settings screen of the TUI (`6`) edits `[tui] editor`. It refuses a program that is neither an existing path nor found on `PATH`; an empty value removes the key.
 
 ### snapshot
 

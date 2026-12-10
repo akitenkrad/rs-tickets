@@ -30,10 +30,47 @@ pub struct SnapshotConfig {
     pub path: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FooterMode {
+    Full,
+    #[default]
+    Compact,
+    Hidden,
+}
+
+impl FooterMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Compact => "compact",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "full" => Some(Self::Full),
+            "compact" => Some(Self::Compact),
+            "hidden" => Some(Self::Hidden),
+            _ => None,
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Full => Self::Compact,
+            Self::Compact => Self::Hidden,
+            Self::Hidden => Self::Full,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TuiConfig {
     pub default_jql: Option<String>,
     pub editor: Option<String>,
+    pub footer: FooterMode,
+    pub invalid_footer: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -169,6 +206,19 @@ fn load_file(path: &Path) -> AppResult<Config> {
                 .ok_or_else(|| AppError::Invalid(format!("invalid {}: tui.editor must be a string", path.display())))?,
         ),
     };
+    let (footer, invalid_footer) = match tui.and_then(|table| table.get("footer")) {
+        None => (FooterMode::Compact, None),
+        Some(item) => {
+            let text = item
+                .as_value()
+                .and_then(Value::as_str)
+                .ok_or_else(|| AppError::Invalid(format!("invalid {}: tui.footer must be a string", path.display())))?;
+            match FooterMode::parse(text) {
+                Some(footer) => (footer, None),
+                None => (FooterMode::Compact, Some(text.to_owned())),
+            }
+        }
+    };
     let render = table(&document, "render", &path)?;
     let font = match render.and_then(|table| table.get("font")) {
         None => None,
@@ -189,7 +239,12 @@ fn load_file(path: &Path) -> AppResult<Config> {
     Ok(Config {
         backup: BackupConfig { mirrors },
         snapshot: SnapshotConfig { path: snapshot_path },
-        tui: TuiConfig { default_jql, editor },
+        tui: TuiConfig {
+            default_jql,
+            editor,
+            footer,
+            invalid_footer,
+        },
         render: RenderConfig { font },
         obsidian: ObsidianConfig {
             vault_name,
@@ -255,6 +310,7 @@ fn save_file(path: &Path, config: &Config, sections: Sections) -> AppResult<()> 
             }
         }
     }
+    replace_preserving_decor(table_key_mut(&mut document, "tui", "footer", &path)?, value(config.tui.footer.as_str()));
     match &config.render.font {
         Some(font) => replace_preserving_decor(table_key_mut(&mut document, "render", "font", &path)?, value(font)),
         None => {

@@ -1,5 +1,5 @@
-//! `config get / set / unset`: the settings of the configuration file of the current ledger
-//! (`<ledger>/local/config.toml`, 05 §9.6) or of a single file (`config.toml` beside it).
+//! `config get / set / unset`: ledger-local settings in `<ledger>/local/config.toml`, shared
+//! settings in the data directory, or settings beside a single database (05 §9.6).
 
 use std::path::{Path, PathBuf};
 
@@ -19,14 +19,16 @@ enum Kind {
     Text,
     Bool,
     Count,
+    Footer,
 }
 
-/// The settings `config` reads and writes: (section, key, kind, only in a ledger).
-const SETTINGS: [(&str, &str, Kind, bool); 4] = [
-    ("snapshot", "path", Kind::Text, false),
-    ("sync", "auto", Kind::Bool, true),
-    ("sync", "tui_fetch_minutes", Kind::Count, true),
-    ("sync", "create_fetch_timeout_ms", Kind::Count, true),
+/// The settings `config` reads and writes: (section, key, kind, only in a ledger, shared file).
+const SETTINGS: [(&str, &str, Kind, bool, bool); 5] = [
+    ("snapshot", "path", Kind::Text, false, false),
+    ("sync", "auto", Kind::Bool, true, false),
+    ("sync", "tui_fetch_minutes", Kind::Count, true, false),
+    ("sync", "create_fetch_timeout_ms", Kind::Count, true, false),
+    ("tui", "footer", Kind::Footer, false, true),
 ];
 
 #[derive(Serialize)]
@@ -44,8 +46,12 @@ pub fn config(database: &Path, command: &ConfigCommand, json: bool, lang: Lang) 
         ConfigCommand::Set { key, value } => (key, Some(Some(value.as_str()))),
         ConfigCommand::Unset { key } => (key, Some(None)),
     };
-    let (section, name, kind) = setting(database, key)?;
-    let file = config::path(database);
+    let (section, name, kind, shared) = setting(database, key)?;
+    let file = if shared {
+        config::shared_path(database)?
+    } else {
+        config::path(database)
+    };
     let mut document = read(&file)?;
     if let Some(change) = change {
         match change {
@@ -99,26 +105,26 @@ pub fn config(database: &Path, command: &ConfigCommand, json: bool, lang: Lang) 
     Ok(format!("{key} = {shown}  ({})", file.display()))
 }
 
-fn setting(database: &Path, key: &str) -> AppResult<(&'static str, &'static str, Kind)> {
+fn setting(database: &Path, key: &str) -> AppResult<(&'static str, &'static str, Kind, bool)> {
     let known = SETTINGS
         .iter()
-        .find(|(section, name, _, _)| format!("{section}.{name}") == key)
+        .find(|(section, name, _, _, _)| format!("{section}.{name}") == key)
         .ok_or_else(|| {
             let names = SETTINGS
                 .iter()
-                .map(|(section, name, _, _)| format!("{section}.{name}"))
+                .map(|(section, name, _, _, _)| format!("{section}.{name}"))
                 .collect::<Vec<_>>()
                 .join(", ");
             AppError::Invalid(format!("unknown setting {key}: use one of {names}"))
         })?;
-    let (section, name, kind, ledger_only) = *known;
+    let (section, name, kind, ledger_only, shared) = *known;
     if ledger_only && ledger::root_of_database(database).is_none() {
         return Err(AppError::Invalid(format!(
             "{key} is a setting of a ledger; {} is a single file that does not sync",
             database.display()
         )));
     }
-    Ok((section, name, kind))
+    Ok((section, name, kind, shared))
 }
 
 fn read(file: &Path) -> AppResult<toml_edit::DocumentMut> {
@@ -144,5 +150,9 @@ fn parse(kind: Kind, key: &str, text: &str) -> AppResult<toml_edit::Item> {
             .parse::<u32>()
             .map(|number| toml_edit::value(i64::from(number)))
             .map_err(|_| AppError::Invalid(format!("{key} must be a whole number of 0 or more"))),
+        Kind::Footer => match text {
+            "full" | "compact" | "hidden" => Ok(toml_edit::value(text)),
+            _ => Err(AppError::Invalid(format!("{key} must be full, compact, or hidden"))),
+        },
     }
 }
