@@ -58,13 +58,13 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> std::io::R
             match event::read()? {
                 Event::Key(event) if event.kind == KeyEventKind::Press => {
                     if let Some(key) = map_key(event) {
-                        app.handle_key(key).map_err(std::io::Error::other)?;
+                        app.handle_key_or_report(key);
                     }
                 }
                 _ => {}
             }
         }
-        app.refresh_if_due(Instant::now()).map_err(std::io::Error::other)?;
+        app.refresh_or_report(Instant::now());
     }
     Ok(())
 }

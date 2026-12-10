@@ -54,6 +54,8 @@ Leaving the detail view with a number or `Tab` does not come back to it. In ever
 
 **Footer.** Below the status line, two lines list the keys of the screen in groups; when the terminal is too narrow, pairs at the end of the groups are left out first (`…` marks it). The last line has the shared keys to itself, so that the two never take room from each other: `Tab`, `L`, `A`, `u` (left out in the view of every ledger), `r`, `?`, and `q` (`q back` on the detail view). On a narrow terminal it uses shorter words, then the keys alone (`Tab L A u r ? q`). On a terminal under 20 lines, the keys of the screen take one line.
 
+**Errors.** When a key fails, or the periodic refresh does, the error is shown in the status line and the TUI stays open. The next key clears it.
+
 **Help (`?`).** Shows only the current screen: every key group of its footer, then the movement keys, then the shared keys.
 
 ### Movement

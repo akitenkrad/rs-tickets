@@ -924,6 +924,25 @@ impl App {
         Ok(app)
     }
 
+    /// Handles `key` and shows an error in the status line instead of returning it: a failed
+    /// key must not close the TUI.
+    pub fn handle_key_or_report(&mut self, key: Key) {
+        if let Err(error) = self.handle_key(key) {
+            self.report_error(&error);
+        }
+    }
+
+    /// Runs the periodic refresh and shows an error in the status line instead of returning it.
+    pub fn refresh_or_report(&mut self, now: Instant) {
+        if let Err(error) = self.refresh_if_due(now) {
+            self.report_error(&error);
+        }
+    }
+
+    fn report_error(&mut self, error: &AppError) {
+        self.status = Some(error.render(false, self.lang));
+    }
+
     pub fn handle_key(&mut self, key: Key) -> AppResult<()> {
         self.status = None;
         if self.modal.is_some() {

@@ -535,3 +535,21 @@ fn the_shared_keys_have_a_line_of_their_own_at_80_and_110_columns() {
         }
     }
 }
+
+#[test]
+fn a_failing_key_shows_the_error_in_the_status_line_and_keeps_the_tui_open() {
+    let (temp, mut app) = ledger_fixture(Lang::En);
+    // The work ledger cannot be opened: switching to it fails.
+    std::fs::write(temp.path().join("work.db"), b"not a database, only some bytes that sqlite rejects").unwrap();
+    app.handle_key_or_report(Key::Char('L'));
+    app.handle_key_or_report(Key::Char('j'));
+    app.handle_key_or_report(Key::Enter);
+    assert_eq!(app.current_store(), Some("personal"));
+    let status = app.status_message().expect("the error is in the status line").to_owned();
+    assert!(status.contains("not a database"), "{status}");
+    assert!(!app.should_quit());
+    // The TUI goes on: the next key works and clears the error.
+    app.handle_key_or_report(Key::Char('j'));
+    assert_eq!(app.status_message(), None);
+    assert!(render(&app, 110, 30).contains("personal"));
+}
