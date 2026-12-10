@@ -202,7 +202,7 @@ fn write_sync_meta(connection: &Connection, ledger_id: &str, offsets: &BTreeMap<
 /// Opens the database of a ledger: migrates it, checks that it belongs to this ledger, and applies
 /// every complete group of every replica's log that it does not have yet (including a group of
 /// its own that was logged but not committed).
-pub(crate) fn open_database(path: &Path, root: &Path) -> AppResult<(Connection, LedgerSink)> {
+pub(crate) fn open_database(path: &Path, root: &Path) -> AppResult<(Connection, LedgerSink, usize)> {
     if std::env::var_os("RS_TICKETS_OPLOG").is_some() {
         return Err(AppError::Invalid(format!(
             "RS_TICKETS_OPLOG cannot be used with the ledger at {}: its log is ops/",
@@ -233,8 +233,8 @@ pub(crate) fn open_database(path: &Path, root: &Path) -> AppResult<(Connection, 
             )));
         }
     }
-    catch_up(&mut connection, root, &info.ledger_id)?;
-    Ok((connection, LedgerSink::new(&root.join("ops"))))
+    let applied = catch_up(&mut connection, root, &info.ledger_id)?;
+    Ok((connection, LedgerSink::new(&root.join("ops")), applied))
 }
 
 /// Every log file of the ledger as (`<replica>/<file>`, path), replica directories and files in
@@ -278,25 +278,34 @@ fn read_new_groups(root: &Path, offsets: &Offsets) -> AppResult<(Vec<Vec<Op>>, O
     Ok((groups, ends))
 }
 
-fn catch_up(connection: &mut Connection, root: &Path, ledger_id: &str) -> AppResult<()> {
+/// [`catch_up`] for an open ledger database.
+pub(crate) fn catch_up_root(connection: &mut Connection, root: &Path) -> AppResult<usize> {
+    let info = read_ledger(root)?;
+    catch_up(connection, root, &info.ledger_id)
+}
+
+/// Applies the groups of the log the database does not have yet. Returns how many it applied.
+fn catch_up(connection: &mut Connection, root: &Path, ledger_id: &str) -> AppResult<usize> {
     let meta = read_sync_meta(connection)?;
     let (groups, ends) = read_new_groups(root, &meta.offsets)?;
     if groups.is_empty() && ends == meta.offsets {
-        return Ok(());
+        return Ok(0);
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut applied = 0;
     for group in &groups {
         // Applied groups (this replica's own writes, or groups another process applied meanwhile)
         // are skipped; the applier also skips every applied operation by itself.
         if !super::oplog::is_applied_group(&transaction, group)? {
             super::sync_applier::apply_group(&transaction, group)?;
+            applied += 1;
         }
     }
     let mut offsets = read_sync_meta(&transaction)?.offsets;
     offsets.extend(ends);
     write_sync_meta(&transaction, ledger_id, &offsets)?;
     transaction.commit()?;
-    Ok(())
+    Ok(applied)
 }
 
 // --- building a database from the log ----------------------------------------------------
@@ -560,12 +569,28 @@ pub struct InitReport {
     /// The source as it was (after migration) against one rebuilt from the genesis alone: what
     /// turning it into a ledger changed, sync bookkeeping (clocks, tags) included.
     pub source_changes: StateComparison,
+    pub git: GitInitReport,
     pub seconds: f64,
 }
 
-/// `store init <name> [--from <db>]`.
-pub fn init(name: &str, from: Option<&Path>, actor: &str) -> AppResult<InitReport> {
+/// What `store init` did with git (05 §9.1, P3).
+#[derive(Debug, Default, Serialize)]
+pub struct GitInitReport {
+    /// Whether the ledger directory is a git repository with the first commit.
+    pub repository: bool,
+    pub remote: Option<String>,
+    /// Whether the first commit reached the remote. A failed push does not fail `store init`: the
+    /// next sync pushes again.
+    pub pushed: bool,
+    pub warning: Option<String>,
+}
+
+/// `store init <name> [--from <db>] [--remote <url>]`.
+pub fn init(name: &str, from: Option<&Path>, remote: Option<&str>, actor: &str) -> AppResult<InitReport> {
     validate_name(name)?;
+    if remote.is_some() && !crate::git::available() {
+        return Err(AppError::Invalid("git was not found: a ledger with --remote needs git".to_owned()));
+    }
     let started = Instant::now();
     let data = super::paths::default_data_dir()?;
     let stores = data.join(STORES_FILE);
@@ -582,7 +607,7 @@ pub fn init(name: &str, from: Option<&Path>, actor: &str) -> AppResult<InitRepor
         return Err(AppError::NotFound(format!("database {}", from.display())));
     }
     fs::create_dir_all(&root)?;
-    let result = init_in(&root, name, from, actor, &stores, started);
+    let result = init_in(&root, name, from, remote, actor, &stores, started);
     if result.is_err() {
         let _ = fs::remove_dir_all(&root);
         // `stores/` itself goes too when this was its only ledger (remove_dir keeps a non-empty one).
@@ -593,7 +618,15 @@ pub fn init(name: &str, from: Option<&Path>, actor: &str) -> AppResult<InitRepor
     result
 }
 
-fn init_in(root: &Path, name: &str, from: Option<&Path>, actor: &str, stores: &Path, started: Instant) -> AppResult<InitReport> {
+fn init_in(
+    root: &Path,
+    name: &str,
+    from: Option<&Path>,
+    remote: Option<&str>,
+    actor: &str,
+    stores: &Path,
+    started: Instant,
+) -> AppResult<InitReport> {
     let mut generator = MonotonicUlidGenerator::new();
     let ledger_id = EntityUid::generate(&mut generator).to_string();
     fs::create_dir_all(root.join("ops"))?;
@@ -641,7 +674,8 @@ fn init_in(root: &Path, name: &str, from: Option<&Path>, actor: &str, stores: &P
         file.write_all(&bytes)?;
         file.sync_all()?;
     }
-    fs::File::open(&directory)?.sync_all()?;
+    crate::sync::write_replica_info(&directory, replica)?;
+    sync_directory(&directory)?;
     let genesis_bytes = bytes.len() as u64;
     let operations = groups.iter().map(Vec::len).sum();
 
@@ -734,6 +768,7 @@ fn init_in(root: &Path, name: &str, from: Option<&Path>, actor: &str, stores: &P
     remove_database_files(&check)?;
     let (comparison, source_changes) = result?;
     drop(connection);
+    let git = init_git(root, name, remote, &replica.to_string())?;
     register_store(stores, name, root)?;
     Ok(InitReport {
         schema: "rs-tickets.store-init/v1",
@@ -750,8 +785,120 @@ fn init_in(root: &Path, name: &str, from: Option<&Path>, actor: &str, stores: &P
         },
         comparison,
         source_changes,
+        git,
         seconds: started.elapsed().as_secs_f64(),
     })
+}
+
+/// Directories cannot be opened for `sync_all` on Windows; there the rename and create are
+/// durable enough through the file's own `sync_all`.
+fn sync_directory(directory: &Path) -> AppResult<()> {
+    #[cfg(unix)]
+    fs::File::open(directory)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = directory;
+    Ok(())
+}
+
+/// Makes the new ledger directory a git repository on `main` with everything but `local/` in the
+/// first commit, and pushes it to `remote` when one is given. Without git the ledger is still
+/// created (it then does not sync) and a warning is returned.
+fn init_git(root: &Path, name: &str, remote: Option<&str>, replica: &str) -> AppResult<GitInitReport> {
+    if !crate::git::available() {
+        return Ok(GitInitReport {
+            warning: Some("git was not found: the ledger is not a git repository and does not sync".to_owned()),
+            ..GitInitReport::default()
+        });
+    }
+    let repo = crate::git::Repo::new(root).with_identity(replica);
+    repo.check(&["init", "-q"])?;
+    repo.check(&["symbolic-ref", "HEAD", "refs/heads/main"])?;
+    repo.check(&["add", "-A"])?;
+    repo.check(&["commit", "-q", "--no-verify", "-m", &format!("Create ledger {name}")])?;
+    let mut report = GitInitReport {
+        repository: true,
+        ..GitInitReport::default()
+    };
+    if let Some(remote) = remote {
+        repo.check(&["remote", "add", "origin", remote])?;
+        report.remote = Some(remote.to_owned());
+        match repo.run(&["push", "-q", "-u", "origin", "main"])? {
+            Ok(_) => {
+                report.pushed = true;
+                super::git_sync::record_success(root, "pushed the new ledger");
+            }
+            Err(failure) => {
+                let message = failure.message();
+                super::git_sync::record_failure(root, &message);
+                report.warning = Some(format!("the first push failed; the next sync pushes again: {message}"));
+            }
+        }
+    }
+    Ok(report)
+}
+
+// --- store clone --------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct CloneReport {
+    pub schema: &'static str,
+    pub name: String,
+    pub path: String,
+    pub url: String,
+    pub ledger_id: String,
+    pub groups: usize,
+    pub operations: usize,
+    pub seconds: f64,
+}
+
+/// `store clone <name> <url>` (05 §9.1): clones the ledger's repository into
+/// `<data>/stores/<name>`, builds `local/tickets.db` from the whole log, and registers it. This
+/// machine's replica id is created by its first write in the ledger. A failure removes what was
+/// made.
+pub fn clone(name: &str, url: &str) -> AppResult<CloneReport> {
+    validate_name(name)?;
+    let started = Instant::now();
+    if !crate::git::available() {
+        return Err(AppError::Invalid("git was not found: store clone needs git".to_owned()));
+    }
+    let data = super::paths::default_data_dir()?;
+    let stores = data.join(STORES_FILE);
+    if registered_path(&read_stores(&stores)?, name).is_some() {
+        return Err(AppError::Invalid(format!("ledger {name} already exists in {}", stores.display())));
+    }
+    let root = data.join("stores").join(name);
+    if root.exists() {
+        return Err(AppError::Invalid(format!("ledger directory {} already exists", root.display())));
+    }
+    fs::create_dir_all(data.join("stores"))?;
+    let result = (|| -> AppResult<CloneReport> {
+        crate::git::Repo::clone_into(url, "main", &root)??;
+        let info = read_ledger(&root)?;
+        fs::create_dir_all(root.join("local"))?;
+        let rebuilt = rebuild(&root)?;
+        fail_on_unapplied(
+            &Connection::open_with_flags(database_of(&root), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?,
+            "building the database from the cloned log",
+        )?;
+        register_store(&stores, name, &root)?;
+        Ok(CloneReport {
+            schema: "rs-tickets.store-clone/v1",
+            name: name.to_owned(),
+            path: root.display().to_string(),
+            url: url.to_owned(),
+            ledger_id: info.ledger_id,
+            groups: rebuilt.groups,
+            operations: rebuilt.operations,
+            seconds: started.elapsed().as_secs_f64(),
+        })
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&root);
+        if let Some(parent) = root.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+    result
 }
 
 // --- sync verify / rebuild ----------------------------------------------------------------
@@ -814,6 +961,9 @@ pub struct RebuildReport {
 pub fn rebuild(root: &Path) -> AppResult<RebuildReport> {
     let started = Instant::now();
     let info = read_ledger(root)?;
+    // A sync must not apply groups to the database while it is being replaced.
+    let _lock = super::git_sync::SyncLock::acquire(root)?
+        .ok_or_else(|| AppError::Invalid(format!("another sync of ledger {} is running; try again when it has finished", info.name)))?;
     let database = database_of(root);
     let local = root.join("local");
     let stamp = stamp()?;

@@ -112,7 +112,7 @@ pub enum Command {
     Render(RenderArgs),
     /// Manage ledgers (synchronized stores).
     Store(StoreArgs),
-    /// Check or rebuild a ledger's database from its operation log.
+    /// Synchronize a ledger through git, or check or rebuild its database from its operation log.
     Sync(SyncArgs),
 }
 
@@ -131,17 +131,35 @@ pub enum StoreCommand {
         /// Existing database whose whole state becomes the ledger's genesis.
         #[arg(long)]
         from: Option<PathBuf>,
+        /// git remote (for example a private GitHub repository) to push the ledger to.
+        #[arg(long)]
+        remote: Option<String>,
+    },
+    /// Clone an existing ledger from its git remote and build its database.
+    Clone {
+        /// Ledger name: [a-z][a-z0-9-]*.
+        name: String,
+        /// git URL of the ledger's repository.
+        url: String,
     },
 }
 
+/// Without a subcommand, `sync` synchronizes the ledger with its remote: commit, fetch, merge,
+/// apply, push.
 #[derive(Debug, Args)]
 pub struct SyncArgs {
     #[command(subcommand)]
-    pub command: SyncCommand,
+    pub command: Option<SyncCommand>,
+
+    /// Run as the background sync started by a write (prints nothing).
+    #[arg(long, hide = true)]
+    pub background: bool,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum SyncCommand {
+    /// Show unpushed commits, the last success and failure, and the known replicas.
+    Status,
     /// Rebuild a temporary database from the operation log and compare it with the local one.
     Verify,
     /// Replace the local database with one rebuilt from the operation log.

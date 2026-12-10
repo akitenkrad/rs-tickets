@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::io::{self, Write as _};
 use std::process::ExitCode;
 
@@ -7,7 +8,7 @@ use rs_tickets::cli::{Cli, Command, StoreCommand, SyncCommand};
 use rs_tickets::commands;
 use rs_tickets::error::{AppError, AppResult};
 use rs_tickets::i18n::Lang;
-use rs_tickets::store::{Store, paths};
+use rs_tickets::store::{Store, git_sync, ledger, paths};
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -60,36 +61,83 @@ fn requested_output() -> (bool, Lang) {
 
 fn execute(cli: Cli) -> AppResult<ExitCode> {
     if let Command::Store(arguments) = &cli.command {
-        let StoreCommand::Init { name, from } = &arguments.command;
-        let output = commands::store_init(name, from.as_deref(), &cli.actor, cli.json, cli.lang)?;
+        let output = match &arguments.command {
+            StoreCommand::Init { name, from, remote } => {
+                commands::store_init(name, from.as_deref(), remote.as_deref(), &cli.actor, cli.json, cli.lang)?
+            }
+            StoreCommand::Clone { name, url } => commands::store_clone(name, url, cli.json, cli.lang)?,
+        };
         return print(&output);
     }
     let path = paths::resolve_database(cli.db.as_deref(), cli.store.as_deref())?;
+    if let Command::Sync(arguments) = &cli.command {
+        match arguments.command {
+            None if arguments.background => {
+                // The outcome is in local/sync.log and sync-state.json; nobody reads the output.
+                let _ = git_sync::sync(&path);
+                return Ok(ExitCode::SUCCESS);
+            }
+            None => {
+                let report = git_sync::sync(&path)?;
+                return print(&commands::sync_report(&report, cli.json, cli.lang)?);
+            }
+            Some(SyncCommand::Rebuild) => {
+                // The database being replaced is not opened through the store: it may be broken.
+                let output = commands::sync_rebuild(&path, cli.json, cli.lang)?;
+                return print(&output);
+            }
+            Some(SyncCommand::Verify | SyncCommand::Status) => {}
+        }
+    } else if !matches!(cli.command, Command::Tui(_))
+        && let Some(root) = ledger::root_of_database(&path)
+        && let Some(failure) = git_sync::current_failure(&root)
+    {
+        eprintln!("{}", rs_tickets::i18n::sync_failing_warning(cli.lang, &failure.at, &failure.message));
+    }
     if let Command::Tui(arguments) = &cli.command {
         rs_tickets::tui::run(&path, arguments.jql.clone(), arguments.graphics, cli.lang)?;
         return Ok(ExitCode::SUCCESS);
     }
-    if let Command::Sync(arguments) = &cli.command
-        && matches!(arguments.command, SyncCommand::Rebuild)
-    {
-        // The database being replaced is not opened through the store: it may be broken.
-        let output = commands::sync_rebuild(&path, cli.json, cli.lang)?;
-        return print(&output);
-    }
     let mut store = Store::open(&path)?;
-    if let Command::Sync(arguments) = &cli.command
-        && matches!(arguments.command, SyncCommand::Verify)
-    {
+    if let Command::Sync(arguments) = &cli.command {
+        if matches!(arguments.command, Some(SyncCommand::Status)) {
+            let report = git_sync::status(&store)?;
+            return print(&commands::sync_status_report(&report, cli.json, cli.lang)?);
+        }
         let (output, same) = commands::sync_verify(&store, cli.json, cli.lang)?;
         writeln!(io::stdout().lock(), "{output}").map_err(AppError::from)?;
         return Ok(if same { ExitCode::SUCCESS } else { ExitCode::from(1) });
     }
+    // How a background sync finds this ledger again.
+    let selector: Vec<OsString> = match &cli.store {
+        Some(name) => vec!["--store".into(), name.into()],
+        None => vec!["--db".into(), path.clone().into_os_string()],
+    };
     let writes_database = commands::writes_database(&cli.command);
-    let output = commands::execute(&mut store, cli.command, &cli.actor, cli.json, cli.lang)?;
+    let result = commands::execute(&mut store, cli.command, &cli.actor, cli.json, cli.lang);
+    // Whatever the command returned, what it wrote to the ledger's log is committed and synced.
+    commit_and_sync(&mut store, &selector, cli.lang);
+    let output = result?;
     if writes_database && let Err(error) = rs_tickets::snapshot::write_configured(&store) {
         eprintln!("{}", rs_tickets::i18n::snapshot_warning(cli.lang, &error.to_string()));
     }
     print(&output)
+}
+
+/// After a command in a ledger: commits the files its writes touched (05 §3.2, step 3) and starts
+/// the background sync (§7.2). Neither can fail the command.
+fn commit_and_sync(store: &mut Store, selector: &[OsString], lang: Lang) {
+    let Some(root) = store.ledger_root().map(std::path::Path::to_owned) else {
+        return;
+    };
+    let writes = store.take_ledger_writes();
+    match git_sync::commit_writes(&root, &writes) {
+        git_sync::CommitOutcome::Nothing => {}
+        git_sync::CommitOutcome::GitMissing => eprintln!("{}", rs_tickets::i18n::sync_disabled_no_git(lang)),
+        git_sync::CommitOutcome::Committed | git_sync::CommitOutcome::Failed(_) => {
+            git_sync::spawn_background(&root, selector);
+        }
+    }
 }
 
 fn print(output: &str) -> AppResult<ExitCode> {

@@ -1275,3 +1275,98 @@ pub fn store_init_changes(lang: Lang) -> String {
         Lang::Ja => "元の DB と異なる行（テーブル.列: 行数．同期用の時計とタグは genesis のものに置き換わります）:".to_owned(),
     }
 }
+
+pub fn store_pushed(lang: Lang, remote: &str) -> String {
+    match lang {
+        Lang::En => format!("Pushed the ledger to {remote}"),
+        Lang::Ja => format!("台帳を {remote} に push しました"),
+    }
+}
+
+pub fn warning_line(lang: Lang, warning: &str) -> String {
+    match lang {
+        Lang::En => format!("warning: {warning}"),
+        Lang::Ja => format!("警告: {warning}"),
+    }
+}
+
+pub fn store_cloned(lang: Lang, name: &str, path: &str, groups: usize) -> String {
+    match lang {
+        Lang::En => format!("Cloned ledger {name} into {path} and built its database from {groups} groups"),
+        Lang::Ja => format!("台帳 {name} を {path} に clone し，{groups} グループから DB を作りました"),
+    }
+}
+
+pub fn sync_busy(lang: Lang, ledger: &str) -> String {
+    match lang {
+        Lang::En => format!("Another sync of ledger {ledger} is running; it will go round once more"),
+        Lang::Ja => format!("台帳 {ledger} の別の同期が実行中です．その同期がもう 1 周します"),
+    }
+}
+
+pub fn sync_done(lang: Lang, ledger: &str, imported: usize, pushed: u64, remote: bool) -> String {
+    match (lang, remote) {
+        (Lang::En, true) => format!("Synced ledger {ledger}: imported {imported} groups, pushed {pushed} commits"),
+        (Lang::En, false) => format!("Ledger {ledger} has no remote: committed local writes only"),
+        (Lang::Ja, true) => format!("台帳 {ledger} を同期しました（取り込み {imported} グループ・push {pushed} コミット）"),
+        (Lang::Ja, false) => format!("台帳 {ledger} には remote がありません．手元の commit だけを行いました"),
+    }
+}
+
+/// One line on standard error when the last sync of the ledger failed.
+pub fn sync_failing_warning(lang: Lang, at: &str, message: &str) -> String {
+    let message: String = message.chars().take(200).collect();
+    match lang {
+        Lang::En => format!("warning: the last sync failed at {at} (run rs-tickets sync, or see local/sync.log): {message}"),
+        Lang::Ja => format!("警告: 直近の同期が {at} に失敗しています（rs-tickets sync で再試行．詳細は local/sync.log）: {message}"),
+    }
+}
+
+pub fn sync_disabled_no_git(lang: Lang) -> String {
+    match lang {
+        Lang::En => "warning: git was not found, so sync is disabled; the write was saved locally and will be committed by the next sync".to_owned(),
+        Lang::Ja => "警告: git が見つからないため同期は無効です．書き込みは手元に保存し，次の同期で commit します（sync disabled）".to_owned(),
+    }
+}
+
+pub struct SyncStatusLabels {
+    pub ledger: &'static str,
+    pub remote: &'static str,
+    pub no_remote: &'static str,
+    pub no_git: &'static str,
+    pub unpushed: &'static str,
+    pub last_success: &'static str,
+    pub last_failure: &'static str,
+    pub replicas: &'static str,
+    pub own: &'static str,
+    pub none: &'static str,
+}
+
+pub fn sync_status_labels(lang: Lang) -> SyncStatusLabels {
+    match lang {
+        Lang::En => SyncStatusLabels {
+            ledger: "ledger",
+            remote: "remote",
+            no_remote: "(no remote)",
+            no_git: "(git not available)",
+            unpushed: "unpushed commits",
+            last_success: "last success",
+            last_failure: "last failure",
+            replicas: "replicas",
+            own: " (this machine)",
+            none: "-",
+        },
+        Lang::Ja => SyncStatusLabels {
+            ledger: "台帳",
+            remote: "remote",
+            no_remote: "（remote 無し）",
+            no_git: "（git が使えません）",
+            unpushed: "未 push の commit",
+            last_success: "最後の成功",
+            last_failure: "直近の失敗",
+            replicas: "レプリカ",
+            own: "（このマシン）",
+            none: "-",
+        },
+    }
+}

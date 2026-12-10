@@ -1,0 +1,158 @@
+//! The `git` command, run as a child process (05 §7.1). libgit2 is not used: the user's
+//! credential helpers and SSH keys then work as they do for their own git.
+//!
+//! Every invocation sets `GIT_TERMINAL_PROMPT=0`, so that a missing credential fails instead of
+//! waiting for input, and drops `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, so that a git
+//! hook that runs rs-tickets does not point it at another repository.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
+
+use crate::error::{AppError, AppResult};
+
+/// Whether `git --version` runs. Checked once per process.
+pub fn available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| base_command().arg("--version").output().is_ok_and(|output| output.status.success()))
+}
+
+fn base_command() -> Command {
+    let mut command = Command::new("git");
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .stdin(Stdio::null());
+    command
+}
+
+/// The failure of one git command.
+#[derive(Clone, Debug)]
+pub struct GitFailure {
+    pub args: Vec<String>,
+    pub code: Option<i32>,
+    pub stderr: String,
+}
+
+impl GitFailure {
+    pub fn message(&self) -> String {
+        let detail = self.stderr.trim();
+        let detail = if detail.is_empty() {
+            "no output".to_owned()
+        } else {
+            detail.replace('\n', " / ")
+        };
+        format!(
+            "git {} failed ({}): {detail}",
+            self.args.join(" "),
+            self.code.map_or_else(|| "signal".to_owned(), |code| code.to_string())
+        )
+    }
+}
+
+impl From<GitFailure> for AppError {
+    fn from(failure: GitFailure) -> Self {
+        AppError::Invalid(failure.message())
+    }
+}
+
+/// A git work tree.
+#[derive(Clone, Debug)]
+pub struct Repo {
+    dir: PathBuf,
+    /// `user.name` / `user.email` of the commits rs-tickets makes.
+    identity: Option<String>,
+}
+
+impl Repo {
+    pub fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_owned(),
+            identity: None,
+        }
+    }
+
+    /// Commits and merges are made as `rs-tickets <<email_local>@rs-tickets.invalid>`, never as
+    /// the user's git identity: the ledger is pushed to a remote.
+    pub fn with_identity(mut self, email_local: &str) -> Self {
+        self.identity = Some(email_local.to_owned());
+        self
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn is_repository(&self) -> bool {
+        self.dir.join(".git").exists()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = base_command();
+        command.current_dir(&self.dir);
+        let email = format!("{}@rs-tickets.invalid", self.identity.as_deref().unwrap_or("local"));
+        command
+            .args(["-c", "user.name=rs-tickets"])
+            .arg("-c")
+            .arg(format!("user.email={email}"))
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args);
+        command
+    }
+
+    /// Runs git and returns its output whether it succeeded or not.
+    pub fn output(&self, args: &[&str]) -> AppResult<Output> {
+        self.command(args)
+            .output()
+            .map_err(|error| AppError::Invalid(format!("git could not be started: {error}")))
+    }
+
+    /// Runs git; a non-zero exit is a [`GitFailure`].
+    pub fn run(&self, args: &[&str]) -> AppResult<Result<String, GitFailure>> {
+        let output = self.output(args)?;
+        Ok(if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            Err(GitFailure {
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                code: output.status.code(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            })
+        })
+    }
+
+    /// Runs git and turns a failure into an error.
+    pub fn check(&self, args: &[&str]) -> AppResult<String> {
+        Ok(self.run(args)??)
+    }
+
+    /// Whether `git <args>` exits with 0 (for queries such as `rev-parse --verify`).
+    pub fn succeeds(&self, args: &[&str]) -> AppResult<bool> {
+        Ok(self.output(args)?.status.success())
+    }
+
+    /// `git clone --branch <branch> <url> <dir>` (run from the parent of `dir`).
+    pub fn clone_into(url: &str, branch: &str, dir: &Path) -> AppResult<Result<(), GitFailure>> {
+        let mut command = base_command();
+        if let Some(parent) = dir.parent() {
+            command.current_dir(parent);
+        }
+        let target = dir.display().to_string();
+        let args = ["clone", "-q", "--branch", branch, "--", url, target.as_str()];
+        let output = command
+            .args(args)
+            .output()
+            .map_err(|error| AppError::Invalid(format!("git could not be started: {error}")))?;
+        Ok(if output.status.success() {
+            Ok(())
+        } else {
+            Err(GitFailure {
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                code: output.status.code(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            })
+        })
+    }
+}

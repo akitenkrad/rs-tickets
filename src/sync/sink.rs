@@ -9,6 +9,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crate::error::{AppError, AppResult};
 
@@ -168,12 +169,33 @@ pub fn first_replica(path: &Path) -> AppResult<Option<super::ReplicaId>> {
 #[derive(Debug)]
 pub struct LedgerSink {
     ops: PathBuf,
+    written: Arc<Mutex<Vec<LedgerWrite>>>,
 }
+
+/// A group a [`LedgerSink`] appended: the files it touched (the log file, and `replica.toml` when
+/// it was created for this write) and the command summary, for the local git commit (05 §3.2).
+#[derive(Clone, Debug)]
+pub struct LedgerWrite {
+    pub replica: super::ReplicaId,
+    pub files: Vec<PathBuf>,
+    pub summary: String,
+}
+
+/// The file in a replica directory that tells other machines who the replica is (display only).
+pub const REPLICA_INFO_FILE: &str = "replica.toml";
 
 impl LedgerSink {
     /// `ops` is the ledger's `ops/` directory.
     pub fn new(ops: &Path) -> Self {
-        Self { ops: ops.to_owned() }
+        Self {
+            ops: ops.to_owned(),
+            written: Arc::default(),
+        }
+    }
+
+    /// The groups this sink has appended and nobody has taken yet.
+    pub fn written(&self) -> Arc<Mutex<Vec<LedgerWrite>>> {
+        Arc::clone(&self.written)
     }
 
     /// The file a write by `replica` goes to now.
@@ -197,8 +219,66 @@ impl OpSink for LedgerSink {
             let mut file = OpenOptions::new().read(true).write(true).open(&latest)?;
             repair_tail(&mut file, &latest)?;
         }
-        FileSink::open(&target)?.append_group(operations)
+        let directory = target.parent().unwrap_or(&self.ops).to_owned();
+        let mut files = Vec::new();
+        if write_replica_info(&directory, first.replica)? {
+            files.push(directory.join(REPLICA_INFO_FILE));
+        }
+        FileSink::open(&target)?.append_group(operations)?;
+        files.push(target);
+        let summary = first.cmd.as_ref().map(|header| header.summary.clone()).unwrap_or_default();
+        if let Ok(mut written) = self.written.lock() {
+            written.push(LedgerWrite {
+                replica: first.replica,
+                files,
+                summary,
+            });
+        }
+        Ok(())
     }
+}
+
+/// Writes `<directory>/replica.toml` (`replica_id`, `host`, `created_at`) unless it exists.
+/// Returns whether it was written. The host name is shown by `sync status`; it is never used to
+/// tell replicas apart.
+pub fn write_replica_info(directory: &Path, replica: super::ReplicaId) -> AppResult<bool> {
+    let path = directory.join(REPLICA_INFO_FILE);
+    if path.exists() {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(directory)?;
+    let mut document = toml_edit::DocumentMut::new();
+    document.insert("replica_id", toml_edit::value(replica.to_string()));
+    document.insert("host", toml_edit::value(host_name()));
+    document.insert("created_at", toml_edit::value(crate::clock::format_timestamp(crate::clock::now()?)));
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    file.write_all(document.to_string().as_bytes())?;
+    file.sync_all()?;
+    Ok(true)
+}
+
+/// The machine's host name: `COMPUTERNAME` (Windows) or `HOSTNAME` when set, else the output of
+/// `hostname`, else `unknown`.
+pub fn host_name() -> String {
+    for variable in ["COMPUTERNAME", "HOSTNAME"] {
+        if let Some(value) = std::env::var_os(variable).map(|value| value.to_string_lossy().trim().to_owned())
+            && !value.is_empty()
+        {
+            return value;
+        }
+    }
+    std::process::Command::new("hostname")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "unknown".to_owned())
 }
 
 /// The `.jsonl` files of one replica directory, by name (the genesis first, then the months).
@@ -365,7 +445,12 @@ fn save_torn(path: &Path, bytes: &[u8]) -> AppResult<()> {
     }
 }
 
+/// Makes a rename or create in `directory` durable. Only on Unix: Windows cannot open a directory
+/// with `File::open` for `sync_all`, and there the file's own `sync_all` has to do.
 fn sync_directory(directory: &Path) -> AppResult<()> {
+    #[cfg(unix)]
     File::open(directory)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = directory;
     Ok(())
 }

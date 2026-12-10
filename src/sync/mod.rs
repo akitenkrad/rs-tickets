@@ -12,4 +12,7 @@ pub use model::{
     resolve_project_keys, timestamp_millis, transition_rows, type_alias_rows,
 };
 pub use op::{CommandHeader, OP_FORMAT_VERSION, Op, OpError, Operation};
-pub use sink::{FileSink, LedgerSink, NoopSink, OpSink, first_replica, log_files, read_log, read_log_from};
+pub use sink::{
+    FileSink, LedgerSink, LedgerWrite, NoopSink, OpSink, REPLICA_INFO_FILE, first_replica, host_name, log_files, read_log, read_log_from,
+    write_replica_info,
+};

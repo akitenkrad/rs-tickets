@@ -8,6 +8,7 @@ use rusqlite::{Connection, DatabaseName, OptionalExtension as _};
 use crate::error::{AppError, AppResult};
 
 mod genesis;
+pub mod git_sync;
 pub mod issues;
 pub mod ledger;
 pub mod migrate;
@@ -33,6 +34,10 @@ pub struct Store {
     connection: Connection,
     sink: Box<dyn crate::sync::OpSink>,
     ledger: Option<PathBuf>,
+    /// The groups a ledger's sink appended, for the local git commit after the command.
+    ledger_writes: Option<std::sync::Arc<std::sync::Mutex<Vec<crate::sync::LedgerWrite>>>>,
+    /// Groups of other processes or replicas that opening the ledger applied.
+    caught_up: usize,
 }
 
 /// Opens a database file, migrating it to the current schema (with a pre-migration backup in
@@ -67,12 +72,15 @@ impl Store {
     /// then names a test log for it.
     pub fn open(path: &Path) -> AppResult<Self> {
         if let Some(root) = ledger::root_of_database(path) {
-            let (connection, sink) = ledger::open_database(path, &root)?;
+            let (connection, sink, caught_up) = ledger::open_database(path, &root)?;
+            let ledger_writes = Some(sink.written());
             return Ok(Self {
                 path: path.to_owned(),
                 connection,
                 sink: Box::new(sink),
                 ledger: Some(root),
+                ledger_writes,
+                caught_up,
             });
         }
         let mut connection = open_connection(path)?;
@@ -90,7 +98,32 @@ impl Store {
             connection,
             sink,
             ledger: None,
+            ledger_writes: None,
+            caught_up: 0,
         })
+    }
+
+    /// Takes the groups written to the ledger's log since the last call (empty outside a ledger).
+    pub fn take_ledger_writes(&mut self) -> Vec<crate::sync::LedgerWrite> {
+        self.ledger_writes
+            .as_ref()
+            .and_then(|written| written.lock().ok().map(|mut written| std::mem::take(&mut *written)))
+            .unwrap_or_default()
+    }
+
+    /// Number of groups that opening the ledger applied (written by other replicas, or by this
+    /// one without being committed to the database).
+    pub fn caught_up_groups(&self) -> usize {
+        self.caught_up
+    }
+
+    /// Applies the groups the ledger's log has gained since the database was opened (after a git
+    /// merge). Returns how many were applied; 0 outside a ledger.
+    pub fn catch_up_ledger(&mut self) -> AppResult<usize> {
+        match &self.ledger {
+            Some(root) => ledger::catch_up_root(&mut self.connection, root),
+            None => Ok(0),
+        }
     }
 
     /// The ledger directory, when the database belongs to one.

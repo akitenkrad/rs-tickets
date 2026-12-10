@@ -1,6 +1,6 @@
 //! P2: ledgers (`store init [--from]`, the genesis, `ops/<replica>/YYYY-MM.jsonl`, `sync verify` /
-//! `sync rebuild`). Every test points `HOME` at a temporary directory, so the data directory
-//! (`~/.local/share/rs-tickets`) and `stores.toml` are the test's own.
+//! `sync rebuild`). Every test points `HOME` and `APPDATA` at a temporary directory
+//! (`super::sync_test_env::isolate`), so the data directory and `stores.toml` are the test's own.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use serde_json::Value;
 use tempfile::{TempDir, tempdir};
 
 use super::support::{NOW, set_test_time_zone};
+use super::sync_test_env::{data_dir, isolate};
 
 const AT: &str = "2026-11-20T09:00:00.000Z";
 
@@ -24,7 +25,7 @@ impl Env {
     }
 
     fn data(&self) -> PathBuf {
-        self.home.path().join(".local").join("share").join("rs-tickets")
+        data_dir(self.home.path())
     }
 
     fn ledger(&self, name: &str) -> PathBuf {
@@ -37,14 +38,8 @@ impl Env {
 
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rs-tickets"));
-        command
-            .arg("--json")
-            .args(args)
-            .env("HOME", self.home.path())
-            .env("RS_TICKETS_NOW", NOW)
-            .env_remove("RS_TICKETS_DB")
-            .env_remove("RS_TICKETS_OPLOG")
-            .env_remove("XDG_DATA_HOME");
+        command.arg("--json").args(args).env("RS_TICKETS_NOW", NOW);
+        isolate(&mut command, self.home.path());
         set_test_time_zone(&mut command);
         command
     }
@@ -135,6 +130,11 @@ fn file_names(dir: &Path) -> Vec<String> {
         .collect::<Vec<_>>();
     names.sort();
     names
+}
+
+/// The log files of a replica directory (`replica.toml`, added in P3, is left out).
+fn log_names(dir: &Path) -> Vec<String> {
+    file_names(dir).into_iter().filter(|name| name.ends_with(".jsonl")).collect()
 }
 
 fn count(connection: &Connection, sql: &str) -> i64 {
@@ -249,7 +249,7 @@ fn init_lays_out_a_ledger_and_writes_verify() {
     let dirs = replica_dirs(&root);
     assert_eq!(dirs.len(), 1);
     assert_eq!(dirs[0].file_name().unwrap().to_string_lossy(), replica_of(&env.database("personal")));
-    assert_eq!(file_names(&dirs[0]), ["0000-genesis.jsonl", "2026-12.jsonl"]);
+    assert_eq!(log_names(&dirs[0]), ["0000-genesis.jsonl", "2026-12.jsonl"]);
 
     // A second init of the same name, and a bad name, are refused.
     failure(&env.run(&["store", "init", "personal"]));
@@ -277,7 +277,7 @@ fn a_new_month_starts_a_new_file() {
         ],
     ));
     let dirs = replica_dirs(&env.ledger("personal"));
-    assert_eq!(file_names(&dirs[0]), ["0000-genesis.jsonl", "2026-12.jsonl", "2027-01.jsonl"]);
+    assert_eq!(log_names(&dirs[0]), ["0000-genesis.jsonl", "2026-12.jsonl", "2027-01.jsonl"]);
     env.assert_verified("personal");
 }
 
@@ -299,7 +299,7 @@ fn init_from_a_v5_database_keeps_the_source_and_the_genesis_alone_rebuilds_it() 
     // Every genesis group is a `genesis` command, and nothing else is in the log.
     let dirs = replica_dirs(&env.ledger("personal"));
     assert_eq!(dirs.len(), 1);
-    assert_eq!(file_names(&dirs[0]), ["0000-genesis.jsonl"]);
+    assert_eq!(log_names(&dirs[0]), ["0000-genesis.jsonl"]);
     let genesis = fs::read_to_string(dirs[0].join("0000-genesis.jsonl")).unwrap();
     let headers = genesis
         .lines()
@@ -466,7 +466,7 @@ fn another_replicas_log_is_applied_and_its_torn_tail_left_alone() {
     env.ok("personal", &["edit", "DEMO-1", "--summary", "after the torn tail"]);
     env.assert_verified("personal");
     assert_eq!(fs::read(&file).unwrap(), bytes);
-    assert_eq!(file_names(&other_dir), ["2026-12.jsonl"]);
+    assert_eq!(log_names(&other_dir), ["2026-12.jsonl"]);
 }
 
 #[test]
@@ -489,14 +489,9 @@ fn an_operation_log_of_another_replica_is_refused() {
     let (db2, log2) = (temp.path().join("two.db"), temp.path().join("two.jsonl"));
     let run = |db: &Path, log: &Path, args: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rs-tickets"));
-        command
-            .arg("--db")
-            .arg(db)
-            .arg("--json")
-            .args(args)
-            .env("HOME", temp.path())
-            .env("RS_TICKETS_NOW", NOW)
-            .env("RS_TICKETS_OPLOG", log);
+        command.arg("--db").arg(db).arg("--json").args(args).env("RS_TICKETS_NOW", NOW);
+        isolate(&mut command, temp.path());
+        command.env("RS_TICKETS_OPLOG", log);
         set_test_time_zone(&mut command);
         command.output().unwrap()
     };

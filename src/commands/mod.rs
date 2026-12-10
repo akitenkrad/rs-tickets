@@ -934,8 +934,8 @@ fn reject_in_ledger(store: &Store, command: &str) -> AppResult<()> {
 }
 
 /// `store init`.
-pub fn store_init(name: &str, from: Option<&Path>, actor: &str, json: bool, lang: Lang) -> AppResult<String> {
-    let report = crate::store::ledger::init(name, from, actor)?;
+pub fn store_init(name: &str, from: Option<&Path>, remote: Option<&str>, actor: &str, json: bool, lang: Lang) -> AppResult<String> {
+    let report = crate::store::ledger::init(name, from, remote, actor)?;
     if json {
         output::json_line(&report)
     } else {
@@ -952,8 +952,89 @@ pub fn store_init(name: &str, from: Option<&Path>, actor: &str, json: bool, lang
                 lines.push(format!("  {}.{}: {}", column.table, column.column, column.rows));
             }
         }
+        if let Some(remote) = &report.git.remote
+            && report.git.pushed
+        {
+            lines.push(i18n::store_pushed(lang, remote));
+        }
+        if let Some(warning) = &report.git.warning {
+            lines.push(i18n::warning_line(lang, warning));
+        }
         Ok(lines.join("\n"))
     }
+}
+
+/// `store clone <name> <url>`.
+pub fn store_clone(name: &str, url: &str, json: bool, lang: Lang) -> AppResult<String> {
+    let report = crate::store::ledger::clone(name, url)?;
+    if json {
+        output::json_line(&report)
+    } else {
+        Ok(i18n::store_cloned(lang, &report.name, &report.path, report.groups))
+    }
+}
+
+/// The output of `sync`.
+pub fn sync_report(report: &crate::store::git_sync::SyncReport, json: bool, lang: Lang) -> AppResult<String> {
+    if json {
+        output::json_line(report)
+    } else if report.status == "busy" {
+        Ok(i18n::sync_busy(lang, &report.ledger))
+    } else {
+        Ok(i18n::sync_done(
+            lang,
+            &report.ledger,
+            report.imported_groups,
+            report.pushed_commits,
+            report.remote,
+        ))
+    }
+}
+
+/// The output of `sync status`.
+pub fn sync_status_report(report: &crate::store::git_sync::StatusReport, json: bool, lang: Lang) -> AppResult<String> {
+    if json {
+        return output::json_line(report);
+    }
+    let labels = i18n::sync_status_labels(lang);
+    let none = labels.none;
+    let mut lines = vec![format!("{}: {}", labels.ledger, report.ledger)];
+    lines.push(format!(
+        "{}: {}",
+        labels.remote,
+        if !report.git {
+            labels.no_git.to_owned()
+        } else {
+            report.remote.clone().unwrap_or_else(|| labels.no_remote.to_owned())
+        }
+    ));
+    if let Some(unpushed) = report.unpushed {
+        lines.push(format!("{}: {unpushed}", labels.unpushed));
+    }
+    lines.push(format!(
+        "{}: {}",
+        labels.last_success,
+        report.last_success.as_ref().map_or_else(|| none.to_owned(), |event| event.at.clone())
+    ));
+    lines.push(format!(
+        "{}: {}",
+        labels.last_failure,
+        report
+            .last_failure
+            .as_ref()
+            .map_or_else(|| none.to_owned(), |event| format!("{} {}", event.at, event.message))
+    ));
+    lines.push(format!("{}:", labels.replicas));
+    for replica in &report.replicas {
+        lines.push(format!(
+            "  {}{}  {}  {}",
+            replica.replica,
+            if replica.own { labels.own } else { "" },
+            replica.host.as_deref().unwrap_or(none),
+            replica.last_hlc.as_deref().unwrap_or(none)
+        ));
+    }
+    Ok(lines.join("\n"))
 }
 
 /// `sync verify`. Returns the output and whether the databases agree.
