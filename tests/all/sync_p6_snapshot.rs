@@ -221,3 +221,26 @@ fn a_bare_key_in_a_note_belongs_to_the_default_ledger_and_a_named_key_to_its_led
     assert_eq!(paths(json(&machine.run(&["notes", "work:TASK-1"]))), ["Both", "Work note"]);
     assert_eq!(paths(json(&machine.run(&["notes", "TASK-1"]))), ["Both", "Personal note"]);
 }
+
+#[test]
+fn a_backup_without_a_directory_goes_to_the_ledgers_own_local_backups() {
+    // Two ledgers back up on the same day: each keeps its own files in `<ledger>/local/backups/`,
+    // and neither touches the data directory's `backups/` (which holds the single file's backups).
+    let (_remote, machine) = two_ledgers();
+    machine.ok("personal", &["create", "--project", "TASK", "--type", "Task", "--summary", "mine"]);
+    machine.ok("work", &["create", "--project", "TASK", "--type", "Task", "--summary", "theirs"]);
+
+    for name in ["personal", "work"] {
+        let report = json(&machine.run(&["--store", name, "backup"]));
+        let expected = machine.ledger(name).join("local").join("backups");
+        assert_eq!(
+            Path::new(report["directory"].as_str().unwrap()).canonicalize().unwrap(),
+            expected.canonicalize().unwrap(),
+            "{report}"
+        );
+        let database = expected.join(report["database"].as_str().unwrap());
+        assert!(database.exists(), "{}", database.display());
+    }
+    let shared = super::sync_test_env::data_dir(machine.home.path()).join("backups");
+    assert!(!shared.exists(), "a ledger's backup must not write {}", shared.display());
+}

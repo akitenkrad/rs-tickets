@@ -26,7 +26,13 @@ pub struct BackupReport {
 pub fn run(store: &Store, requested: Option<&Path>) -> AppResult<BackupReport> {
     let directory = match requested {
         Some(path) => path.to_owned(),
-        None => paths::default_data_dir()?.join("backups"),
+        // A ledger keeps its backups beside its database (`<ledger>/local/backups/`): the file
+        // names carry no ledger name, so two ledgers sharing the data directory's `backups/`
+        // would overwrite each other's backups of the same day.
+        None => match store.ledger_root() {
+            Some(_) => store.path().parent().unwrap_or_else(|| Path::new(".")).join("backups"),
+            None => paths::default_data_dir()?.join("backups"),
+        },
     };
     fs::create_dir_all(&directory)?;
     let date = clock::now()?.with_timezone(&chrono::Local).date_naive();
