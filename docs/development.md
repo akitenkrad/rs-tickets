@@ -42,6 +42,8 @@ Integration tests always point the application at a temporary database. They nev
 | `tests/all/` | Exercise the CLI and store through one integration-test executable |
 | `tests/perf/` | Measure the release-build list query with 4,000 issues |
 
+CI (`.github/workflows/ci.yml`) runs format and clippy on Linux, and the tests on Linux, macOS and Windows. Linux runs every test target, the performance tests and doctests included, with the default features and with all features. macOS runs the library, binary and integration tests (`--lib --bins --test all`) with both feature sets. Windows, where one run of the integration tests takes about ten minutes, runs the same targets once, with all features.
+
 ## Requirement coverage: issues and the CLI
 
 All listed tests invoke the CLI with `--json`, a temporary database, and a fixed `RS_TICKETS_NOW` value.

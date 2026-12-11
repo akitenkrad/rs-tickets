@@ -42,6 +42,8 @@ cargo test --locked --offline
 | `tests/all/` | 1 つの結合テスト実行ファイルから CLI と store を検査 |
 | `tests/perf/` | 4,000 件で release ビルドの一覧検索時間を計測 |
 
+CI（`.github/workflows/ci.yml`）は，整形と clippy を Linux で，テストを Linux・macOS・Windows で走らせます．Linux はテストのすべての対象（性能テストと doctest を含む）を，既定の機能と全機能の両方で走らせます．macOS はライブラリ・バイナリ・結合テスト（`--lib --bins --test all`）を両方の機能で走らせます．Windows は結合テスト 1 回に約 10 分かかるため，同じ対象を全機能で 1 回だけ走らせます．
+
 ## 要件の対応: 課題と CLI
 
 次のテストはすべて，一時 DB と固定した `RS_TICKETS_NOW` を使い，CLI を `--json` で起動します．
