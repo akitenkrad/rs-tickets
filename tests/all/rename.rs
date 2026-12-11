@@ -337,7 +337,7 @@ fn issue_type_rename_preserves_aliases_and_required_fields_and_theme_hierarchy_w
 }
 
 #[test]
-fn tui_child_creation_chooses_types_by_hierarchy_after_renames() {
+fn tui_creation_keeps_the_task_default_after_type_renames() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     create_project(&db, "DEMO");
@@ -349,10 +349,11 @@ fn tui_child_creation_chooses_types_by_hierarchy_after_renames() {
     app.handle_key(Key::Char('n')).unwrap();
     type_text(&mut app, "Created child");
     app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('y')).unwrap();
 
     let issue = Store::open(&db).unwrap().issue("DEMO-2", false, false).unwrap();
-    assert_eq!(issue.issue_type, "SUBTASK");
-    assert_eq!(issue.parent.as_deref(), Some("DEMO-1"));
+    assert_eq!(issue.issue_type, "TASK");
+    assert_eq!(issue.parent, None);
 }
 
 struct NeverJiraClient {

@@ -355,3 +355,14 @@ fn tui_footer_full_shared_line_says_how_to_fold_the_guide_when_it_fits() {
     let narrow = render(&app, 80, 30);
     assert!(last_line(&narrow).contains("更新"), "{narrow}");
 }
+
+#[test]
+fn tui_footer_full_japanese_shared_line_has_no_undo_key() {
+    // undo was removed; the Japanese shared keys once kept its `u 取消` pair.
+    let (_directory, db) = create_database(5);
+    fs::write(db.with_file_name("config.toml"), "[tui]\nfooter = \"full\"\n").unwrap();
+    for lang in [Lang::Ja, Lang::En] {
+        let screen = render(&open(&db, lang), 200, 30);
+        assert!(!screen.contains("取消") && !screen.contains(" u "), "{screen}");
+    }
+}

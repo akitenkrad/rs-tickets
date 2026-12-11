@@ -18,7 +18,7 @@ use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
 use crate::obsidian::IssueNote;
 use crate::snapshot;
-use crate::store::issues::{CreateIssueInput, EditIssueInput, IssueView};
+use crate::store::issues::{CreateIssueInput, CreateParentCandidate, EditIssueInput, IssueView};
 use crate::store::query::{DescendantCategoryCounts, ListIssue, TreeGroup, TreeView};
 use crate::store::sprints::{CreateSprintInput, EditSprintInput, SprintAt, SprintData, VelocityView};
 use crate::store::views::StoredView;
@@ -170,13 +170,86 @@ pub(crate) enum DateField {
     Due,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CreateField {
     Summary,
     Type,
+    Priority,
     Parent,
     Start,
     Due,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CreateIssueType {
+    pub(crate) name: String,
+    pub(crate) hierarchy: i64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CreateWarning {
+    pub(crate) field: CreateField,
+    pub(crate) message: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CreateView {
+    Form,
+    Confirm,
+}
+
+pub(crate) struct CreateDialog {
+    pub(crate) ledger: Option<String>,
+    pub(crate) project: String,
+    pub(crate) issue_types: Vec<CreateIssueType>,
+    pub(crate) issue_type_index: usize,
+    pub(crate) priorities: Vec<String>,
+    /// Zero is no priority; project priorities start at one.
+    pub(crate) priority_index: usize,
+    pub(crate) summary: String,
+    pub(crate) parent: String,
+    pub(crate) parent_summary: Option<String>,
+    pub(crate) start: String,
+    pub(crate) due: String,
+    pub(crate) field: CreateField,
+    pub(crate) candidates: Vec<CreateParentCandidate>,
+    pub(crate) candidate_selected: usize,
+    pub(crate) candidates_open: bool,
+    pub(crate) warnings: Vec<CreateWarning>,
+    pub(crate) view: CreateView,
+}
+
+impl CreateDialog {
+    pub(crate) fn issue_type(&self) -> &CreateIssueType {
+        &self.issue_types[self.issue_type_index]
+    }
+
+    pub(crate) fn priority(&self) -> Option<&str> {
+        self.priority_index
+            .checked_sub(1)
+            .and_then(|index| self.priorities.get(index).map(String::as_str))
+    }
+
+    pub(crate) fn filtered_candidate_indices(&self) -> Vec<usize> {
+        let query = self.parent.to_lowercase();
+        let mut key_matches = Vec::new();
+        let mut summary_matches = Vec::new();
+        for (index, candidate) in self.candidates.iter().enumerate() {
+            if candidate.key.to_lowercase().contains(&query) {
+                key_matches.push(index);
+            } else if candidate.summary.to_lowercase().contains(&query) {
+                summary_matches.push(index);
+            }
+        }
+        key_matches.sort_by_key(|index| std::cmp::Reverse(self.candidates[*index].seq));
+        summary_matches.sort_by_key(|index| std::cmp::Reverse(self.candidates[*index].seq));
+        key_matches.extend(summary_matches);
+        key_matches
+    }
+
+    fn clear_warnings(&mut self) {
+        self.warnings.clear();
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -440,7 +513,8 @@ impl CreateField {
     fn next(self) -> Self {
         match self {
             Self::Summary => Self::Type,
-            Self::Type => Self::Parent,
+            Self::Type => Self::Priority,
+            Self::Priority => Self::Parent,
             Self::Parent => Self::Start,
             Self::Start => Self::Due,
             Self::Due => Self::Summary,
@@ -550,15 +624,7 @@ pub(crate) enum Modal {
         notes: Vec<IssueNote>,
         selected: usize,
     },
-    Create {
-        project: String,
-        issue_type: String,
-        summary: String,
-        parent: String,
-        start: String,
-        due: String,
-        field: CreateField,
-    },
+    Create(CreateDialog),
     SprintCreate {
         /// `Some(id)` edits that sprint; `None` creates a new one.
         editing: Option<i64>,
@@ -1957,13 +2023,19 @@ impl App {
     fn handle_modal(&mut self, key: Key) -> AppResult<()> {
         let Some(mut modal) = self.modal.take() else { return Ok(()) };
         if key == Key::Esc {
-            if let Modal::Properties {
-                editor: editor @ Some(PropertyEditor::Parent { .. }),
-                ..
-            } = &mut modal
-            {
-                *editor = None;
-                self.modal = Some(modal);
+            match &mut modal {
+                Modal::Properties {
+                    editor: editor @ Some(PropertyEditor::Parent { .. }),
+                    ..
+                } => {
+                    *editor = None;
+                    self.modal = Some(modal);
+                }
+                Modal::Create(dialog) if dialog.view == CreateView::Confirm => {
+                    dialog.view = CreateView::Form;
+                    self.modal = Some(modal);
+                }
+                _ => {}
             }
             return Ok(());
         }
@@ -2683,49 +2755,7 @@ impl App {
                 }
                 _ => true,
             },
-            Modal::Create {
-                project,
-                issue_type,
-                summary,
-                parent,
-                start,
-                due,
-                field,
-            } => match key {
-                Key::Tab => {
-                    *field = field.next();
-                    true
-                }
-                Key::Backspace => {
-                    active_create(issue_type, summary, parent, start, due, *field).pop();
-                    true
-                }
-                Key::Char(character) => {
-                    active_create(issue_type, summary, parent, start, due, *field).push(character);
-                    true
-                }
-                Key::Enter => {
-                    crate::store::git_sync::fetch_before_create(&mut self.store);
-                    let result = self.store.create_issue(
-                        CreateIssueInput {
-                            project: project.clone(),
-                            issue_type: issue_type.clone(),
-                            summary: summary.clone(),
-                            parent: (!parent.is_empty()).then(|| parent.clone()),
-                            priority: None,
-                            start: (!start.is_empty()).then(|| start.clone()),
-                            due: (!due.is_empty()).then(|| due.clone()),
-                            points: None,
-                            labels: Vec::new(),
-                            description: String::new(),
-                        },
-                        "tui",
-                    );
-                    self.finish_write(result.map(|_| ()))?;
-                    false
-                }
-                _ => true,
-            },
+            Modal::Create(dialog) => self.handle_create_dialog(dialog, key)?,
             Modal::SprintCreate {
                 editing,
                 name,
@@ -3838,29 +3868,259 @@ impl App {
             self.status = Some(i18n::tui_labels(self.lang).no_items.to_owned());
             return Ok(());
         }
-        let (hierarchy, parent) = match selected {
-            Some(row) if row.hierarchy >= 1 => (0, row.key),
-            Some(row) if row.hierarchy == 0 => (-1, row.key),
-            _ => (0, String::new()),
-        };
-        let issue_type = self
-            .store
-            .project(&project)?
+        let configured = self.store.project(&project)?;
+        let issue_types = configured
             .issue_types
             .into_iter()
-            .find(|issue_type| issue_type.hierarchy == hierarchy)
-            .map(|issue_type| issue_type.name)
-            .ok_or_else(|| AppError::Invalid(format!("project {project} has no issue type at hierarchy {hierarchy}")))?;
-        self.modal = Some(Modal::Create {
+            .map(|issue_type| CreateIssueType {
+                name: issue_type.name,
+                hierarchy: issue_type.hierarchy,
+            })
+            .collect::<Vec<_>>();
+        let issue_type_index = issue_types
+            .iter()
+            .position(|issue_type| issue_type.name.eq_ignore_ascii_case("TASK"))
+            .or_else(|| issue_types.iter().position(|issue_type| issue_type.hierarchy == 0))
+            .unwrap_or(0);
+        let default_hierarchy = issue_types
+            .get(issue_type_index)
+            .ok_or_else(|| AppError::Invalid(format!("project {project} has no issue types")))?
+            .hierarchy;
+        let parent = selected
+            .filter(|row| self.store.validate_create_parent(&project, default_hierarchy, Some(&row.key)).is_ok())
+            .map_or_else(String::new, |row| row.key);
+        let priorities = configured.priorities.into_iter().map(|priority| priority.name).collect();
+        let candidates = self.store.create_parent_candidates(&project, default_hierarchy)?;
+        self.modal = Some(Modal::Create(CreateDialog {
+            ledger: self.current_store().map(str::to_owned),
             project,
-            issue_type,
+            issue_types,
+            issue_type_index,
+            priorities,
+            priority_index: 0,
             summary: String::new(),
             parent,
+            parent_summary: None,
             start: String::new(),
             due: String::new(),
             field: CreateField::Summary,
-        });
+            candidates,
+            candidate_selected: 0,
+            candidates_open: false,
+            warnings: Vec::new(),
+            view: CreateView::Form,
+        }));
         Ok(())
+    }
+
+    fn handle_create_dialog(&mut self, dialog: &mut CreateDialog, key: Key) -> AppResult<bool> {
+        if dialog.view == CreateView::Confirm {
+            return match key {
+                Key::Char('n') => {
+                    dialog.view = CreateView::Form;
+                    Ok(true)
+                }
+                Key::Char('y') | Key::Enter => self.create_confirmed_issue(dialog),
+                _ => Ok(true),
+            };
+        }
+
+        match key {
+            Key::Tab => {
+                dialog.candidates_open = false;
+                dialog.field = dialog.field.next();
+                if dialog.field == CreateField::Parent {
+                    dialog.candidates_open = true;
+                    dialog.candidate_selected = 0;
+                }
+            }
+            Key::Left if dialog.field == CreateField::Type => self.cycle_create_type(dialog, -1)?,
+            Key::Right | Key::Char(' ') if dialog.field == CreateField::Type => self.cycle_create_type(dialog, 1)?,
+            Key::Left if dialog.field == CreateField::Priority => {
+                dialog.priority_index = wrapped_index(dialog.priority_index, dialog.priorities.len() + 1, -1);
+                dialog.clear_warnings();
+            }
+            Key::Right | Key::Char(' ') if dialog.field == CreateField::Priority => {
+                dialog.priority_index = wrapped_index(dialog.priority_index, dialog.priorities.len() + 1, 1);
+                dialog.clear_warnings();
+            }
+            Key::Up if dialog.field == CreateField::Parent && dialog.candidates_open => {
+                dialog.candidate_selected = dialog.candidate_selected.saturating_sub(1);
+            }
+            Key::Down if dialog.field == CreateField::Parent && dialog.candidates_open => {
+                let count = dialog.filtered_candidate_indices().len();
+                dialog.candidate_selected = (dialog.candidate_selected + 1).min(count.saturating_sub(1));
+            }
+            Key::Backspace if !matches!(dialog.field, CreateField::Type | CreateField::Priority) => {
+                active_create(dialog).pop();
+                dialog.clear_warnings();
+                if dialog.field == CreateField::Parent {
+                    dialog.candidates_open = true;
+                    dialog.candidate_selected = 0;
+                }
+            }
+            Key::Char(character) if !matches!(dialog.field, CreateField::Type | CreateField::Priority) => {
+                active_create(dialog).push(character);
+                dialog.clear_warnings();
+                if dialog.field == CreateField::Parent {
+                    dialog.candidates_open = true;
+                    dialog.candidate_selected = 0;
+                }
+            }
+            Key::Enter if dialog.field == CreateField::Parent && dialog.candidates_open => {
+                let filtered = dialog.filtered_candidate_indices();
+                if let Some(index) = filtered.get(dialog.candidate_selected).copied() {
+                    let candidate = &dialog.candidates[index];
+                    dialog.parent.clone_from(&candidate.key);
+                    dialog.parent_summary = Some(candidate.summary.clone());
+                    dialog.candidates_open = false;
+                    dialog.clear_warnings();
+                } else if self.validate_create_dialog(dialog)? {
+                    dialog.view = CreateView::Confirm;
+                }
+            }
+            Key::Enter if self.validate_create_dialog(dialog)? => {
+                dialog.view = CreateView::Confirm;
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    fn cycle_create_type(&mut self, dialog: &mut CreateDialog, step: isize) -> AppResult<()> {
+        dialog.issue_type_index = wrapped_index(dialog.issue_type_index, dialog.issue_types.len(), step);
+        dialog.candidates = self.store.create_parent_candidates(&dialog.project, dialog.issue_type().hierarchy)?;
+        dialog.candidate_selected = 0;
+        dialog.clear_warnings();
+        Ok(())
+    }
+
+    fn validate_create_dialog(&self, dialog: &mut CreateDialog) -> AppResult<bool> {
+        let labels = i18n::tui_labels(self.lang);
+        let issue_labels = i18n::issue_labels(self.lang);
+        let configured = match self.store.project(&dialog.project) {
+            Ok(project) => project,
+            Err(error) => {
+                dialog.warnings = vec![CreateWarning {
+                    field: dialog.field,
+                    message: error.render(false, self.lang),
+                }];
+                return Ok(false);
+            }
+        };
+        dialog.warnings.clear();
+        dialog.parent_summary = None;
+
+        if dialog.summary.trim().is_empty() {
+            push_create_warning(&mut dialog.warnings, CreateField::Summary, labels.create_summary_blank);
+        }
+        let issue_type_name = dialog.issue_type().name.clone();
+        let issue_type_hierarchy = dialog.issue_type().hierarchy;
+        if !configured
+            .issue_types
+            .iter()
+            .any(|configured| configured.name.eq_ignore_ascii_case(&issue_type_name))
+        {
+            push_create_warning(&mut dialog.warnings, CreateField::Type, labels.create_type_invalid);
+        }
+        if let Some(priority) = dialog.priority()
+            && !configured
+                .priorities
+                .iter()
+                .any(|configured| configured.name.eq_ignore_ascii_case(priority))
+        {
+            push_create_warning(&mut dialog.warnings, CreateField::Priority, labels.create_priority_invalid);
+        }
+        let parent = (!dialog.parent.trim().is_empty()).then(|| dialog.parent.trim().to_owned());
+        if let Err(error) = self
+            .store
+            .validate_create_parent(&dialog.project, issue_type_hierarchy, parent.as_deref())
+        {
+            let message = if matches!(error, AppError::NotFound(_)) {
+                labels.create_parent_missing
+            } else {
+                labels.create_parent_invalid
+            };
+            push_create_warning(&mut dialog.warnings, CreateField::Parent, message);
+        } else if let Some(parent) = &parent {
+            dialog.parent_summary = Some(self.store.issue(parent, false, false)?.summary);
+        }
+
+        let parsed_start = validate_create_date(&mut dialog.warnings, CreateField::Start, dialog.start.trim(), labels.create_start_invalid);
+        let parsed_due = validate_create_date(&mut dialog.warnings, CreateField::Due, dialog.due.trim(), labels.create_due_invalid);
+        if let (Some(start), Some(due)) = (parsed_start, parsed_due)
+            && start > due
+        {
+            push_create_warning(&mut dialog.warnings, CreateField::Start, labels.create_start_after_due);
+        }
+
+        let required = configured
+            .required_fields
+            .iter()
+            .filter(|required| required.issue_type.eq_ignore_ascii_case(&issue_type_name))
+            .map(|required| required.field.as_str())
+            .collect::<BTreeSet<_>>();
+        if required.contains("priority") && dialog.priority().is_none() {
+            push_create_warning(
+                &mut dialog.warnings,
+                CreateField::Priority,
+                &i18n::tui_create_required(self.lang, issue_labels.priority),
+            );
+        }
+        if required.contains("start_date") && dialog.start.trim().is_empty() {
+            push_create_warning(&mut dialog.warnings, CreateField::Start, labels.create_start_required);
+        }
+        if required.contains("due_date") && dialog.due.trim().is_empty() {
+            push_create_warning(&mut dialog.warnings, CreateField::Due, labels.create_due_required);
+        }
+        for field in ["story_points", "description"] {
+            if required.contains(field) {
+                let label = if field == "story_points" {
+                    issue_labels.points
+                } else {
+                    issue_labels.description
+                };
+                push_create_warning(&mut dialog.warnings, CreateField::Summary, &i18n::tui_create_required(self.lang, label));
+            }
+        }
+        if let Some(warning) = dialog.warnings.first() {
+            dialog.field = warning.field;
+            dialog.candidates_open = dialog.field == CreateField::Parent;
+        }
+        Ok(dialog.warnings.is_empty())
+    }
+
+    fn create_confirmed_issue(&mut self, dialog: &mut CreateDialog) -> AppResult<bool> {
+        crate::store::git_sync::fetch_before_create(&mut self.store);
+        let result = self.store.create_issue(
+            CreateIssueInput {
+                project: dialog.project.clone(),
+                issue_type: dialog.issue_type().name.clone(),
+                summary: dialog.summary.clone(),
+                parent: (!dialog.parent.trim().is_empty()).then(|| dialog.parent.trim().to_owned()),
+                priority: dialog.priority().map(str::to_owned),
+                start: (!dialog.start.trim().is_empty()).then(|| dialog.start.trim().to_owned()),
+                due: (!dialog.due.trim().is_empty()).then(|| dialog.due.trim().to_owned()),
+                points: None,
+                labels: Vec::new(),
+                description: String::new(),
+            },
+            "tui",
+        );
+        match result {
+            Ok(_) => {
+                self.finish_write(Ok(()))?;
+                Ok(false)
+            }
+            Err(error) => {
+                dialog.view = CreateView::Form;
+                dialog.warnings = vec![CreateWarning {
+                    field: dialog.field,
+                    message: error.render(false, self.lang),
+                }];
+                Ok(true)
+            }
+        }
     }
 
     fn edit_description(&mut self) -> AppResult<()> {
@@ -5526,20 +5786,42 @@ fn active_date<'a>(start: &'a mut String, due: &'a mut String, field: DateField)
     }
 }
 
-fn active_create<'a>(
-    issue_type: &'a mut String,
-    summary: &'a mut String,
-    parent: &'a mut String,
-    start: &'a mut String,
-    due: &'a mut String,
-    field: CreateField,
-) -> &'a mut String {
-    match field {
-        CreateField::Summary => summary,
-        CreateField::Type => issue_type,
-        CreateField::Parent => parent,
-        CreateField::Start => start,
-        CreateField::Due => due,
+fn active_create(dialog: &mut CreateDialog) -> &mut String {
+    match dialog.field {
+        CreateField::Summary => &mut dialog.summary,
+        CreateField::Parent => &mut dialog.parent,
+        CreateField::Start => &mut dialog.start,
+        CreateField::Due => &mut dialog.due,
+        CreateField::Type | CreateField::Priority => unreachable!("choice fields are not text editable"),
+    }
+}
+
+fn wrapped_index(current: usize, len: usize, step: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (current as isize + step).rem_euclid(len as isize) as usize
+}
+
+fn push_create_warning(warnings: &mut Vec<CreateWarning>, field: CreateField, message: &str) {
+    if warnings.iter().all(|warning| warning.field != field) {
+        warnings.push(CreateWarning {
+            field,
+            message: message.to_owned(),
+        });
+    }
+}
+
+fn validate_create_date(warnings: &mut Vec<CreateWarning>, field: CreateField, value: &str, invalid_message: &str) -> Option<NaiveDate> {
+    if value.is_empty() {
+        return None;
+    }
+    match NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        Ok(date) if date.format("%Y-%m-%d").to_string() == value => Some(date),
+        _ => {
+            push_create_warning(warnings, field, invalid_message);
+            None
+        }
     }
 }
 

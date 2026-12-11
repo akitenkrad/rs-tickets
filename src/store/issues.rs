@@ -31,6 +31,13 @@ pub struct CreateIssueInput {
     pub description: String,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct CreateParentCandidate {
+    pub(crate) key: String,
+    pub(crate) summary: String,
+    pub(crate) seq: i64,
+}
+
 #[derive(Debug, Default)]
 pub struct EditIssueInput {
     pub summary: Option<String>,
@@ -155,6 +162,38 @@ struct TransitionPlan {
 }
 
 impl Store {
+    /// Returns the issues that the store's own hierarchy rule accepts as a parent for a new issue.
+    /// Candidate visibility is deliberately stricter than hand-entered parent validation: the
+    /// picker only offers unfinished, unarchived issues.
+    pub(crate) fn create_parent_candidates(&self, project: &str, hierarchy: i64) -> AppResult<Vec<CreateParentCandidate>> {
+        let project = self.resolve_project_key(project)?;
+        let mut statement = self.connection.prepare(
+            "SELECT i.key, i.summary, i.seq
+             FROM issues i
+             JOIN statuses s ON s.project_key = i.project_key AND s.name = i.status
+             WHERE i.project_key = ?1 AND i.archived_at IS NULL AND s.category != 'done'
+             ORDER BY i.seq DESC",
+        )?;
+        let candidates = statement
+            .query_map([&project], |row| {
+                Ok(CreateParentCandidate {
+                    key: row.get(0)?,
+                    summary: row.get(1)?,
+                    seq: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(candidates
+            .into_iter()
+            .filter(|candidate| validate_hierarchy(&self.connection, &project, hierarchy, Some(&candidate.key)).is_ok())
+            .collect())
+    }
+
+    pub(crate) fn validate_create_parent(&self, project: &str, hierarchy: i64, parent: Option<&str>) -> AppResult<()> {
+        let project = self.resolve_project_key(project)?;
+        validate_hierarchy(&self.connection, &project, hierarchy, parent)
+    }
+
     pub fn create_issue(&mut self, input: CreateIssueInput, actor: &str) -> AppResult<IssueView> {
         let mut input = input;
         input.project = self.resolve_project_key(&input.project)?;

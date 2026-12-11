@@ -11,8 +11,8 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use term_graphics::image_cache::{ImageRegions, place_image};
 
 use super::app::{
-    App, CreateField, DateField, DueFilter, FilterEditor, FilterField, ListSortField, Modal, ObsidianSettingField, PlanningFocus, PropertyEditor,
-    Row, Screen, SortEditor, SprintChoiceKind, SprintCreateField, parent_choice_indices,
+    App, CreateDialog, CreateField, CreateView, DateField, DueFilter, FilterEditor, FilterField, ListSortField, Modal, ObsidianSettingField,
+    PlanningFocus, PropertyEditor, Row, Screen, SortEditor, SprintChoiceKind, SprintCreateField, parent_choice_indices,
 };
 use super::calendar::{self, CalendarIssue, CalendarMode, PlacedBand};
 use super::editor::EditorCommandSource;
@@ -1499,12 +1499,12 @@ fn shared_key_line(app: &App, labels: &i18n::TuiLabels, width: usize) -> Line<'s
             return Line::from(spans);
         }
     }
-    // The keys alone. Should even they not fit, `u`, `r`, `A`, `L`, `Tab`, and `q` go in turn;
+    // The keys alone. Should even they not fit, `r`, `A`, `L`, `Tab`, and `q` go in turn;
     // `?` stays.
     let mut keys = short.iter().map(|(key, _)| *key).collect::<Vec<_>>();
     let keys_width =
         |keys: &[&str]| keys.iter().map(|key| unicode_width::UnicodeWidthStr::width(*key) + 2).sum::<usize>() + keys.len().saturating_sub(1);
-    for drop in ["u", "r", "A", "L", "Tab", "q"] {
+    for drop in ["r", "A", "L", "Tab", "q"] {
         if keys_width(&keys) <= width {
             break;
         }
@@ -1536,13 +1536,11 @@ fn screen_help_groups(app: &App, labels: &i18n::TuiLabels) -> &'static [i18n::Ke
     }
 }
 
-/// The keys every screen shares, in the last group of the footer: `u` goes in the view of every
-/// ledger, where it does nothing, and `q` goes back on the details.
+/// The keys every screen shares, in the last group of the footer: `q` goes back on the details.
 fn shared_pairs(app: &App, labels: &i18n::TuiLabels, pairs: &[i18n::KeyHelpPair]) -> Vec<i18n::KeyHelpPair> {
     pairs
         .iter()
         .copied()
-        .filter(|(key, _)| !(app.is_all_stores() && *key == "u"))
         .map(|pair| if app.is_detail() && pair.0 == "q" { labels.detail_back } else { pair })
         .collect()
 }
@@ -2192,26 +2190,11 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                 .collect(),
             (notes.len() as u16 + 3).clamp(4, 14),
         ),
-        Modal::Create {
-            issue_type,
-            summary,
-            parent,
-            start,
-            due,
-            field,
-            ..
-        } => (
-            labels.create,
-            vec![
-                modal_field(labels.summary, summary, matches!(field, CreateField::Summary)),
-                modal_field(i18n::issue_labels(lang).issue_type, issue_type, matches!(field, CreateField::Type)),
-                modal_field(labels.parent, parent, matches!(field, CreateField::Parent)),
-                modal_field(i18n::issue_labels(lang).start, start, matches!(field, CreateField::Start)),
-                modal_field(i18n::issue_labels(lang).due, due, matches!(field, CreateField::Due)),
-                Line::styled(labels.create_hint, Style::new().fg(Color::DarkGray)),
-            ],
-            8,
-        ),
+        Modal::Create(dialog) => {
+            let (title, lines) = create_modal_lines(dialog, &labels, lang, frame.area().height);
+            let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX).min(frame.area().height);
+            (title, lines, height)
+        }
         Modal::SprintCreate {
             editing,
             name,
@@ -2258,7 +2241,7 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
     // 64 columns to fit its longest option. Other windows keep their fixed width.
     let width = if matches!(
         modal,
-        Modal::SprintChoice { .. } | Modal::Help | Modal::CalendarViews { .. } | Modal::CalendarIssues { .. }
+        Modal::Create(_) | Modal::SprintChoice { .. } | Modal::Help | Modal::CalendarViews { .. } | Modal::CalendarIssues { .. }
     ) {
         let content = lines.iter().map(Line::width).max().unwrap_or(0);
         u16::try_from(content + 2)
@@ -2574,6 +2557,96 @@ fn help_section_lines(heading: &'static str, pairs: &[i18n::KeyHelpPair], headin
 
 fn modal_field(label: &str, value: &str, active: bool) -> Line<'static> {
     Line::raw(format!("{} {label}: {value}", if active { ">" } else { " " }))
+}
+
+fn create_modal_lines(dialog: &CreateDialog, labels: &i18n::TuiLabels, lang: Lang, frame_height: u16) -> (&'static str, Vec<Line<'static>>) {
+    let issue_labels = i18n::issue_labels(lang);
+    if dialog.view == CreateView::Confirm {
+        let parent = if dialog.parent.is_empty() {
+            labels.none.to_owned()
+        } else if let Some(summary) = &dialog.parent_summary {
+            format!("{}  {summary}", dialog.parent)
+        } else {
+            dialog.parent.clone()
+        };
+        return (
+            labels.create_confirm,
+            vec![
+                Line::raw(format!("{}: {}", labels.create_ledger, dialog.ledger.as_deref().unwrap_or(labels.none))),
+                Line::raw(format!("{}: {}", labels.create_project, dialog.project)),
+                Line::raw(format!("{}: {}", issue_labels.issue_type, dialog.issue_type().name)),
+                Line::raw(format!("{}: {}", issue_labels.priority, dialog.priority().unwrap_or(labels.none))),
+                Line::raw(format!("{}: {}", labels.summary, dialog.summary)),
+                Line::raw(format!("{}: {parent}", labels.parent)),
+                Line::raw(format!(
+                    "{}: {}",
+                    issue_labels.start,
+                    if dialog.start.is_empty() { labels.none } else { &dialog.start }
+                )),
+                Line::raw(format!(
+                    "{}: {}",
+                    issue_labels.due,
+                    if dialog.due.is_empty() { labels.none } else { &dialog.due }
+                )),
+                Line::styled(labels.create_confirm_hint, Style::new().fg(Color::DarkGray)),
+            ],
+        );
+    }
+
+    let mut lines = vec![
+        modal_field(labels.summary, &dialog.summary, dialog.field == CreateField::Summary),
+        modal_field(issue_labels.issue_type, &dialog.issue_type().name, dialog.field == CreateField::Type),
+        modal_field(
+            issue_labels.priority,
+            dialog.priority().unwrap_or(labels.none),
+            dialog.field == CreateField::Priority,
+        ),
+        modal_field(labels.parent, &dialog.parent, dialog.field == CreateField::Parent),
+    ];
+    if dialog.field == CreateField::Parent && dialog.candidates_open {
+        let choices = dialog.filtered_candidate_indices();
+        let fixed_lines = 6 + dialog.warnings.len() + 1;
+        let visible = usize::from(frame_height.saturating_sub(u16::try_from(fixed_lines + 2).unwrap_or(u16::MAX))).min(8);
+        let offset = choice_offset(dialog.candidate_selected, choices.len(), visible.max(1));
+        if choices.is_empty() {
+            lines.push(Line::styled(labels.no_matches, Style::new().fg(Color::DarkGray)));
+        } else {
+            lines.extend(choices.iter().enumerate().skip(offset).take(visible).map(|(row, index)| {
+                let candidate = &dialog.candidates[*index];
+                let text = truncate_to_width(
+                    &format!(
+                        "{} {}  {}",
+                        if row == dialog.candidate_selected { ">" } else { " " },
+                        candidate.key,
+                        candidate.summary
+                    ),
+                    74,
+                );
+                let line = Line::raw(text);
+                if row == dialog.candidate_selected {
+                    line.style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+                } else {
+                    line
+                }
+            }));
+        }
+    }
+    lines.push(modal_field(issue_labels.start, &dialog.start, dialog.field == CreateField::Start));
+    lines.push(modal_field(issue_labels.due, &dialog.due, dialog.field == CreateField::Due));
+    lines.extend(
+        dialog
+            .warnings
+            .iter()
+            .map(|warning| Line::styled(format!("! {}", warning.message), Style::new().fg(Color::Red))),
+    );
+    let hint = match dialog.field {
+        CreateField::Type => labels.create_type_hint,
+        CreateField::Priority => labels.create_priority_hint,
+        CreateField::Parent if dialog.candidates_open => labels.create_parent_hint,
+        _ => labels.create_hint,
+    };
+    lines.push(Line::styled(hint, Style::new().fg(Color::DarkGray)));
+    (labels.create, lines)
 }
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {

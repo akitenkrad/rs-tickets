@@ -94,6 +94,7 @@ fn status_dates_and_creation_write_as_tui_and_update_snapshot() {
     app.handle_key(Key::Char('n')).unwrap();
     type_text(&mut app, "Created in TUI");
     app.handle_key(Key::Enter).unwrap();
+    app.handle_key(Key::Char('y')).unwrap();
 
     assert!(db.parent().unwrap().join("snapshot.json").exists());
     let store = Store::open(&db).unwrap();
