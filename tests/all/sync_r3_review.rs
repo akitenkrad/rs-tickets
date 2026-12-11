@@ -1,11 +1,11 @@
-//! P1 review, round 3 (07 §4): migration counters, sprint numbers, undo of pre-migration
-//! operations, uniqueness on undo, undo after a project rename, and `doctor`.
+//! P1 review, round 3 (07 §4): migration counters, sprint numbers, aliases, and `doctor`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use rs_tickets::i18n::Lang;
 use rs_tickets::store::Store;
+use rs_tickets::sync::{CommandHeader, EntityUid, Hlc, Op, OpId, Operation};
 use rs_tickets::tui::app::{App, Key};
 use rs_tickets::tui::editor::NoopEditor;
 use rusqlite::Connection;
@@ -80,10 +80,6 @@ impl Cli {
         stderr
     }
 
-    fn last_operation(&mut self) -> String {
-        self.ok(&["undo", "--list", "--limit", "1"])["operations"][0]["id"].to_string()
-    }
-
     fn connection(&self) -> Connection {
         Connection::open(self.db()).unwrap()
     }
@@ -121,39 +117,8 @@ fn v5_database(path: &Path) -> Connection {
     connection
 }
 
-fn legacy_operation(connection: &Connection, kind: &str, summary: &str) -> i64 {
-    connection
-        .execute(
-            "INSERT INTO operations(at,actor,kind,summary) VALUES (?1,'legacy',?2,?3)",
-            rusqlite::params![AT, kind, summary],
-        )
-        .unwrap();
-    connection.last_insert_rowid()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn legacy_event(
-    connection: &Connection,
-    operation: i64,
-    issue: Option<&str>,
-    sprint: Option<i64>,
-    kind: &str,
-    field: Option<&str>,
-    old: Option<&str>,
-    new: Option<&str>,
-) {
-    connection
-        .execute(
-            "INSERT INTO events(at,actor,issue_key,sprint_id,kind,field,old_value,new_value,operation_id)
-             VALUES (?1,'legacy',?2,?3,?4,?5,?6,?7,?8)",
-            rusqlite::params![AT, issue, sprint, kind, field, old, new, operation],
-        )
-        .unwrap();
-}
-
 /// H7: the v6 migration rebuilds `views` and `recur_rules`; their AUTOINCREMENT counters survive,
-/// so a view or rule created after the migration never takes the id of one deleted before it. The
-/// pre-migration delete cannot be undone (H8), and the later rows stay as they are.
+/// so a view or rule created after the migration never takes the id of one deleted before it.
 #[test]
 fn sync_r3_h7_migration_keeps_the_autoincrement_counters() {
     let mut cli = Cli::new();
@@ -167,22 +132,7 @@ fn sync_r3_h7_migration_keeps_the_autoincrement_counters() {
                       ('DEMO','r2','R2','Task','[]','daily',1,'2026-12-01','{AT}','{AT}');"
         ))
         .unwrap();
-    let view_snapshot = serde_json::json!({
-        "id": 2, "project": "DEMO", "name": "b", "definition": "{}", "created": AT, "updated": AT,
-    })
-    .to_string();
     connection.execute("DELETE FROM views WHERE id=2", []).unwrap();
-    let view_delete = legacy_operation(&connection, "view_delete", "view delete DEMO b");
-    legacy_event(
-        &connection,
-        view_delete,
-        None,
-        None,
-        "view_snapshot",
-        Some("2"),
-        Some(&view_snapshot),
-        None,
-    );
     connection.execute("DELETE FROM recur_rules WHERE id=2", []).unwrap();
     assert_eq!(
         connection
@@ -220,87 +170,8 @@ fn sync_r3_h7_migration_keeps_the_autoincrement_counters() {
         3,
         "a new rule reused a deleted id"
     );
-
-    let message = cli.fails(&["undo", &view_delete.to_string(), "--yes"], 1);
-    assert!(message.contains("before the operation log"), "{message}");
     assert_eq!(cli.scalar::<String>("SELECT name FROM views WHERE id=3"), "c");
     assert_eq!(cli.scalar::<i64>("SELECT COUNT(*) FROM views"), 2);
-}
-
-/// H8・M5: operations from before the migration are listed as not undoable, and undoing one is
-/// refused with a message (not an internal error), whatever its kind.
-#[test]
-fn sync_r3_h8_m5_pre_migration_operations_are_not_undoable() {
-    let mut cli = Cli::new();
-    let connection = v5_database(&cli.db());
-    connection
-        .execute_batch(&format!(
-            "INSERT INTO labels(issue_key,label) VALUES ('DEMO-1','bug');
-             INSERT INTO links(link_type,source_key,target_key,created_at) VALUES ('Blocks','DEMO-1','DEMO-2','{AT}');
-             INSERT INTO sprints(project_key,name,state,created_at) VALUES ('DEMO','S1','future','{AT}');
-             INSERT INTO sprint_issues(sprint_id,issue_key,added_at) VALUES (1,'DEMO-2','{AT}');"
-        ))
-        .unwrap();
-    let edit = legacy_operation(&connection, "edit", "edit DEMO-1");
-    legacy_event(
-        &connection,
-        edit,
-        Some("DEMO-1"),
-        None,
-        "field_changed",
-        Some("summary"),
-        Some("Zero"),
-        Some("One"),
-    );
-    let label = legacy_operation(&connection, "edit", "edit DEMO-1 labels");
-    legacy_event(&connection, label, Some("DEMO-1"), None, "label_added", Some("labels"), None, Some("bug"));
-    let link = legacy_operation(&connection, "link", "link DEMO-1 blocks DEMO-2");
-    let stored = serde_json::json!({"link_type": "Blocks", "source_key": "DEMO-1", "target_key": "DEMO-2", "created_at": AT}).to_string();
-    legacy_event(&connection, link, Some("DEMO-1"), None, "link_snapshot", None, None, Some(&stored));
-    legacy_event(&connection, link, Some("DEMO-2"), None, "link_snapshot", None, None, Some(&stored));
-    let sprint = legacy_operation(&connection, "sprint_add", "sprint add 1");
-    legacy_event(
-        &connection,
-        sprint,
-        Some("DEMO-2"),
-        Some(1),
-        "sprint_moved",
-        Some("sprint"),
-        None,
-        Some("1"),
-    );
-    drop(connection);
-
-    // A write after the migration, on the issue the legacy edit changed (H8).
-    cli.ok(&["edit", "DEMO-1", "--summary", "Later"]);
-    let listed = cli.ok(&["undo", "--list"]);
-    let operations = listed["operations"].as_array().unwrap();
-    for legacy in [edit, label, link, sprint] {
-        let row = operations.iter().find(|row| row["id"] == legacy).unwrap();
-        assert_eq!(row["undoable"], false, "legacy operation {legacy} is offered: {row}");
-    }
-    assert_eq!(operations[0]["undoable"], true, "the operation after the migration stays undoable");
-    let human = cli.command(&cli.db(), &["undo", "--list"], false);
-    let human = String::from_utf8(human.stdout).unwrap();
-    assert!(
-        human
-            .lines()
-            .filter(|line| line.contains("legacy"))
-            .all(|line| line.contains("not undoable")),
-        "{human}"
-    );
-    for legacy in [edit, label, link, sprint] {
-        let message = cli.fails(&["undo", &legacy.to_string(), "--yes"], 1);
-        assert!(message.contains("before the operation log"), "{message}");
-        assert!(!message.contains("internal"), "{message}");
-    }
-    assert_eq!(cli.ok(&["show", "DEMO-1"])["summary"], "Later");
-    // `undo` without an id takes the newest undoable operation and never reaches the legacy ones.
-    cli.ok(&["undo", "--yes"]);
-    assert_eq!(cli.ok(&["show", "DEMO-1"])["summary"], "One");
-    let message = cli.fails(&["undo", "--yes"], 1);
-    assert!(message.contains("undoable operation"), "{message}");
-    assert_eq!(cli.ok(&["show", "DEMO-1"])["summary"], "One");
 }
 
 /// M9: export and restore carry the AUTOINCREMENT counters, so the restored database does not
@@ -335,8 +206,69 @@ fn sync_r3_m9_restore_keeps_the_sequence_counters() {
     assert_eq!(id, 3, "the restored database reused view id 2");
 }
 
-/// Builds the state of the review's `sprint_seq.sh`: S1〜S3, then S2 deleted and the delete undone,
-/// so S2 has id 4 and number 2.
+/// Recreates a deleted sprint number with an ordinary operation, as can happen when replicas
+/// concurrently create sprints with the same number.
+fn apply_recreated_sprint(path: &Path, seq: u64, name: &str) {
+    let mut connection = Connection::open(path).unwrap();
+    let (project, issue, replica, last_hlc): (String, String, String, String) = connection
+        .query_row(
+            "SELECT p.uid,i.uid,(SELECT replica_id FROM local_replica),(SELECT MAX(hlc) FROM applied_ops)
+             FROM projects p JOIN issues i ON i.key='DEMO-1' WHERE p.key='DEMO'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    let replica = replica.parse().unwrap();
+    let last_hlc = last_hlc.parse::<Hlc>().unwrap();
+    let target = EntityUid::from_u128(0xe102);
+    let group = OpId::from_u128(0xe103);
+    let create = Op {
+        id: OpId::from_u128(0xe101),
+        hlc: Hlc {
+            wall_ms: last_hlc.wall_ms,
+            counter: last_hlc.counter + 1,
+            replica,
+        },
+        action: Operation::SprintCreate {
+            project,
+            seq,
+            fields: [("name".to_owned(), serde_json::json!(name))].into(),
+            external_id: None,
+        },
+        target,
+        group,
+        actor: "replica".to_owned(),
+        replica,
+        cmd: Some(CommandHeader {
+            kind: "sprint_create".to_owned(),
+            summary: format!("sprint create {name}"),
+            n: 2,
+            undoes: None,
+        }),
+    };
+    let add = Op {
+        id: OpId::from_u128(0xe104),
+        hlc: Hlc {
+            wall_ms: last_hlc.wall_ms,
+            counter: last_hlc.counter + 2,
+            replica,
+        },
+        action: Operation::SprintMemberAdd {
+            issue: issue.parse().unwrap(),
+        },
+        target,
+        group,
+        actor: "replica".to_owned(),
+        replica,
+        cmd: None,
+    };
+    rs_tickets::store::SqliteApplier::new(&mut connection)
+        .apply_group(&[create, add])
+        .unwrap();
+}
+
+/// Builds S1〜S3, deletes S2, then receives another ordinary create for sprint number 2, so the
+/// replacement has id 4 and number 2.
 fn recreated_sprint_session() -> Cli {
     let mut cli = Cli::new();
     cli.ok(&["project", "create", "DEMO", "--name", "Demo"]);
@@ -346,7 +278,7 @@ fn recreated_sprint_session() -> Cli {
     }
     cli.ok(&["sprint", "add", "2", "DEMO-1"]);
     cli.ok(&["sprint", "delete", "2", "--yes"]);
-    cli.ok(&["undo", "--yes"]);
+    apply_recreated_sprint(&cli.db(), 2, "S2 replacement");
     assert_eq!(cli.scalar::<i64>("SELECT id FROM sprints WHERE seq=2"), 4);
     cli
 }
@@ -415,8 +347,8 @@ fn sync_r3_m3_planning_screen_uses_the_sprint_number() {
         .unwrap();
     store.add_to_sprint(sprint.sprint.id, std::slice::from_ref(&issue.key), "test").unwrap();
     store.delete_sprint(sprint.sprint.id, "test").unwrap();
-    store.undo(None, "test").unwrap();
     drop(store);
+    apply_recreated_sprint(&db, 1, "S1 replacement");
     let id: i64 = Connection::open(&db)
         .unwrap()
         .query_row("SELECT id FROM sprints WHERE seq=1", [], |row| row.get(0))
@@ -427,67 +359,6 @@ fn sync_r3_m3_planning_screen_uses_the_sprint_number() {
     app.handle_key(Key::Char('3')).unwrap();
     assert!(app.is_planning());
     assert_eq!(app.planning_sprint_keys(), vec![issue.key.as_str()]);
-}
-
-/// M4: undo checks what the removed unique constraints used to: one active sprint per project, and
-/// one view and one rule per name.
-#[test]
-fn sync_r3_m4_undo_keeps_names_and_the_active_sprint_unique() {
-    let mut cli = Cli::new();
-    cli.ok(&["project", "create", "DEMO", "--name", "Demo"]);
-    cli.ok(&["sprint", "create", "--project", "DEMO", "--name", "S1"]);
-    cli.ok(&["sprint", "create", "--project", "DEMO", "--name", "S2"]);
-    cli.ok(&["sprint", "start", "1"]);
-    cli.ok(&["sprint", "complete", "1", "--carry-over", "backlog"]);
-    let complete = cli.last_operation();
-    cli.ok(&["sprint", "start", "2"]);
-    let message = cli.fails(&["undo", &complete, "--yes"], 1);
-    assert!(message.contains("active sprint"), "{message}");
-    assert_eq!(cli.scalar::<i64>("SELECT COUNT(*) FROM sprints WHERE state='active'"), 1);
-
-    cli.ok(&["view", "save", "--project", "DEMO", "mine", "--jql", "priority = High"]);
-    cli.ok(&["view", "delete", "--project", "DEMO", "mine", "--yes"]);
-    let view_delete = cli.last_operation();
-    cli.ok(&["view", "save", "--project", "DEMO", "mine", "--jql", "priority = Low"]);
-    let message = cli.fails(&["undo", &view_delete, "--yes"], 1);
-    assert!(message.contains("mine"), "{message}");
-    assert_eq!(cli.scalar::<i64>("SELECT COUNT(*) FROM views WHERE name='mine'"), 1);
-
-    cli.ok(&["view", "save", "--project", "DEMO", "old", "--jql", "priority = High"]);
-    cli.ok(&["view", "rename", "--project", "DEMO", "old", "new"]);
-    let rename = cli.last_operation();
-    cli.ok(&["view", "save", "--project", "DEMO", "old", "--jql", "priority = Low"]);
-    cli.fails(&["undo", &rename, "--yes"], 1);
-    assert_eq!(cli.scalar::<i64>("SELECT COUNT(*) FROM views WHERE name='old'"), 1);
-
-    let rule = |name: &str, summary: &str| {
-        vec![
-            "recur".to_owned(),
-            "add".to_owned(),
-            "--project".to_owned(),
-            "DEMO".to_owned(),
-            name.to_owned(),
-            "--summary".to_owned(),
-            summary.to_owned(),
-            "--type".to_owned(),
-            "Task".to_owned(),
-            "--every".to_owned(),
-            "daily".to_owned(),
-            "--from".to_owned(),
-            "2026-12-02".to_owned(),
-            "--horizon".to_owned(),
-            "0".to_owned(),
-        ]
-    };
-    let first = rule("rr", "R {n}");
-    cli.ok(&first.iter().map(String::as_str).collect::<Vec<_>>());
-    cli.ok(&["recur", "remove", "--project", "DEMO", "rr", "--yes"]);
-    let recur_remove = cli.last_operation();
-    let second = rule("rr", "R2 {n}");
-    cli.ok(&second.iter().map(String::as_str).collect::<Vec<_>>());
-    let message = cli.fails(&["undo", &recur_remove, "--yes"], 1);
-    assert!(message.contains("rr"), "{message}");
-    assert_eq!(cli.scalar::<i64>("SELECT COUNT(*) FROM recur_rules WHERE name='rr'"), 1);
 }
 
 /// M4: the non-unique indexes that replace the removed unique constraints exist, and `doctor`
@@ -525,107 +396,6 @@ fn sync_r3_m4_doctor_reports_duplicates() {
     let human = cli.command(&cli.db(), &["doctor"], false);
     let human = String::from_utf8(human.stdout).unwrap();
     assert!(human.contains("duplicate"), "{human}");
-}
-
-/// M7 and the R1・R2 findings: after a project rename, the link, parent, view, rule edit, rule
-/// removal and sprint deletion made before it can still be undone.
-#[test]
-fn sync_r3_m7_undo_after_a_project_rename() {
-    let mut cli = Cli::new();
-    cli.ok(&["project", "create", "DEMO", "--name", "Demo"]);
-    for summary in ["A", "B", "C", "D"] {
-        cli.ok(&["create", "--project", "DEMO", "--type", "Task", "--summary", summary]);
-    }
-    cli.ok(&["create", "--project", "DEMO", "--type", "Epic", "--summary", "P"]);
-    cli.ok(&["link", "DEMO-1", "--blocks", "DEMO-2"]);
-    let link = cli.last_operation();
-    cli.ok(&["edit", "DEMO-3", "--parent", "DEMO-5"]);
-    cli.ok(&["edit", "DEMO-3", "--no-parent"]);
-    let parent = cli.last_operation();
-    cli.ok(&[
-        "recur",
-        "add",
-        "--project",
-        "DEMO",
-        "rr",
-        "--summary",
-        "R {n}",
-        "--type",
-        "Task",
-        "--every",
-        "daily",
-        "--from",
-        "2026-12-01",
-        "--horizon",
-        "0",
-        "--parent",
-        "DEMO-5",
-    ]);
-    cli.ok(&["recur", "edit", "--project", "DEMO", "rr", "--summary", "RR {n}"]);
-    let recur_edit = cli.last_operation();
-    cli.ok(&[
-        "recur",
-        "add",
-        "--project",
-        "DEMO",
-        "gone",
-        "--summary",
-        "G {n}",
-        "--type",
-        "Task",
-        "--every",
-        "daily",
-        "--from",
-        "2026-12-01",
-        "--horizon",
-        "0",
-    ]);
-    cli.ok(&["recur", "remove", "--project", "DEMO", "gone", "--yes"]);
-    let recur_remove = cli.last_operation();
-    cli.ok(&["view", "save", "--project", "DEMO", "v", "--jql", "status = Done"]);
-    cli.ok(&["view", "delete", "--project", "DEMO", "v", "--yes"]);
-    let view_delete = cli.last_operation();
-    cli.ok(&["sprint", "create", "--project", "DEMO", "--name", "Del"]);
-    cli.ok(&["sprint", "add", "1", "DEMO-4"]);
-    cli.ok(&["sprint", "delete", "1", "--yes"]);
-    let sprint_delete = cli.last_operation();
-    cli.ok(&["project", "rename", "DEMO", "WORK", "--name", "Work", "--yes"]);
-
-    cli.ok(&["undo", &link, "--yes"]);
-    assert_eq!(cli.scalar::<i64>("SELECT COUNT(*) FROM links"), 0);
-    cli.ok(&["undo", &parent, "--yes"]);
-    assert_eq!(cli.ok(&["show", "WORK-3"])["parent"], "WORK-5");
-    cli.ok(&["undo", &recur_edit, "--yes"]);
-    assert_eq!(cli.scalar::<String>("SELECT summary_template FROM recur_rules WHERE name='rr'"), "R {n}");
-    assert_eq!(cli.scalar::<String>("SELECT parent_key FROM recur_rules WHERE name='rr'"), "WORK-5");
-    cli.ok(&["undo", &recur_remove, "--yes"]);
-    assert_eq!(cli.scalar::<String>("SELECT project_key FROM recur_rules WHERE name='gone'"), "WORK");
-    cli.ok(&["undo", &view_delete, "--yes"]);
-    assert_eq!(cli.scalar::<String>("SELECT project_key FROM views WHERE name='v'"), "WORK");
-    cli.ok(&["undo", &sprint_delete, "--yes"]);
-    assert_eq!(cli.scalar::<String>("SELECT project_key FROM sprints WHERE name='Del'"), "WORK");
-    assert_eq!(cli.ok(&["list", "--jql", "sprint = 1"])["issues"][0]["key"], "WORK-4");
-}
-
-/// M7: after a project is renamed twice, an unlink made before both renames is undone through the
-/// uids of the link's tags.
-#[test]
-fn sync_r3_m7_undo_resolves_old_keys_to_the_renamed_entities() {
-    let mut cli = Cli::new();
-    cli.ok(&["project", "create", "DEMO", "--name", "Demo"]);
-    cli.ok(&["create", "--project", "DEMO", "--type", "Task", "--summary", "A"]);
-    cli.ok(&["create", "--project", "DEMO", "--type", "Task", "--summary", "B"]);
-    cli.ok(&["link", "DEMO-1", "--relates", "DEMO-2"]);
-    cli.ok(&["unlink", "DEMO-1", "--relates", "DEMO-2"]);
-    let unlink = cli.last_operation();
-    cli.ok(&["project", "rename", "DEMO", "WORK", "--name", "Work", "--yes"]);
-    cli.ok(&["project", "rename", "WORK", "TEAM", "--name", "Team", "--yes"]);
-    cli.ok(&["undo", &unlink, "--yes"]);
-    let links = cli
-        .connection()
-        .query_row("SELECT source_key||' '||target_key FROM links", [], |row| row.get::<_, String>(0))
-        .unwrap();
-    assert!(links == "TEAM-1 TEAM-2" || links == "TEAM-2 TEAM-1", "{links}");
 }
 
 /// Low (M12): renaming a project records the alias at the time of the rename, in any delivery

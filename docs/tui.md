@@ -43,7 +43,6 @@ These work on every screen, the detail view included, when no dialog is open.
 | `Tab` / `Shift+Tab` | Next / previous screen (Issues → Sprint → Planning → WBS → Calendar → Settings → Issues) |
 | `L` | Choose a ledger, or the view of every ledger (see [Ledgers](#ledgers)) |
 | `A` | Show the issues of every ledger, or return to the current ledger |
-| `u` | Confirm and undo the newest undoable operation (not in the view of every ledger) |
 | `r` | Reload now |
 | `?` | Show the keys of the current screen; `Esc` or `q` closes it |
 | `F` | Cycle the key guide through full, one line, and hidden |
@@ -71,8 +70,6 @@ The same keys move on every screen and in every dialog that lists choices.
 | `Enter` | Show the details of the selected issue |
 | `Esc` | Go back from the details; on Issues, leave a search, or else clear the filter; on Planning, clear the filter; otherwise nothing |
 | `←` `→`, `h` `l` | The arrows always mean the same as `h` / `l`: on Issues and WBS fold / open (or select the parent); on Planning switch tables; on Calendar move one day |
-
-Pressing `u` opens a confirmation dialog with the operation summary and affected issue count. Press `y` to undo or `n`/`Esc` to cancel. The screen reloads after success and keeps the current cursor position. A conflict or a non-undoable state is shown in the status line.
 
 ## Issues screen
 
@@ -128,7 +125,7 @@ Filters are kept separately from the query, so changing the query or toggling th
 
 **Sort (`o`).** Choose Due, Start, Priority, Status, Type, Updated, Created, Key, or Summary, or "Reset to default". `↑` `↓` select, `Tab` or `r` reverses the direction, and `Enter` applies; choosing the active field again reverses it. Priority order uses each issue's position in its project's list. Sorting applies separately among siblings at every level of the tree, with due date, priority, and creation time as tie-breakers. "Reset to default" returns to the `ORDER BY` of the query, or to key order when there is none.
 
-**Saved views (`v`, `V`).** `V` prompts for a name and saves the query, filter, sort key and direction, completed toggle, and backlog toggle in the database for the current project. If an active view exists, its name is prefilled; an existing name requires `y` before it is overwritten. `v` lists the project's views with short summaries. Select with `↑` `↓` (`g` / `G` for the first / last) and apply with `Enter`; `r` prompts for a new name, and `d` asks for `y`/`n` confirmation before deletion. `Esc` closes any view dialog. Save, overwrite, rename, and delete can each be undone with `u`.
+**Saved views (`v`, `V`).** `V` prompts for a name and saves the query, filter, sort key and direction, completed toggle, and backlog toggle in the database for the current project. If an active view exists, its name is prefilled; an existing name requires `y` before it is overwritten. `v` lists the project's views with short summaries. Select with `↑` `↓` (`g` / `G` for the first / last) and apply with `Enter`; `r` prompts for a new name, and `d` asks for `y`/`n` confirmation before deletion. `Esc` closes any view dialog.
 
 The header shows `View: <name>` beside the Query/Filter/Sort lines while the recalled or newly saved state is unchanged. It shows `View: <name>*` after changing the query, filter, sort, completed toggle, or backlog toggle. Saved filter values are names. A type renamed through `project type rename` resolves through its alias; a missing type or status is dropped and reported in the status line.
 
@@ -310,13 +307,13 @@ When [ledgers](sync.md) are registered, the TUI opens the ledger chosen as for a
 
 Every two seconds, the TUI checks only the monotonic event/operation revision in the database (of every ledger shown, in the view of every ledger). It reloads after that revision changes, for example after a CLI command in another terminal, and keeps the selected issue and the open branches. `r` reloads immediately.
 
-All writes use the same operations as the CLI, record the actor `tui`, and pass the displayed issue version. If the issue changed elsewhere in the meantime, the TUI reports it and reloads the issue instead of writing. A successful write also writes the configured snapshot; a snapshot failure appears as a warning and does not undo the change. In a ledger, a write is then committed and a background sync is started.
+All writes use the same operations as the CLI, record the actor `tui`, and pass the displayed issue version. If the issue changed elsewhere in the meantime, the TUI reports it and reloads the issue instead of writing. A successful write also writes the configured snapshot; a snapshot failure appears as a warning and does not roll back the change. In a ledger, a write is then committed and a background sync is started.
 
 ## Sprint planning
 
 Open Planning with `3` (previously `5`), or press `P` on the Sprint screen. Tab order is Issues → Sprint → Planning → WBS → Calendar → Settings. The left table contains incomplete, unarchived level-zero Backlog issues which are not in an active or future sprint. The right table contains every issue in the selected active or future sprint, including dimmed completed issues.
 
-Use `[`/`]` to select a sprint, `h`/`l` or the arrow keys to change tables, `j`/`k`, `g`/`G`, and `Ctrl+d`/`Ctrl+u` to move, and Space to mark multiple rows. `>` moves marked Backlog issues into the sprint and `<` returns marked incomplete sprint issues to the Backlog. Each batch is one undoable operation. `p` edits points, `o` cycles Backlog ordering, `/` filters by key or summary (`Esc` clears the filter), `N` creates a sprint, and Enter opens details. The summary shows planned and completed points, the average velocity of the latest three closed sprints, load, and unestimated count. Up to six closed-sprint velocity rows are shown when space permits.
+Use `[`/`]` to select a sprint, `h`/`l` or the arrow keys to change tables, `j`/`k`, `g`/`G`, and `Ctrl+d`/`Ctrl+u` to move, and Space to mark multiple rows. `>` moves marked Backlog issues into the sprint and `<` returns marked incomplete sprint issues to the Backlog. Each batch is one operation. `p` edits points, `o` cycles Backlog ordering, `/` filters by key or summary (`Esc` clears the filter), `N` creates a sprint, and Enter opens details. The summary shows planned and completed points, the average velocity of the latest three closed sprints, load, and unestimated count. Up to six closed-sprint velocity rows are shown when space permits.
 
 ## Obsidian notes
 

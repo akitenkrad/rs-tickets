@@ -142,17 +142,10 @@ fn view_name_without_project_must_be_unique() {
 }
 
 #[test]
-fn overwrite_rename_delete_and_each_undo_restore_the_previous_view() {
+fn overwrite_rename_and_delete_require_their_confirmations_and_persist() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     create_project(&db, "DEMO");
-
-    save(&db, "mine", "priority = High");
-    json(&run(&db, &["undo", "--yes"]));
-    assert_eq!(
-        error_json(&run(&db, &["view", "show", "--project", "DEMO", "mine"]), 1)["code"],
-        "not_found"
-    );
 
     save(&db, "mine", "priority = High");
     let refused = run(&db, &["view", "save", "--project", "DEMO", "mine", "--jql", "priority = Low"]);
@@ -165,23 +158,23 @@ fn overwrite_rename_delete_and_each_undo_restore_the_previous_view() {
         &db,
         &["view", "save", "--project", "DEMO", "mine", "--jql", "priority = Low", "--yes"],
     ));
-    json(&run(&db, &["undo", "--yes"]));
     assert_eq!(
         json(&run(&db, &["view", "show", "--project", "DEMO", "mine"]))["definition"]["query"],
-        "priority = High"
+        "priority = Low"
     );
 
     json(&run(&db, &["view", "rename", "--project", "DEMO", "mine", "renamed"]));
-    json(&run(&db, &["undo", "--yes"]));
-    assert_eq!(json(&run(&db, &["view", "show", "--project", "DEMO", "mine"]))["name"], "mine");
+    assert_eq!(json(&run(&db, &["view", "show", "--project", "DEMO", "renamed"]))["name"], "renamed");
 
-    let preview = error_json(&run(&db, &["view", "delete", "--project", "DEMO", "mine"]), 1);
+    let preview = error_json(&run(&db, &["view", "delete", "--project", "DEMO", "renamed"]), 1);
     assert!(preview["message"].as_str().unwrap().contains("--yes"));
-    assert_eq!(json(&run(&db, &["view", "show", "--project", "DEMO", "mine"]))["name"], "mine");
-    let deleted = json(&run(&db, &["view", "delete", "--project", "DEMO", "mine", "--yes"]));
+    assert_eq!(json(&run(&db, &["view", "show", "--project", "DEMO", "renamed"]))["name"], "renamed");
+    let deleted = json(&run(&db, &["view", "delete", "--project", "DEMO", "renamed", "--yes"]));
     assert_eq!(deleted["deleted"], true);
-    json(&run(&db, &["undo", "--yes"]));
-    assert_eq!(json(&run(&db, &["view", "show", "--project", "DEMO", "mine"]))["name"], "mine");
+    assert_eq!(
+        error_json(&run(&db, &["view", "show", "--project", "DEMO", "renamed"]), 1)["code"],
+        "not_found"
+    );
 }
 
 #[test]

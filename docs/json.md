@@ -38,8 +38,7 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.recur-show/v1` | `schema`, `rule`, `next` | `recur show` |
 | `rs-tickets.recur-removed/v1` | `schema`, `project`, `name`, `removed` | `recur remove` |
 | `rs-tickets.recur-run/v1` | `schema`, `today`, `dry_run`, `created` | `recur run` |
-| `rs-tickets.operations/v1` | `schema`, `operations` | `undo --list` |
-| `rs-tickets.undo/v1` | `schema`, `operation`, `affected_issues`, `affected_sprints`, `undone` | `undo` |
+| `rs-tickets.log/v1` | `schema`, `operations` | `log` |
 | `rs-tickets.store-init/v1` | `schema`, `name`, `path`, `ledger_id`, `replica`, `from`, `genesis`, `comparison`, `source_changes`, `git`, `seconds` | `store init` |
 | `rs-tickets.store-clone/v1` | `schema`, `name`, `path`, `url`, `ledger_id`, `groups`, `operations`, `seconds` | `store clone` |
 | `rs-tickets.store-list/v1` | `schema`, `stores`, `current`, `error` | `store list` |
@@ -206,8 +205,7 @@ Errors are one JSON line on standard error and leave standard output empty. Impo
 | `recur-show/v1` | `rule: RecurRule`, `next:{date,seq,summary,start,due}[]` | rule nullable fields | five-occurrence preview |
 | `recur-removed/v1` | `project:string`, `name:string`, `removed:boolean` | no | `removed` is false without `--yes` |
 | `recur-run/v1` | `today:string`, `dry_run:boolean`, `created:{key,project,rule,occurrence_date,seq,summary,start,due,parent}[]` | item `parent` | occurrence-date order within project/rule order |
-| `operations/v1` | `operations: Operation[]` | no | each operation has `id`, `at`, `actor`, `kind`, `summary`, `undone`, and `undoable` |
-| `undo/v1` | `operation: Operation`, `affected_issues: integer`, `affected_sprints: integer`, `undone: boolean` | no | `undone` is false for a preview and true after `--yes` |
+| `log/v1` | `operations: Operation[]` | no | newest first; each operation has `id`, `at`, `actor`, `kind`, and `summary` |
 
 ### Ledger and sync schemas
 

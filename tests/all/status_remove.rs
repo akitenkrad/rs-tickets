@@ -168,20 +168,16 @@ fn status_remove_keeps_one_new_and_one_done_status() {
 }
 
 #[test]
-fn status_remove_is_recorded_like_other_project_configuration_and_is_not_undoable() {
+fn status_remove_is_recorded_like_other_project_configuration() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     create_project(&db, "DEMO");
     json(&run(&db, &["status", "remove", "DEMO", "In Progress"]));
 
-    let listed = json(&run(&db, &["undo", "--list"]));
+    let listed = json(&run(&db, &["log"]));
     let operation = &listed["operations"][0];
     assert_eq!(operation["kind"], "project_config");
     assert_eq!(operation["summary"], "project remove status DEMO In Progress");
-    assert_eq!(operation["undoable"], false);
-    let id = operation["id"].as_i64().unwrap().to_string();
-    let refused = run(&db, &["undo", &id, "--yes"]);
-    assert_eq!(refused.status.code(), Some(1));
     assert!(
         status_names(&json(&run(&db, &["project", "show", "DEMO"])))
             .iter()

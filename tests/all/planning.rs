@@ -251,7 +251,7 @@ fn empty_planning_sprint_shows_actionable_dim_message() {
 }
 
 #[test]
-fn planning_screen_moves_marked_issues_as_one_operation_and_undoes_together() {
+fn planning_screen_moves_marked_issues_as_one_operation() {
     let (_temp, db) = fixture();
     let mut store = Store::open(&db).unwrap();
     let first = issue(&mut store, "First", Some(2.0));
@@ -270,10 +270,7 @@ fn planning_screen_moves_marked_issues_as_one_operation_and_undoes_together() {
     assert!(app.planning_backlog_keys().is_empty());
     assert_eq!(app.planning_sprint_keys(), vec![first.as_str(), second.as_str()]);
     assert_eq!(Store::open(&db).unwrap().sprint(sprint_id, true).unwrap().issues.unwrap().len(), 2);
-
-    app.handle_key(Key::Char('u')).unwrap();
-    app.handle_key(Key::Char('y')).unwrap();
-    assert_eq!(app.planning_backlog_keys(), vec![first.as_str(), second.as_str()]);
+    assert_eq!(Store::open(&db).unwrap().operations(1, false).unwrap().operations[0].kind, "sprint_add");
 }
 
 #[test]

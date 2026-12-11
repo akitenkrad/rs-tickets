@@ -104,7 +104,7 @@ pub struct TuiLabels {
     pub footer_toggle: KeyHelpPair,
     pub footer_toggle_short: KeyHelpPair,
     pub key_help: &'static str,
-    /// The heading of the keys every screen shares (screen, ledger, undo, refresh, help, quit).
+    /// The heading of the keys every screen shares (screen, ledger, refresh, help, quit).
     pub shared_heading: &'static str,
     /// The shared keys of the footer. `q` quits, except on the details (`detail_back`).
     pub shared_help: &'static [KeyHelpPair],
@@ -120,8 +120,6 @@ pub struct TuiLabels {
     pub status: &'static str,
     pub completion_confirm: &'static str,
     pub completion_confirm_hint: &'static str,
-    pub undo_confirm: &'static str,
-    pub undo_confirm_hint: &'static str,
     pub dates: &'static str,
     pub properties: &'static str,
     pub choose_parent: &'static str,
@@ -313,7 +311,6 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("Tab", "next screen"),
                 ("L", "ledger"),
                 ("A", "all ledgers"),
-                ("u", "undo"),
                 ("r", "refresh"),
                 ("?", "help"),
                 ("q", "quit"),
@@ -323,7 +320,6 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("Tab", "screen"),
                 ("L", "ledger"),
                 ("A", "all"),
-                ("u", "undo"),
                 ("r", "reload"),
                 ("?", "help"),
                 ("q", "quit"),
@@ -351,8 +347,6 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             status: "Select status",
             completion_confirm: "Confirm completion",
             completion_confirm_hint: "y: complete all · n/Esc: cancel",
-            undo_confirm: "Confirm undo",
-            undo_confirm_hint: "y: undo · n/Esc: cancel",
             dates: "Edit dates",
             properties: "Properties",
             choose_parent: "Choose parent",
@@ -622,7 +616,6 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("Tab", "画面"),
                 ("L", "台帳"),
                 ("A", "全台帳"),
-                ("u", "戻す"),
                 ("r", "更新"),
                 ("?", "ヘルプ"),
                 ("q", "終了"),
@@ -650,8 +643,6 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             status: "ステータスの選択",
             completion_confirm: "完了の確認",
             completion_confirm_hint: "y: すべて完了にする · n/Esc: やめる",
-            undo_confirm: "取消の確認",
-            undo_confirm_hint: "y: 取り消す · n/Esc: やめる",
             dates: "日付の編集",
             properties: "プロパティ",
             choose_parent: "親の選択",
@@ -1020,13 +1011,6 @@ pub fn tui_completion_succeeded(lang: Lang, key: &str, count: usize) -> String {
     }
 }
 
-pub fn tui_undo_affected(lang: Lang, count: usize) -> String {
-    match lang {
-        Lang::En => format!("Affects {count} issue(s)"),
-        Lang::Ja => format!("対象課題：{count} 件"),
-    }
-}
-
 pub fn operation_summary(lang: Lang, summary: &str) -> String {
     if lang == Lang::En {
         return summary.to_owned();
@@ -1052,7 +1036,6 @@ pub fn operation_summary(lang: Lang, summary: &str) -> String {
         ("import ", "取り込み "),
         ("project ", "プロジェクト "),
         ("issue type ", "課題種類 "),
-        ("undo ", "取消 "),
     ] {
         if let Some(rest) = summary.strip_prefix(english) {
             return format!("{japanese}{rest}");

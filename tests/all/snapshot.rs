@@ -51,12 +51,12 @@ fn automatic_snapshot_follows_successful_writes_but_not_reads_or_failures() {
     let sprint = assert_automatic_write(&db, &snapshot, &["sprint", "create", "--project", "MYTASK"]);
     assert!(edited["revision"].as_i64() < transitioned["revision"].as_i64());
     assert!(transitioned["revision"].as_i64() < sprint["revision"].as_i64());
-    let undone = assert_automatic_write(&db, &snapshot, &["undo", "--yes"]);
+    let edited_again = assert_automatic_write(&db, &snapshot, &["edit", "MYTASK-1", "--summary", "Edited again"]);
     assert!(
-        undone["revision"].as_i64().unwrap() > sprint["revision"].as_i64().unwrap(),
-        "sprint revision {}, undo revision {}",
+        edited_again["revision"].as_i64().unwrap() > sprint["revision"].as_i64().unwrap(),
+        "sprint revision {}, later edit revision {}",
         sprint["revision"],
-        undone["revision"]
+        edited_again["revision"]
     );
 
     fs::write(&snapshot, "read sentinel").unwrap();
@@ -215,7 +215,6 @@ fn write_command_classification_is_centralized_and_covers_every_command_family()
         &["sprint", "complete", "1", "--carry-over", "backlog"],
         &["sprint", "add", "1", "P-1"],
         &["sprint", "remove", "P-1"],
-        &["undo", "--yes"],
         &["view", "save", "--project", "P", "V", "--jql", "project = P"],
         &["view", "rename", "--project", "P", "V", "W"],
         &["view", "delete", "--project", "P", "W", "--yes"],
@@ -241,8 +240,7 @@ fn write_command_classification_is_centralized_and_covers_every_command_family()
         &["sprint", "show", "1"],
         &["sprint", "burndown", "1"],
         &["snapshot", "--out", "/tmp/snapshot.json"],
-        &["undo"],
-        &["undo", "--list"],
+        &["log"],
         &["view", "list", "--project", "P"],
         &["view", "show", "--project", "P", "V"],
         &["view", "delete", "--project", "P", "V"],

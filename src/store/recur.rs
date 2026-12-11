@@ -150,21 +150,6 @@ pub struct RecurRunView {
     pub created: Vec<CreatedOccurrence>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct StoredOccurrence {
-    pub(crate) rule_id: i64,
-    pub(crate) occurrence_date: String,
-    pub(crate) seq: i64,
-    pub(crate) issue_key: String,
-    pub(crate) created_at: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct StoredRuleSnapshot {
-    pub(crate) rule: RecurRule,
-    pub(crate) occurrences: Vec<StoredOccurrence>,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct ScheduledDate {
     date: NaiveDate,

@@ -46,7 +46,7 @@ struct Loser {
 
 impl Store {
     /// Renumbers the issues and sprints this replica created that lost their number (05 §6.2,
-    /// step 2), as one command group (`rekey`, not undoable) written to the ledger's log. Returns
+    /// step 2), as one command group (`rekey`) written to the ledger's log. Returns
     /// what was renumbered; nothing outside a ledger, or when this replica has not written yet.
     pub fn rekey_losers(&mut self, actor: &str) -> AppResult<Vec<Rekeyed>> {
         if self.ledger.is_none() {

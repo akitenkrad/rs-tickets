@@ -494,25 +494,14 @@ fn carry_local_data(new: &Connection, old: &Path, history: bool) -> AppResult<Ca
                 "UPDATE main.events SET id=-id;
                  UPDATE main.events SET id=-id+{event_shift}, operation_id=operation_id+{operation_shift};
                  UPDATE main.operations SET id=-id;
-                 UPDATE main.operations SET id=-id+{operation_shift},
-                   undone_by=undone_by+{operation_shift}, undoes=undoes+{operation_shift};"
+                 UPDATE main.operations SET id=-id+{operation_shift};"
             ))?;
             let operations = new.execute(
-                "INSERT INTO main.operations(id,at,actor,kind,summary,undone_by,undoes,replica,group_id)
-                 SELECT o.id,o.at,o.actor,o.kind,o.summary,o.undone_by,o.undoes,o.replica,o.group_id FROM old.operations o
+                "INSERT INTO main.operations(id,at,actor,kind,summary,replica,group_id)
+                 SELECT o.id,o.at,o.actor,o.kind,o.summary,o.replica,o.group_id FROM old.operations o
                  WHERE o.group_id IS NULL
                     OR o.group_id NOT IN (SELECT group_id FROM main.operations WHERE group_id IS NOT NULL)",
                 [],
-            )?;
-            new.execute(
-                "UPDATE main.operations SET undone_by=NULL
-                 WHERE id<=?1 AND undone_by IS NOT NULL AND undone_by NOT IN (SELECT id FROM main.operations)",
-                [operation_shift],
-            )?;
-            new.execute(
-                "UPDATE main.operations SET undoes=NULL
-                 WHERE id<=?1 AND undoes IS NOT NULL AND undoes NOT IN (SELECT id FROM main.operations)",
-                [operation_shift],
             )?;
             let events = new.execute(
                 "INSERT INTO main.events(id,at,actor,issue_key,sprint_id,kind,field,old_value,new_value,operation_id,op_id)
@@ -559,8 +548,7 @@ fn carry_local_data(new: &Connection, old: &Path, history: bool) -> AppResult<Ca
 
 /// In a database that already holds history from before the genesis (`store init --from`), the
 /// events that applying the genesis wrote would tell that history a second time ("created",
-/// every field, every membership); they are removed. The genesis commands stay (`undo --list`
-/// shows them, and they cannot be undone).
+/// every field, every membership); they are removed. The genesis commands stay in `log`.
 fn drop_genesis_events_beside_history(connection: &Connection) -> AppResult<()> {
     connection.execute(
         "DELETE FROM events WHERE operation_id IN (SELECT id FROM operations WHERE kind=?1)

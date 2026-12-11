@@ -353,5 +353,5 @@ fn tui_footer_full_shared_line_says_how_to_fold_the_guide_when_it_fits() {
     assert_in_order(last_line(&wide), &["? ヘルプ", "F 案内の切替", "q 終了"]);
     // At 80 columns the words of the shared keys come first; `?` still lists `F`.
     let narrow = render(&app, 80, 30);
-    assert!(last_line(&narrow).contains("再読込"), "{narrow}");
+    assert!(last_line(&narrow).contains("更新"), "{narrow}");
 }

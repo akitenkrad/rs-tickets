@@ -38,8 +38,7 @@
 | `rs-tickets.recur-show/v1` | `schema`, `rule`, `next` | `recur show` |
 | `rs-tickets.recur-removed/v1` | `schema`, `project`, `name`, `removed` | `recur remove` |
 | `rs-tickets.recur-run/v1` | `schema`, `today`, `dry_run`, `created` | `recur run` |
-| `rs-tickets.operations/v1` | `schema`, `operations` | `undo --list` |
-| `rs-tickets.undo/v1` | `schema`, `operation`, `affected_issues`, `affected_sprints`, `undone` | `undo` |
+| `rs-tickets.log/v1` | `schema`, `operations` | `log` |
 | `rs-tickets.store-init/v1` | `schema`, `name`, `path`, `ledger_id`, `replica`, `from`, `genesis`, `comparison`, `source_changes`, `git`, `seconds` | `store init` |
 | `rs-tickets.store-clone/v1` | `schema`, `name`, `path`, `url`, `ledger_id`, `groups`, `operations`, `seconds` | `store clone` |
 | `rs-tickets.store-list/v1` | `schema`, `stores`, `current`, `error` | `store list` |
@@ -206,8 +205,7 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `recur-show/v1` | `rule: RecurRule`，`next:{date,seq,summary,start,due}[]` | ルール内の NULL 可項目 | 次の5回のプレビュー |
 | `recur-removed/v1` | `project:string`，`name:string`，`removed:boolean` | 不可 | `--yes` が無いと `removed` は false |
 | `recur-run/v1` | `today:string`，`dry_run:boolean`，`created:{key,project,rule,occurrence_date,seq,summary,start,due,parent}[]` | 各項目の `parent` | プロジェクト・ルール内では occurrence 日付順 |
-| `operations/v1` | `operations: Operation[]` | 不可 | 各操作は `id`，`at`，`actor`，`kind`，`summary`，`undone`，`undoable` を持つ |
-| `undo/v1` | `operation: Operation`，`affected_issues: integer`，`affected_sprints: integer`，`undone: boolean` | 不可 | 確認時は `undone` が false，`--yes` で実行した後は true |
+| `log/v1` | `operations: Operation[]` | 不可 | 新しい順．各操作は `id`，`at`，`actor`，`kind`，`summary` を持つ |
 
 ### 台帳と同期のスキーマ
 

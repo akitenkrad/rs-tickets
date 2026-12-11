@@ -4,6 +4,7 @@ CREATE TABLE operations (
   actor     TEXT NOT NULL,
   kind      TEXT NOT NULL,
   summary   TEXT NOT NULL,
+  -- Retained for schema compatibility; undo was removed and these columns are unused.
   undone_by INTEGER REFERENCES operations(id),
   undoes    INTEGER REFERENCES operations(id)
 );

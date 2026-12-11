@@ -62,7 +62,7 @@ fn export_restore_export_is_byte_identical_and_preserves_real_values() {
     ));
     json(&run(&source, &["comment", "DEMO-1", "--body", "comment"]));
     json(&run(&source, &["link", "DEMO-2", "--blocks", "DEMO-1"]));
-    json(&run(&source, &["undo", "--yes"]));
+    json(&run(&source, &["unlink", "DEMO-2", "--blocks", "DEMO-1"]));
 
     let report = json(&run(&source, &["export", "--format", "jsonl", "--out", first.to_str().unwrap()]));
     assert_eq!(report["schema"], "rs-tickets.export/v1");

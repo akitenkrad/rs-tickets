@@ -28,8 +28,6 @@ pub enum AppError {
     },
     #[error("version conflict for {key}: expected {expected}, found {actual}")]
     Conflict { key: String, expected: i64, actual: i64 },
-    #[error("operation {blocking_id} ({summary}) must be undone first")]
-    UndoConflict { blocking_id: i64, summary: String },
     #[error("internal error: {0}")]
     Internal(String),
     #[error("required environment variable {0} is not set")]
@@ -57,7 +55,7 @@ impl AppError {
             Self::Hierarchy(_) => "hierarchy",
             Self::Workflow(_) => "workflow",
             Self::Query { .. } => "query",
-            Self::Conflict { .. } | Self::UndoConflict { .. } => "conflict",
+            Self::Conflict { .. } => "conflict",
             Self::Internal(_) | Self::DataDirectoryMissing(_) | Self::NewerSchema { .. } | Self::Io(_) | Self::Database(_) | Self::Json(_) => {
                 "internal"
             }
@@ -66,7 +64,7 @@ impl AppError {
 
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Conflict { .. } | Self::UndoConflict { .. } => 2,
+            Self::Conflict { .. } => 2,
             Self::Internal(_) | Self::DataDirectoryMissing(_) | Self::NewerSchema { .. } | Self::Io(_) | Self::Database(_) | Self::Json(_) => 3,
             Self::Invalid(_)
             | Self::InvalidNow(_)
@@ -119,10 +117,6 @@ impl AppError {
                 reason,
             } => i18n::query(lang, *position, found, expected, reason),
             Self::Conflict { key, expected, actual } => i18n::conflict(lang, key, *expected, *actual),
-            Self::UndoConflict { blocking_id, summary } => match lang {
-                Lang::En => format!("operation {blocking_id} ({summary}) changed the same item; undo that first"),
-                Lang::Ja => format!("操作 {blocking_id}（{summary}）が同じ対象を変更しています．先にその操作を取り消してください"),
-            },
             Self::Internal(detail) => i18n::internal(lang, detail),
             Self::DataDirectoryMissing(variable) => i18n::data_directory_missing(lang, variable),
             Self::InvalidNow(detail) => i18n::invalid_now(lang, detail),
@@ -139,9 +133,6 @@ impl AppError {
             Self::MissingFields(fields) => json!({ "fields": fields }),
             Self::Conflict { key, expected, actual } => {
                 json!({ "key": key, "expected": expected, "actual": actual })
-            }
-            Self::UndoConflict { blocking_id, summary } => {
-                json!({ "blocking_operation": blocking_id, "summary": summary })
             }
             Self::Query {
                 position, found, expected, ..

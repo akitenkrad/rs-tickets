@@ -338,6 +338,23 @@ impl Store {
         self.project(&key)
     }
 
+    pub fn priority_usage_counts(&self, key: &str, name: &str) -> AppResult<(i64, i64)> {
+        let key = self.resolve_project_key(key)?;
+        let canonical =
+            priority(&self.connection, &key, name)?.ok_or_else(|| AppError::Invalid(format!("priority {name} does not exist in {key}")))?;
+        let issues = self.connection.query_row(
+            "SELECT COUNT(*) FROM issues WHERE project_key=?1 AND priority=?2",
+            params![key, canonical],
+            |row| row.get(0),
+        )?;
+        let rules = self.connection.query_row(
+            "SELECT COUNT(*) FROM recur_rules WHERE project_key=?1 AND priority=?2",
+            params![key, canonical],
+            |row| row.get(0),
+        )?;
+        Ok((issues, rules))
+    }
+
     pub fn remove_priority(&mut self, key: &str, name: &str, clear: bool, actor: &str) -> AppResult<ProjectView> {
         let key = self.resolve_project_key(key)?;
         let now = clock::now()?;

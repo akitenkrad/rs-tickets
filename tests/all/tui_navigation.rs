@@ -464,7 +464,7 @@ fn the_tab_row_stays_on_one_line_on_a_narrow_terminal() {
 }
 
 #[test]
-fn every_footer_offers_the_shared_keys_and_drops_undo_in_the_view_of_every_ledger() {
+fn every_footer_offers_the_shared_keys_and_never_binds_u() {
     let (_temp, mut app) = ledger_fixture(Lang::En);
     super::support::show_full_footer(&mut app);
     for keys in [
@@ -479,9 +479,10 @@ fn every_footer_offers_the_shared_keys_and_drops_undo_in_the_view_of_every_ledge
         press(&mut app, &keys);
         let screen = render(&app, 240, 28);
         let footer = footer(&screen);
-        for key in [" Tab ", " L ", " A ", " u ", " ? ", " q "] {
+        for key in [" Tab ", " L ", " A ", " ? ", " q "] {
             assert!(footer.contains(key), "{key:?} missing:\n{footer}");
         }
+        assert!(!footer.contains(" u "), "{footer}");
     }
     press(&mut app, &[Key::Char('1'), Key::Char('A')]);
     let footer = footer(&render(&app, 240, 28));

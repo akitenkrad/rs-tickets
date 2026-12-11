@@ -168,7 +168,7 @@ const TABLES: &[Table] = &[
     },
     Table {
         name: "operations",
-        columns: &["id", "at", "actor", "kind", "summary", "undone_by", "undoes", "replica", "group_id"],
+        columns: &["id", "at", "actor", "kind", "summary", "replica", "group_id"],
         order: "id",
     },
     Table {

@@ -68,8 +68,8 @@ pub enum Command {
     Link(LinkArgs),
     /// Remove an issue link.
     Unlink(LinkArgs),
-    /// List or undo recent write operations.
-    Undo(UndoArgs),
+    /// List recent write operations, newest first.
+    Log(LogArgs),
     /// Manage project statuses.
     Status(StatusArgs),
     /// Manage project priorities.
@@ -337,19 +337,13 @@ pub struct RecurEditArgs {
 }
 
 #[derive(Debug, Args)]
-pub struct UndoArgs {
-    /// Specific operation id to undo. The newest undoable operation is used when omitted.
-    #[arg(conflicts_with = "list")]
-    pub id: Option<i64>,
-    /// List recent operations instead of undoing one.
-    #[arg(long, conflicts_with = "yes")]
-    pub list: bool,
-    /// Maximum number of operations shown by --list.
-    #[arg(long, default_value_t = 20, requires = "list")]
+pub struct LogArgs {
+    /// Maximum number of operations shown.
+    #[arg(long, default_value_t = 20)]
     pub limit: usize,
-    /// Apply the undo after showing the selected operation.
-    #[arg(long, conflicts_with = "list")]
-    pub yes: bool,
+    /// Also list the genesis records written when the ledger was made from a database.
+    #[arg(long)]
+    pub include_genesis: bool,
 }
 
 #[derive(Debug, Args)]
@@ -860,6 +854,8 @@ pub enum PriorityCommand {
         name: String,
         #[arg(long)]
         clear: bool,
+        #[arg(long, requires = "clear")]
+        yes: bool,
     },
 }
 

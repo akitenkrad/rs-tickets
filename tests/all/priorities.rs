@@ -161,7 +161,7 @@ fn custom_priorities_are_canonicalized_and_queries_accept_japanese_names() {
 }
 
 #[test]
-fn priority_remove_clear_and_one_undo_restore_values_and_list() {
+fn priority_remove_clear_requires_yes_and_reports_affected_values() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     create_project(&db);
@@ -179,23 +179,44 @@ fn priority_remove_clear_and_one_undo_restore_values_and_list() {
             "Medium",
         ],
     ));
+    json(&run(
+        &db,
+        &[
+            "recur",
+            "add",
+            "--project",
+            "DEMO",
+            "daily",
+            "--summary",
+            "daily",
+            "--type",
+            "Task",
+            "--priority",
+            "Medium",
+            "--every",
+            "daily",
+            "--from",
+            "2026-12-12",
+        ],
+    ));
 
     let refused = error_json(&run(&db, &["priority", "remove", "DEMO", "Medium"]), 1);
     assert!(refused["message"].as_str().unwrap().contains("1 issue"));
-    let removed = json(&run(&db, &["priority", "remove", "DEMO", "Medium", "--clear"]));
-    assert!(!priority_names(&removed).contains(&"Medium"));
-    assert!(json(&run(&db, &["show", issue["key"].as_str().unwrap()]))["priority"].is_null());
-
-    let operations = json(&run(&db, &["undo", "--list"]));
-    assert_eq!(operations["operations"][0]["summary"], "project remove priority DEMO Medium");
-    assert_eq!(operations["operations"][0]["undoable"], true);
-    let id = operations["operations"][0]["id"].as_i64().unwrap().to_string();
-    json(&run(&db, &["undo", &id, "--yes"]));
+    let preview = error_json(&run(&db, &["priority", "remove", "DEMO", "Medium", "--clear"]), 1);
+    let message = preview["message"].as_str().unwrap();
+    assert!(message.contains("1 issue"), "{message}");
+    assert!(message.contains("1 recurring template"), "{message}");
+    assert!(message.contains("Re-run with --yes"), "{message}");
     assert!(priority_names(&json(&run(&db, &["priority", "list", "DEMO"]))).contains(&"Medium"));
     assert_eq!(
         json(&run(&db, &["show", issue["key"].as_str().unwrap()]))["priority"],
         json_value!("Medium")
     );
+
+    let removed = json(&run(&db, &["priority", "remove", "DEMO", "Medium", "--clear", "--yes"]));
+    assert!(!priority_names(&removed).contains(&"Medium"));
+    assert!(json(&run(&db, &["show", issue["key"].as_str().unwrap()]))["priority"].is_null());
+    assert!(json(&run(&db, &["recur", "show", "--project", "DEMO", "daily"]))["rule"]["priority"].is_null());
 }
 
 #[test]

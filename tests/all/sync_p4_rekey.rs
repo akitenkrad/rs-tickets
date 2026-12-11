@@ -588,28 +588,24 @@ fn a_background_renumbering_is_announced_once() {
 }
 
 #[test]
-fn a_renumbering_cannot_be_undone() {
+fn a_renumbering_is_listed_in_the_read_only_log() {
     let (_remote, all) = machines(2);
     let (a, b) = (&all[0], &all[1]);
     create_at(a, &at(1), "a");
     create_at(b, &at(2), "b");
     sync_at(a, &at(3));
     sync_at(b, &at(4));
-    let list = b.ok(LEDGER, &["undo", "--list"]);
-    let rekey = list["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|operation| operation["kind"] == "rekey")
-        .unwrap_or_else(|| panic!("{list}"))
-        .clone();
-    assert_eq!(rekey["undoable"], false, "{rekey}");
-    let id = rekey["id"].as_i64().unwrap().to_string();
-    let refused = b.on(LEDGER, &["undo", &id, "--yes"]);
-    assert_eq!(refused.status.code(), Some(1), "{}", String::from_utf8_lossy(&refused.stdout));
-    // The newest undoable operation is B's create, not the renumbering.
-    let undone = b.ok(LEDGER, &["undo", "--yes"]);
-    assert_eq!(undone["operation"]["kind"], "create", "{undone}");
+    let list = b.ok(LEDGER, &["log"]);
+    assert!(
+        list["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|operation| operation["kind"] == "rekey"),
+        "{list}"
+    );
+    sync_at(a, &at(5));
+    assert_converged(&[a, b]);
 }
 
 /// A database (not a ledger, so nothing renumbers) where two future sprints share number 1:

@@ -126,7 +126,7 @@ The settings screen of the TUI (`6`) edits `[tui] editor`. It refuses a program 
 
 ### snapshot
 
-`path` is where the dashboard snapshot (`rs-tickets.snapshot/v1`, see the [JSON output contract](json.md)) is written. When it is set, every successful command that changes the database, and every write from the TUI, rewrites the snapshot. In a ledger, `path` is read from the ledger's `local/config.toml`, so every ledger writes its own snapshot, a machine without `path` writes none, and a sync that imported or renumbered anything rewrites it too. The file is written to a temporary file in the same directory and renamed into place. The directory must exist. A failure is reported as a warning and does not undo the change.
+`path` is where the dashboard snapshot (`rs-tickets.snapshot/v1`, see the [JSON output contract](json.md)) is written. When it is set, every successful command that changes the database, and every write from the TUI, rewrites the snapshot. Read-only commands such as `log` do not. In a ledger, `path` is read from the ledger's `local/config.toml`, so every ledger writes its own snapshot, a machine without `path` writes none, and a sync that imported or renumbered anything rewrites it too. The file is written to a temporary file in the same directory and renamed into place. The directory must exist. A failure is reported as a warning and does not roll back the change.
 
 ### backup
 

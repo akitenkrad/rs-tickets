@@ -455,11 +455,6 @@ pub(crate) enum Modal {
         options: Vec<Option<String>>,
         selected: usize,
     },
-    UndoConfirm {
-        id: i64,
-        summary: String,
-        affected_issues: usize,
-    },
     Status {
         key: String,
         version: i64,
@@ -1001,23 +996,6 @@ impl App {
             Key::Char('A') => {
                 let on = !self.all_stores;
                 return self.set_all_stores(on);
-            }
-            Key::Char('u') if self.all_stores => {
-                self.not_in_all_stores();
-                return Ok(());
-            }
-            Key::Char('u') => {
-                match self.store.undo_preview(None) {
-                    Ok(preview) => {
-                        self.modal = Some(Modal::UndoConfirm {
-                            id: preview.operation.id,
-                            summary: i18n::operation_summary(self.lang, &preview.operation.summary),
-                            affected_issues: preview.affected_issues,
-                        });
-                    }
-                    Err(error) => self.status = Some(error.render(false, self.lang)),
-                }
-                return Ok(());
             }
             Key::Char(character @ '1'..='6') => {
                 if let Some(screen) = Screen::of_number(character) {
@@ -2016,15 +1994,6 @@ impl App {
                     }
                     false
                 }
-                _ => true,
-            },
-            Modal::UndoConfirm { id, .. } => match key {
-                Key::Char('y') => {
-                    let result = self.store.undo(Some(*id), "tui").map(|_| ());
-                    self.finish_write(result)?;
-                    false
-                }
-                Key::Char('n') => false,
                 _ => true,
             },
             Modal::Status {
@@ -3948,10 +3917,6 @@ impl App {
             Err(AppError::Conflict { .. }) => {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).changed_elsewhere.to_owned());
-                Ok(())
-            }
-            Err(error @ AppError::UndoConflict { .. }) => {
-                self.status = Some(error.render(false, self.lang));
                 Ok(())
             }
             Err(error) => {

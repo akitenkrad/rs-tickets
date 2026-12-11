@@ -590,13 +590,23 @@ fn a_corrupted_database_fails_verify_and_rebuild_repairs_it() {
 }
 
 #[test]
-fn genesis_commands_cannot_be_undone() {
+fn genesis_commands_are_listed_and_the_ledger_verifies() {
     let env = Env::new();
     let source_dir = tempdir().unwrap();
     let source = source_dir.path().join("tickets.db");
     v5_database(&source);
     env.init("personal", Some(&source));
-    let list = env.ok("personal", &["undo", "--list", "--limit", "50"]);
+    // Genesis records repeat the operations they copy, so `log` shows them only when asked.
+    let plain = env.ok("personal", &["log", "--limit", "50"]);
+    assert!(
+        plain["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|operation| operation["kind"] != "genesis"),
+        "{plain}"
+    );
+    let list = env.ok("personal", &["log", "--limit", "50", "--include-genesis"]);
     let genesis = list["operations"]
         .as_array()
         .unwrap()
@@ -605,10 +615,6 @@ fn genesis_commands_cannot_be_undone() {
         .cloned()
         .collect::<Vec<_>>();
     assert!(!genesis.is_empty(), "{list}");
-    assert!(genesis.iter().all(|operation| operation["undoable"] == false));
-    failure(&env.on("personal", &["undo", "--yes"]));
-    let id = genesis[0]["id"].as_i64().unwrap().to_string();
-    failure(&env.on("personal", &["undo", &id, "--yes"]));
     env.assert_verified("personal");
 }
 

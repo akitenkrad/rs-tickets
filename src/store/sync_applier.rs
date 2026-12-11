@@ -12,10 +12,6 @@ use crate::sync::{
     resolve_project_keys, transition_rows, type_alias_rows,
 };
 
-use super::operations::{StoredLink, StoredSprint, StoredSprintMembership};
-use super::recur::{RecurRule, StoredOccurrence, StoredRuleSnapshot};
-use super::views::StoredViewSnapshot;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ApplyOutcome {
     Applied,
@@ -109,7 +105,7 @@ fn apply_group_with(transaction: &Transaction<'_>, operations: &[Op], local: boo
 
 /// A local command may only use status, priority, and type names its project has. Operations received from
 /// the log are not held to this (07 §3.1): their names get rows (§3.2). Rejecting here keeps a
-/// command such as an undo from bringing back a name that was removed.
+/// local command from using a name that was removed.
 fn local_names_exist(transaction: &Transaction<'_>, operation: &Op) -> AppResult<bool> {
     let (project_key, fields) = match &operation.action {
         Operation::IssueCreate { project, fields, .. } => (project_key(transaction, project)?, fields),
@@ -143,23 +139,22 @@ fn local_names_exist(transaction: &Transaction<'_>, operation: &Op) -> AppResult
     Ok(true)
 }
 
-/// Writes the `operations` row of a group from its command header: kind, summary, and the undo
-/// links. The row exists before any event of the group is inserted.
+/// Writes the `operations` row of a group from its command header. The row exists before any event
+/// of the group is inserted. Legacy `undoes` headers are accepted but intentionally ignored.
 fn record_command(transaction: &Transaction<'_>, operation: &Op, group: &[Op]) -> AppResult<()> {
     let Some(header) = &operation.cmd else { return Ok(()) };
     // Look up before inserting: a conflicting INSERT still advances the AUTOINCREMENT counter,
-    // which would leave gaps in the operation ids shown by `undo --list`.
+    // which would leave gaps in the operation ids shown by `log`.
     let existing: Option<i64> = transaction
         .query_row("SELECT id FROM operations WHERE group_id=?1", [operation.group.to_string()], |row| {
             row.get(0)
         })
         .optional()?;
-    let id = if let Some(id) = existing {
+    if let Some(id) = existing {
         transaction.execute(
             "UPDATE operations SET kind=?2,summary=?3 WHERE id=?1",
             params![id, header.kind, header.summary],
         )?;
-        id
     } else {
         transaction.execute(
             "INSERT INTO operations(at,actor,kind,summary,replica,group_id) VALUES (?1,?2,?3,?4,?5,?6)",
@@ -172,19 +167,6 @@ fn record_command(transaction: &Transaction<'_>, operation: &Op, group: &[Op]) -
                 operation.group.to_string()
             ],
         )?;
-        transaction.last_insert_rowid()
-    };
-    if let Some(undoes) = header.undoes {
-        let target: Option<i64> = transaction
-            .query_row("SELECT id FROM operations WHERE group_id=?1", [undoes.to_string()], |row| row.get(0))
-            .optional()?;
-        if let Some(target) = target {
-            transaction.execute("UPDATE operations SET undoes=?2 WHERE id=?1", params![id, target])?;
-            transaction.execute(
-                "UPDATE operations SET undone_by=?2 WHERE id=?1 AND undone_by IS NULL",
-                params![target, id],
-            )?;
-        }
     }
     Ok(())
 }
@@ -607,18 +589,6 @@ fn insert_project_change_events(
                 None,
             )?;
         }
-    }
-    if applied.contains("priorities") {
-        insert_event(
-            transaction,
-            operation,
-            None,
-            None,
-            "project_priorities_changed",
-            Some(&operation.target.to_string()),
-            old_values.get("priorities").and_then(Option::as_ref),
-            fields.get("priorities"),
-        )?;
     }
     if applied.contains("statuses") {
         let old = named_values(old_values.get("statuses").and_then(Option::as_ref));
@@ -1965,19 +1935,7 @@ fn materialize_link(transaction: &Transaction<'_>, source: EntityUid, link_type:
     }
     let now_active = active && source_key != target_key;
     if now_active != existed {
-        let created_at = match &existing {
-            Some((at, ..)) => at.clone(),
-            None => earliest
-                .as_ref()
-                .map_or_else(|| operation_timestamp(transaction, operation), |(_, at, _)| Ok(at.clone()))?,
-        };
         let active = now_active;
-        let stored = serde_json::to_value(StoredLink {
-            link_type: db_type.to_owned(),
-            source_key: source_key.clone(),
-            target_key: target_key.clone(),
-            created_at,
-        })?;
         let description = Value::String(format!("{} {target_key}", outward_link_verb(db_type)));
         insert_event(
             transaction,
@@ -1988,26 +1946,6 @@ fn materialize_link(transaction: &Transaction<'_>, source: EntityUid, link_type:
             Some(db_type),
             (!active).then_some(&description),
             active.then_some(&description),
-        )?;
-        insert_event(
-            transaction,
-            operation,
-            Some(&source_key),
-            None,
-            "link_snapshot",
-            Some(db_type),
-            (!active).then_some(&stored),
-            active.then_some(&stored),
-        )?;
-        insert_event(
-            transaction,
-            operation,
-            Some(&target_key),
-            None,
-            "link_snapshot",
-            Some(db_type),
-            (!active).then_some(&stored),
-            active.then_some(&stored),
         )?;
     }
     Ok(())
@@ -2231,11 +2169,6 @@ fn apply_sprint_member_add(transaction: &Transaction<'_>, operation: &Op, issue:
             None => false,
         };
         if let (true, Some((old_id, old_seq))) = (carried_over, previous) {
-            // Completing a sprint with carry-over records, as the previous version did, one
-            // `sprint_touched` on the target and the moves on the completed sprint (L1).
-            if !group_has_sprint_event(transaction, operation, "sprint_touched", sprint_id)? {
-                insert_event(transaction, operation, None, Some(sprint_id), "sprint_touched", None, None, None)?;
-            }
             insert_event(
                 transaction,
                 operation,
@@ -2257,9 +2190,6 @@ fn apply_sprint_member_add(transaction: &Transaction<'_>, operation: &Op, issue:
                 Some(&Value::String(previous.map_or_else(|| "backlog".to_owned(), |value| value.1.to_string()))),
                 Some(&Value::from(sprint_seq)),
             )?;
-            if let Some((old_id, _)) = previous {
-                insert_event(transaction, operation, None, Some(old_id), "sprint_touched", None, None, None)?;
-            }
         }
     }
     Ok(ApplyOutcome::Applied)
@@ -2276,17 +2206,6 @@ fn closes_sprint_in_group(transaction: &Transaction<'_>, group: &[Op], sprint_id
         }
     }
     Ok(false)
-}
-
-fn group_has_sprint_event(transaction: &Transaction<'_>, operation: &Op, kind: &str, sprint_id: i64) -> AppResult<bool> {
-    Ok(transaction.query_row(
-        "SELECT EXISTS(
-           SELECT 1 FROM events e JOIN operations o ON o.id=e.operation_id
-           WHERE o.group_id=?1 AND e.kind=?2 AND e.sprint_id=?3
-         )",
-        params![operation.group.to_string(), kind, sprint_id],
-        |row| row.get(0),
-    )?)
 }
 
 fn apply_sprint_member_remove(
@@ -2434,43 +2353,11 @@ fn apply_sprint_delete(transaction: &Transaction<'_>, operation: &Op) -> AppResu
         bury(transaction, operation, "sprint")?;
         return Ok(ApplyOutcome::Applied);
     };
-    let sprint = transaction.query_row(
-        "SELECT project_key,name,state,start_date,end_date,goal,created_at,completed_at FROM sprints WHERE id=?1",
-        [id],
-        |row| {
-            Ok(StoredSprint {
-                id,
-                seq: Some(seq),
-                project: row.get(0)?,
-                name: row.get(1)?,
-                state: row.get(2)?,
-                start: row.get(3)?,
-                end: row.get(4)?,
-                goal: row.get(5)?,
-                created: row.get(6)?,
-                completed: row.get(7)?,
-                memberships: Vec::new(),
-            })
-        },
-    )?;
-    let memberships = transaction
-        .prepare("SELECT id,issue_key,added_at,removed_at FROM sprint_issues WHERE sprint_id=?1 ORDER BY id")?
-        .query_map([id], |row| {
-            Ok(StoredSprintMembership {
-                id: row.get(0)?,
-                issue_key: row.get(1)?,
-                added_at: row.get(2)?,
-                removed_at: row.get(3)?,
-            })
-        })?
+    let name: String = transaction.query_row("SELECT name FROM sprints WHERE id=?1", [id], |row| row.get(0))?;
+    let active = transaction
+        .prepare("SELECT issue_key FROM sprint_issues WHERE sprint_id=?1 AND removed_at IS NULL ORDER BY id")?
+        .query_map([id], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    let active = memberships
-        .iter()
-        .filter(|membership| membership.removed_at.is_none())
-        .map(|membership| membership.issue_key.clone())
-        .collect::<Vec<_>>();
-    let stored = StoredSprint { memberships, ..sprint };
-    let snapshot = Value::String(serde_json::to_string(&stored)?);
     for key in active {
         insert_event(
             transaction,
@@ -2483,7 +2370,6 @@ fn apply_sprint_delete(transaction: &Transaction<'_>, operation: &Op) -> AppResu
             Some(&Value::String("backlog".to_owned())),
         )?;
     }
-    insert_event(transaction, operation, None, Some(id), "sprint_snapshot", None, Some(&snapshot), None)?;
     insert_event(
         transaction,
         operation,
@@ -2491,7 +2377,7 @@ fn apply_sprint_delete(transaction: &Transaction<'_>, operation: &Op) -> AppResu
         Some(id),
         "sprint_deleted",
         None,
-        Some(&Value::String(stored.name.clone())),
+        Some(&Value::String(name)),
         None,
     )?;
     transaction.execute("DELETE FROM sprint_issues WHERE sprint_id=?1", [id])?;
@@ -2566,10 +2452,9 @@ fn apply_view_put(transaction: &Transaction<'_>, operation: &Op, definition: &Va
     if !set_clock_if_newer(transaction, operation.target, "definition", operation.hlc)? {
         return Ok(ApplyOutcome::Applied);
     }
-    let before = view_snapshot(transaction, operation.target)?;
     let Some(project) = project else {
         // A definition without a project has no row.
-        delete_view_row(transaction, operation, before)?;
+        transaction.execute("DELETE FROM views WHERE uid=?1", [operation.target.to_string()])?;
         return Ok(ApplyOutcome::Applied);
     };
     let name = definition
@@ -2583,17 +2468,6 @@ fn apply_view_put(transaction: &Transaction<'_>, operation: &Op, definition: &Va
          ON CONFLICT(uid) DO UPDATE SET project_key=excluded.project_key,name=excluded.name,definition=excluded.definition,
            created_at=excluded.created_at,updated_at=excluded.updated_at",
         params![project, name, text, created, at, operation.target.to_string()],
-    )?;
-    let after = view_snapshot(transaction, operation.target)?.ok_or_else(|| AppError::Internal("view vanished after put".to_owned()))?;
-    insert_event(
-        transaction,
-        operation,
-        None,
-        None,
-        "view_snapshot",
-        Some(&after.0.to_string()),
-        before.as_ref().map(|(_, snapshot)| snapshot),
-        Some(&after.1),
     )?;
     Ok(ApplyOutcome::Applied)
 }
@@ -2617,62 +2491,6 @@ fn put_created_at(transaction: &Transaction<'_>, operation: &Op, table: &str) ->
     hlc_wall_timestamp(&clock)
 }
 
-fn delete_view_row(transaction: &Transaction<'_>, operation: &Op, before: Option<(i64, Value)>) -> AppResult<()> {
-    transaction.execute("DELETE FROM views WHERE uid=?1", [operation.target.to_string()])?;
-    if let Some((id, snapshot)) = before {
-        insert_event(
-            transaction,
-            operation,
-            None,
-            None,
-            "view_snapshot",
-            Some(&id.to_string()),
-            Some(&snapshot),
-            None,
-        )?;
-    }
-    Ok(())
-}
-
-/// The `view_snapshot` of a view row. Its `definition` is the view definition itself, serialized
-/// as the previous version stored it (L1); the row keeps the sync form (project, name, definition).
-fn view_snapshot(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<Option<(i64, Value)>> {
-    let row = transaction
-        .query_row(
-            "SELECT id,project_key,name,definition,created_at,updated_at FROM views WHERE uid=?1",
-            [uid.to_string()],
-            |row| {
-                Ok(StoredViewSnapshot {
-                    id: row.get(0)?,
-                    project: row.get(1)?,
-                    name: row.get(2)?,
-                    definition: row.get(3)?,
-                    created: row.get(4)?,
-                    updated: row.get(5)?,
-                })
-            },
-        )
-        .optional()?;
-    row.map(|mut row| {
-        row.definition = view_definition_text(&row.definition);
-        Ok((row.id, Value::String(serde_json::to_string(&row)?)))
-    })
-    .transpose()
-}
-
-/// The view definition inside a stored sync definition, re-serialized through
-/// [`crate::views::ViewDefinition`] when it parses as one.
-fn view_definition_text(stored: &str) -> String {
-    let Ok(value) = serde_json::from_str::<Value>(stored) else {
-        return stored.to_owned();
-    };
-    let inner = value.get("definition").cloned().unwrap_or(value);
-    match serde_json::from_value::<crate::views::ViewDefinition>(inner.clone()) {
-        Ok(definition) => serde_json::to_string(&definition).unwrap_or_else(|_| inner.to_string()),
-        Err(_) => inner.to_string(),
-    }
-}
-
 fn apply_recur_put(transaction: &Transaction<'_>, operation: &Op, definition: &Value) -> AppResult<ApplyOutcome> {
     let Some(project) = definition_project_key(transaction, definition)? else {
         return Ok(ApplyOutcome::Pending);
@@ -2694,21 +2512,8 @@ fn apply_recur_put(transaction: &Transaction<'_>, operation: &Op, definition: &V
     if !set_clock_if_newer(transaction, operation.target, "definition", operation.hlc)? {
         return Ok(ApplyOutcome::Applied);
     }
-    let before = recur_snapshot(transaction, operation.target)?;
     let Some(project) = project else {
         transaction.execute("DELETE FROM recur_rules WHERE uid=?1", [operation.target.to_string()])?;
-        if let Some((id, snapshot)) = before {
-            insert_event(
-                transaction,
-                operation,
-                None,
-                None,
-                "recur_rule_snapshot",
-                Some(&id.to_string()),
-                Some(&snapshot),
-                None,
-            )?;
-        }
         return Ok(ApplyOutcome::Applied);
     };
     let complete = [
@@ -2752,9 +2557,6 @@ fn apply_recur_put(transaction: &Transaction<'_>, operation: &Op, definition: &V
             ],
         )?;
         materialize_occurrences_for_rule(transaction, operation.target)?;
-        if !group_has_event(transaction, operation, "issue_type_renamed")? {
-            insert_recur_snapshot_event(transaction, operation, before, recur_snapshot(transaction, operation.target)?)?;
-        }
         return Ok(ApplyOutcome::Applied);
     }
     let name = required_definition_str(definition, "name")?;
@@ -2821,34 +2623,7 @@ fn apply_recur_put(transaction: &Transaction<'_>, operation: &Op, definition: &V
         ],
     )?;
     materialize_occurrences_for_rule(transaction, operation.target)?;
-    let after = recur_snapshot(transaction, operation.target)?;
-    if !group_has_event(transaction, operation, "issue_type_renamed")? {
-        insert_recur_snapshot_event(transaction, operation, before, after)?;
-    }
     Ok(ApplyOutcome::Applied)
-}
-
-fn insert_recur_snapshot_event(
-    transaction: &Transaction<'_>,
-    operation: &Op,
-    before: Option<(i64, Value)>,
-    after: Option<(i64, Value)>,
-) -> AppResult<()> {
-    let id = before
-        .as_ref()
-        .or(after.as_ref())
-        .map(|value| value.0)
-        .ok_or_else(|| AppError::Internal("recurrence snapshot event has no state".to_owned()))?;
-    insert_event(
-        transaction,
-        operation,
-        None,
-        None,
-        "recur_rule_snapshot",
-        Some(&id.to_string()),
-        before.as_ref().map(|value| &value.1),
-        after.as_ref().map(|value| &value.1),
-    )
 }
 
 fn required_definition_str<'a>(definition: &'a Value, field: &str) -> AppResult<&'a str> {
@@ -2858,84 +2633,11 @@ fn required_definition_str<'a>(definition: &'a Value, field: &str) -> AppResult<
         .ok_or_else(|| AppError::Invalid(format!("recurrence definition has no {field}")))
 }
 
-fn recur_snapshot(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<Option<(i64, Value)>> {
-    let rule = transaction
-        .query_row(
-            "SELECT id,project_key,name,summary_template,issue_type,parent_key,priority,labels,
-             description_template,story_points,frequency,interval,weekday,month_day,duration_days,
-             first_date,until_date,horizon_days,paused,created_at,updated_at FROM recur_rules WHERE uid=?1",
-            [uid.to_string()],
-            |row| {
-                let labels: String = row.get(7)?;
-                let labels = serde_json::from_str(&labels)
-                    .map_err(|error| rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(error)))?;
-                Ok(RecurRule {
-                    id: row.get(0)?,
-                    project: row.get(1)?,
-                    name: row.get(2)?,
-                    summary_template: row.get(3)?,
-                    issue_type: row.get(4)?,
-                    parent: row.get(5)?,
-                    priority: row.get(6)?,
-                    labels,
-                    description_template: row.get(8)?,
-                    story_points: row.get(9)?,
-                    frequency: row.get(10)?,
-                    interval: row.get(11)?,
-                    weekday: row.get(12)?,
-                    month_day: row.get(13)?,
-                    duration_days: row.get(14)?,
-                    first_date: row.get(15)?,
-                    until_date: row.get(16)?,
-                    horizon_days: row.get(17)?,
-                    paused: row.get::<_, i64>(18)? != 0,
-                    created: row.get(19)?,
-                    updated: row.get(20)?,
-                })
-            },
-        )
-        .optional()?;
-    let Some(rule) = rule else { return Ok(None) };
-    let occurrences = transaction
-        .prepare(
-            "SELECT rule_id,occurrence_date,seq,issue_key,created_at FROM recur_occurrences
-             WHERE rule_id=?1 ORDER BY occurrence_date",
-        )?
-        .query_map([rule.id], |row| {
-            Ok(StoredOccurrence {
-                rule_id: row.get(0)?,
-                occurrence_date: row.get(1)?,
-                seq: row.get(2)?,
-                issue_key: row.get(3)?,
-                created_at: row.get(4)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let id = rule.id;
-    Ok(Some((
-        id,
-        Value::String(serde_json::to_string(&StoredRuleSnapshot { rule, occurrences })?),
-    )))
-}
-
 fn apply_recur_delete(transaction: &Transaction<'_>, operation: &Op) -> AppResult<ApplyOutcome> {
     if !set_clock_if_newer(transaction, operation.target, "definition", operation.hlc)? {
         return Ok(ApplyOutcome::Applied);
     }
-    let before = recur_snapshot(transaction, operation.target)?;
     transaction.execute("DELETE FROM recur_rules WHERE uid=?1", [operation.target.to_string()])?;
-    if let Some((id, snapshot)) = before {
-        insert_event(
-            transaction,
-            operation,
-            None,
-            None,
-            "recur_rule_snapshot",
-            Some(&id.to_string()),
-            Some(&snapshot),
-            None,
-        )?;
-    }
     Ok(ApplyOutcome::Applied)
 }
 
@@ -2950,23 +2652,7 @@ fn definition_project_key(transaction: &Transaction<'_>, definition: &Value) -> 
 
 fn apply_definition_delete(transaction: &Transaction<'_>, operation: &Op, _kind: &str, table: &str) -> AppResult<ApplyOutcome> {
     if set_clock_if_newer(transaction, operation.target, "definition", operation.hlc)? {
-        let view_before = (table == "views")
-            .then(|| view_snapshot(transaction, operation.target))
-            .transpose()?
-            .flatten();
         transaction.execute(&format!("DELETE FROM {table} WHERE uid=?1"), [operation.target.to_string()])?;
-        if let Some((id, snapshot)) = view_before {
-            insert_event(
-                transaction,
-                operation,
-                None,
-                None,
-                "view_snapshot",
-                Some(&id.to_string()),
-                Some(&snapshot),
-                None,
-            )?;
-        }
     }
     Ok(ApplyOutcome::Applied)
 }
@@ -2980,26 +2666,7 @@ fn apply_recur_occur(transaction: &Transaction<'_>, operation: &Op, date: &str, 
            hlc=MIN(occurrence_claims.hlc,excluded.hlc)",
         params![operation.target.to_string(), date, issue.to_string(), operation.hlc.to_string(), seq],
     )?;
-    let rule_id = transaction
-        .query_row("SELECT id FROM recur_rules WHERE uid=?1", [operation.target.to_string()], |row| {
-            row.get::<_, i64>(0)
-        })
-        .optional()?;
-    let issue_key = issue_key(transaction, issue)?;
-    let (Some(rule_id), Some(issue_key)) = (rule_id, issue_key) else {
-        return Ok(ApplyOutcome::Applied);
-    };
     materialize_occurrences_for_rule(transaction, operation.target)?;
-    insert_event(
-        transaction,
-        operation,
-        Some(&issue_key),
-        None,
-        "recur_occurrence_created",
-        Some(&rule_id.to_string()),
-        None,
-        Some(&Value::String(date.to_owned())),
-    )?;
     Ok(ApplyOutcome::Applied)
 }
 

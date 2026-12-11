@@ -11,10 +11,10 @@ rs-tickets priority list TODO
 rs-tickets priority add TODO "Must do" --position 0
 rs-tickets priority move TODO "Must do" 1
 rs-tickets priority remove TODO Medium
-rs-tickets priority remove TODO Low --clear
+rs-tickets priority remove TODO Low --clear --yes
 ```
 
-Names are matched case-insensitively and stored with the spelling configured for the project. Removing a priority in use is refused unless `--clear` is given. With `--clear`, the priority is also cleared from every issue, including archived issues, and recurring template in the same undoable operation. An empty priority list is allowed.
+Names are matched case-insensitively and stored with the spelling configured for the project. Removing a priority in use is refused unless `--clear` is given. With `--clear --yes`, the priority is also cleared from every issue, including archived issues, and recurring template in one operation. Without `--yes`, the command reports the affected issue and template counts and changes nothing. An empty priority list is allowed.
 
 ## Rename a project
 

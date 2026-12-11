@@ -12,7 +12,7 @@
 - [終了コードとエラー](#終了コードとエラー)
 - [基本となる考え方](#基本となる考え方)
 - プロジェクト: [`project`](#project)，[`status`](#status)，[`priority`](#priority)，[`workflow`](#workflow)
-- 課題: [`create`](#create)，[`show`](#show)，[`edit`](#edit)，[`transitions`](#transitions)，[`transition`](#transition)，[`comment`](#comment)，[`link` と `unlink`](#link-と-unlink)，[`undo`](#undo)
+- 課題: [`create`](#create)，[`show`](#show)，[`edit`](#edit)，[`transitions`](#transitions)，[`transition`](#transition)，[`comment`](#comment)，[`link` と `unlink`](#link-と-unlink)，[`log`](#log)
 - 検索: [`list`](#list)，[`view`](#view)，[`stats`](#stats)，[`pick`](#pick)
 - 定期課題: [`recur`](#recur)
 - スプリント: [`sprint`](#sprint)
@@ -38,7 +38,7 @@ DB のパスは，`config.toml` を読む場所も決めます．単一ファイ
 
 台帳では，書き込みが成功するたびに台帳の git リポジトリへ commit し，背景の同期を起動します．[同期](sync.ja.md#同期)を参照してください．同期が失敗し続けている間は，どのコマンドも標準エラー出力に 1 行の警告を表示します．
 
-DB を変更するコマンドが成功するたびに，`[snapshot] path` が設定されていれば，ダッシュボード用スナップショットを書き出します．スナップショットの失敗は標準エラー出力への警告になるだけで，変更を取り消さず，終了コードも変えません．
+DB を変更するコマンドが成功するたびに，`[snapshot] path` が設定されていれば，ダッシュボード用スナップショットを書き出します．スナップショットの失敗は標準エラー出力への警告になるだけで，書き込みはそのまま残り，終了コードも変えません．
 
 ## 終了コードとエラー
 
@@ -144,7 +144,7 @@ rs-tickets status remove <KEY> <NAME>
 
 `<KEY>` はプロジェクトキーです．`--position` を省くと既存のステータスの後に置きます．`--position` は並び位置を直接設定し，他のステータスの位置は振り直しません．固定表示のステータスは TUI で `▶` が付き，スプリント画面で先頭に並び，`stats` の `pinned_open` で数えられます．
 
-`remove` はステータスを削除します．ステータスが存在しないとき，プロジェクトの課題（アーカイブ済みを含む）がそのステータスにあるとき，ワークフローの規則が `--from` か `--to` でそのステータスを指しているとき，カテゴリ `new` または `done` の最後の 1 つであるときは拒否します（終了コード 1，コード `invalid`）．残ったステータスの位置は変えません．他のプロジェクト設定のコマンドと同じく，`remove` は記録されますが取り消せません．戻すときはステータスを追加し直してください．操作ログより前に作られたプロジェクト（schema v6 より前から移行し，台帳にしていないデータベースのもの）ではステータスを削除できません．
+`remove` はステータスを削除します．ステータスが存在しないとき，プロジェクトの課題（アーカイブ済みを含む）がそのステータスにあるとき，ワークフローの規則が `--from` か `--to` でそのステータスを指しているとき，カテゴリ `new` または `done` の最後の 1 つであるときは拒否します（終了コード 1，コード `invalid`）．残ったステータスの位置は変えません．誤って削除した場合はステータスを追加し直してください．操作ログより前に作られたプロジェクト（schema v6 より前から移行し，台帳にしていないデータベースのもの）ではステータスを削除できません．
 
 ```sh
 rs-tickets status add DEMO "In Review" --category indeterminate
@@ -161,15 +161,15 @@ rs-tickets status remove DEMO "In Review"
 rs-tickets priority list <KEY>
 rs-tickets priority add <KEY> <NAME> [--position <N>]
 rs-tickets priority move <KEY> <NAME> <POSITION>
-rs-tickets priority remove <KEY> <NAME> [--clear]
+rs-tickets priority remove <KEY> <NAME> [--clear --yes]
 ```
 
-位置0が最も高い優先度です．`add` は，`--position` を省くと最も低い位置へ追加します．`move` は指定位置の前後を含めて位置を振り直します．`remove` は，アーカイブ済みを含む課題または定期課題テンプレートがその名前を使っている間は拒否し，両方の件数を表示します．`--clear` を付けると，それらの値を消して名前を削除するまでを1つの操作にするため，1回の `undo` でリストと全値を戻せます．最後の名前も削除できます．変更はすべて操作ログへ記録され，取り消せます．操作ログより前に作られたプロジェクトでは優先度を変更できません．
+位置0が最も高い優先度です．`add` は，`--position` を省くと最も低い位置へ追加します．`move` は指定位置の前後を含めて位置を振り直します．`remove` は，アーカイブ済みを含む課題または定期課題テンプレートがその名前を使っている間は拒否し，両方の件数を表示します．`--clear` は，それらの値を消して名前を削除するまでを1つの操作にします．多数の値を失うため `--yes` も必要です．省くと課題と定期課題テンプレートの件数を表示し，何も変更しません．最後の名前も削除できます．操作ログより前に作られたプロジェクトでは優先度を変更できません．
 
 ```sh
 rs-tickets priority add DEMO "必ずやる" --position 0
 rs-tickets priority move DEMO "必ずやる" 1
-rs-tickets priority remove DEMO Medium --clear
+rs-tickets priority remove DEMO Medium --clear --yes
 rs-tickets priority list DEMO --json
 ```
 
@@ -198,24 +198,20 @@ $ rs-tickets transition DEMO-5 Done
 workflow rejected the operation: DEMO-5 cannot transition from To Do to Done
 ```
 
-## undo
+## log
 
-最近の書き込み操作を表示するか，1操作を1トランザクションで取り消します．
+最近の書き込み操作を，時刻の新しい順に表示します．既定の上限は20件です．データベースから台帳を作ったときに書かれた genesis の記録（課題・スプリントなど 1 つごとに 1 件あり，既に一覧に出る操作と重なる）は，`--include-genesis` を付けたときだけ表示します．各行に操作 ID，ローカル時刻，実行者，種類，概要を表示します．読み取り専用で，単一ファイル，選択中の台帳，`--store NAME` のどれでも使えます．
 
 ```text
-rs-tickets undo [ID] [--yes]
-rs-tickets undo --list [--limit N]
+rs-tickets log [--limit <N>] [--include-genesis]
 ```
 
-ID を省くと，取り消せる未取消操作のうち最新のものを選びます．`--yes` を付けない場合は，対象操作と課題・スプリント件数を表示するだけで変更しません．`--list` は ID，ローカル時刻，実行者，概要，取消済み・取消可能状態を表示します．プロジェクト・課題種類の管理，取り込み，取消操作自体は記録されますが，取り消せません．
-
-同じ課題・スプリント・保存ビューを後の操作が変更している場合は，終了コード2で拒否し，先に取り消す操作を示します．スキーマ版3より前のイベントは候補にしません．スキーマ版6への移行より前に記録された操作は，取り消し不可と表示します．台帳では，取り消しは逆の操作を新しい書き込みとして追記し，ほかの書き込みと同じように同期されます．課題の作成を取り消すと，その課題はアーカイブされます．取消後は対象課題の版と更新時刻を進め，設定済みのダッシュボードスナップショットも更新します．
+`--json` では `rs-tickets.log/v1` を使い，`operations` の各要素は `id`，`at`，`actor`，`kind`，`summary` を持ちます．
 
 ```sh
-rs-tickets undo
-rs-tickets undo --yes
-rs-tickets undo 42 --yes
-rs-tickets undo --list --limit 10
+rs-tickets log
+rs-tickets --store work log --limit 10
+rs-tickets log --json
 ```
 
 ## create
@@ -297,7 +293,7 @@ Done     | done     | -
 課題を別のステータスへ移します．
 
 ```text
-rs-tickets transition <KEY> <STATUS> [--if-version <N>]
+rs-tickets transition <KEY> <STATUS> [--if-version <N>] [--yes]
 ```
 
 プロジェクトのワークフローの規則に従います．現在と同じステータスを指定すると `No changes` と表示します．
@@ -305,7 +301,7 @@ rs-tickets transition <KEY> <STATUS> [--if-version <N>]
 **子孫課題の一括完了．** 課題を `done` 以外のステータスからカテゴリ `done` のステータスへ移すとき，未完了の子孫課題（子・孫と続く課題のうち，ステータスがカテゴリ `done` でないもの）をすべて，同じトランザクションで同じステータスへ移します．そのどれか1件でも拒否されれば，何も変更しません．完了にしたキーは標準エラー出力に並べます．標準出力は，`--json` の場合に指定した課題自身の JSON を書くことも含めて，変わりません．`--if-version` は指定した課題だけに適用します．
 
 ```console
-$ rs-tickets transition DEMO-1 Done
+$ rs-tickets transition DEMO-1 Done --yes
 completed 3 unfinished child issues of DEMO-1 (DEMO-2, DEMO-3, DEMO-4)
 DEMO-1: To Do → Done
 ```
@@ -374,7 +370,7 @@ rs-tickets view rename --project <PROJECT> <OLD> <NEW>
 rs-tickets view delete --project <PROJECT> <NAME> [--yes]
 ```
 
-`save` は，空のフィルタと `--jql` の検索条件を持つ版1の定義を作ります．並び順のキーは `due`，`start`，`priority`，`status`，`issuetype`，`updated`，`created`，`key`，`summary` です．向きを省くと，そのキーに対する TUI の既定値を使います．同名のビューを上書きするには `--yes` が必要です．`delete` は `--yes` を付けないと削除予定の定義を表示するだけで，変更しません．保存・上書き・名前変更・削除は，それぞれ1個の取消可能な操作で，`--actor` を記録します．保存された種類名・ステータス名・優先度名が無くなっている場合は，警告を表示してその値を除きます．種類の旧名は alias から解決し，優先度名は大文字小文字を区別せずにプロジェクトの表記へ解決します．
+`save` は，空のフィルタと `--jql` の検索条件を持つ版1の定義を作ります．並び順のキーは `due`，`start`，`priority`，`status`，`issuetype`，`updated`，`created`，`key`，`summary` です．向きを省くと，そのキーに対する TUI の既定値を使います．同名のビューを上書きするには `--yes` が必要です．`delete` は `--yes` を付けないと削除予定の定義を表示するだけで，変更しません．保存・上書き・名前変更・削除は，それぞれ1個の操作として `--actor` を記録します．保存された種類名・ステータス名・優先度名が無くなっている場合は，警告を表示してその値を除きます．種類の旧名は alias から解決し，優先度名は大文字小文字を区別せずにプロジェクトの表記へ解決します．
 
 ```sh
 rs-tickets view save --project DEMO "緊急バックログ" --jql 'priority in (Highest, High)' --sort priority:desc --backlog
@@ -431,11 +427,11 @@ rs-tickets recur run [--today <DATE>] [--dry-run] [--project <PROJECT>] [--rule 
 
 日次は `--from` から `--interval` 日ごとです．週次は `--weekday` の曜日を使い，`--from` を含む週から interval 週ごとに数えます．`--weekday` を省くと `--from` の曜日です．月次は `--month-day` が必要で，その日が存在しない月では月末日に丸めます．既定の期間は日次が1日，週次が7日，月次が最初の月の日数です．決まった値をルールへ保存し，`--duration` で上書きできます．期限は両端を含み，`due = start + duration - 1` です．
 
-`--horizon` の既定値は14日です．`run` は `today + horizon` までの未記録の回を，`--from` と `--until` の範囲内で作ります．期限が今日より前の回は，occurrence 行を記録せずに飛ばします．その回は後の実行でもさらに古くなるため，作られません．作成済みの occurrence 行は重複防止の記録として残るので，課題を削除または完了しても再作成しません．課題を作った1回の run は1個の取消可能な操作です．取り消すと，その run が作った課題と occurrence 行だけを削除します．`--dry-run` は同じ予定を表示し，DB を変更しません．
+`--horizon` の既定値は14日です．`run` は `today + horizon` までの未記録の回を，`--from` と `--until` の範囲内で作ります．期限が今日より前の回は，occurrence 行を記録せずに飛ばします．その回は後の実行でもさらに古くなるため，作られません．作成済みの occurrence 行は重複防止の記録として残るので，課題を削除または完了しても再作成しません．1回の run が作った課題と occurrence 行は，1個の操作として記録します．`--dry-run` は同じ予定を表示し，DB を変更しません．
 
 要約と説明のテンプレートでは，`{n}`，`{n:02}` のようなゼロ埋め連番，`{week}`，`{year}`，`{date}`，`{start}`，`{due}`，`{month}` を使えます．week は2桁の ISO 週です．週次の year は ISO 週基準年，それ以外は暦年です．`{{` と `}}` は波括弧そのものになります．未知のプレースホルダーや対応しない波括弧は，`add` と `edit` の時点で拒否します．
 
-`list` は予定・次の回・一時停止状態を表示します．`show` は次の5回の日付と描画済み要約も表示します．`edit` は将来の生成だけに作用し，既存課題を変えません．`remove` は既存課題を残し，`--yes` が無ければ何も変更しません．add，edit，pause，resume，remove，課題を作った run は取り消せます．
+`list` は予定・次の回・一時停止状態を表示します．`show` は次の5回の日付と描画済み要約も表示します．`edit` は将来の生成だけに作用し，既存課題を変えません．`remove` は既存課題を残し，`--yes` が無ければ何も変更しません．add，edit，pause，resume，remove，課題を作った run は操作ログへ記録します．
 
 ```sh
 rs-tickets recur add --project DEMO weekly-study \

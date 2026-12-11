@@ -11,10 +11,10 @@ rs-tickets priority list TODO
 rs-tickets priority add TODO "必ずやる" --position 0
 rs-tickets priority move TODO "必ずやる" 1
 rs-tickets priority remove TODO Medium
-rs-tickets priority remove TODO Low --clear
+rs-tickets priority remove TODO Low --clear --yes
 ```
 
-名前は大文字小文字を区別せずに照合し，プロジェクトに設定した表記で保存します．使用中の優先度は，`--clear` を付けない限り削除できません．`--clear` を付けると，アーカイブ済みを含む全課題と定期課題テンプレートからも，同じ取消可能な操作で優先度を消します．優先度リストは空にできます．
+名前は大文字小文字を区別せずに照合し，プロジェクトに設定した表記で保存します．使用中の優先度は，`--clear` を付けない限り削除できません．`--clear --yes` を付けると，アーカイブ済みを含む全課題と定期課題テンプレートから優先度を1個の操作で消します．`--yes` を省くと対象の課題数とテンプレート数を表示し，何も変更しません．優先度リストは空にできます．
 
 ## プロジェクトキーの変更
 

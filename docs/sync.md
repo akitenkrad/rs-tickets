@@ -224,9 +224,11 @@ Two machines may edit the same ledger offline. When their logs meet, every machi
 - Labels, links, and sprint membership are sets: adding and removing on two machines at once keeps the addition.
 - Comments written on different machines are all kept.
 - Saved views and recurrence rules are replaced as a whole by the definition written last.
-- Workflow rules are checked when an operation is made, not when it is merged. A merge can therefore leave an issue in a status the workflow would not allow; it is not undone.
+- Workflow rules are checked when an operation is made, not when it is merged. A merge can therefore leave an issue in a status the workflow would not allow; it is not rolled back.
 
-`--if-version` compares with the version this machine knows when the command runs. `undo` appends the inverse operations as a new write, so an undo syncs like any other change. It is refused when a later operation, from this or another machine, changed the same issue, sprint, or view.
+`--if-version` compares with the version this machine knows when the command runs.
+
+There is no undo; mistakes are corrected with ordinary writes, and the daily backups in `local/backups/` keep earlier states.
 
 ## Renumbered keys and sprints
 
@@ -298,9 +300,8 @@ The Jira raw data (`import_raw`) and the issue history recorded before the move 
 
 ## Limitations
 
-- **No physical deletion.** Deleting is archiving; undoing an issue creation archives the issue.
+- **No physical issue deletion.** Deleting an issue archives it.
 - **No links or parents across ledgers.** One command cannot name keys of two ledgers.
-- **Operations from before the move to the operation log cannot be undone.** Commands recorded before the database was migrated to schema v6 are listed by `undo --list` as not undoable, and so are the genesis operations.
 - **`import jira` and `restore` are refused in a ledger**, because they write outside the operation log. Run them on a single file with `--db`.
 - **Backups are per ledger.** `backup` without `--dir` writes to the ledger's `local/backups/`. The file names (`tickets-YYYYMMDD.db`, `jsonl-YYYYMMDD/`) do not include the ledger's name, so point each ledger's `[backup] mirrors` (in its `local/config.toml`) at a directory of its own, such as `/Volumes/backup/rs-tickets-backups/personal`.
 - **Newer formats stop the sync.** An operation this version does not know stops the sync with a request to update rs-tickets; it is never skipped. A `ledger.toml` with a newer format is refused.

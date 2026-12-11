@@ -441,7 +441,7 @@ fn eighty_column_footer_keeps_each_group_lead_help_and_omission_marks() {
         "作成",
         // The shared keys, on a line of their own.
         "r",
-        "再読込",
+        "更新",
         "?",
         "ヘルプ",
     ] {
@@ -545,10 +545,7 @@ fn help_modal_contains_every_footer_group_and_pair_for_each_screen_and_language(
                     ],
                 ),
                 ("Movement", &[("g/G", "first/last row"), ("Ctrl+d/u", "half page down/up")]),
-                (
-                    "General",
-                    &[("L", "ledger"), ("u", "undo"), ("r", "refresh"), ("?", "help"), ("q", "quit")],
-                ),
+                ("General", &[("L", "ledger"), ("r", "refresh"), ("?", "help"), ("q", "quit")]),
             ],
             &[
                 ("移動", &[("↑↓/jk", "移動"), ("Space", "折畳"), ("→/l", "開く"), ("←/h", "畳む")]),

@@ -97,25 +97,17 @@ impl OpGroup {
 
     /// Finishes the group, putting the command header on its first operation.
     pub(crate) fn finish(self, kind: &str, summary: String) -> Vec<Op> {
-        self.finish_with(kind, summary, None)
-    }
-
-    /// Finishes an undo group; `undoes` is the group id of the undone command, when it has one.
-    pub(crate) fn finish_undo(self, summary: String, undoes: Option<OpId>) -> Vec<Op> {
-        self.finish_with("undo", summary, undoes)
-    }
-
-    fn finish_with(mut self, kind: &str, summary: String, undoes: Option<OpId>) -> Vec<Op> {
-        let n = self.operations.len();
-        if let Some(first) = self.operations.first_mut() {
+        let mut this = self;
+        let n = this.operations.len();
+        if let Some(first) = this.operations.first_mut() {
             first.cmd = Some(CommandHeader {
                 kind: kind.to_owned(),
                 summary,
                 n,
-                undoes,
+                undoes: None,
             });
         }
-        self.operations
+        this.operations
     }
 }
 

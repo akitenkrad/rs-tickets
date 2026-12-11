@@ -17,7 +17,7 @@
 - Obsidian links and vault frontmatter reverse lookup
 - Daily, weekly, and monthly recurring issue rules with horizon-based, idempotent generation
 - Optimistic locking (`--if-version`) and a change history for every issue
-- Transactional undo from the CLI (`undo`) and TUI (`u`), with conflict detection
+- Read-only recent-operation history from the CLI (`log`)
 - Stable JSON output (`--json`) and exit statuses for scripts
 - Online backups with retention and mirrors, deterministic JSON Lines export and restore, and dashboard snapshots
 - Optional ledgers that sync through git across macOS, Linux, and Windows, without merge conflicts and usable offline, with several independent ledgers side by side

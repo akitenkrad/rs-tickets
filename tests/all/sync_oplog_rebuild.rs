@@ -13,6 +13,7 @@ use tempfile::tempdir;
 use term_graphics::graphics::GraphicsPreference;
 
 use super::support::{NOW, environment_lock, json, set_test_time_zone};
+use super::sync_p3_git::{Machine, Remote};
 
 static ACTIVE_OPLOG: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 
@@ -87,6 +88,65 @@ fn shuffle(operations: &mut [Op]) {
         state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
         operations.swap(index, (state as usize) % (index + 1));
     }
+}
+
+#[test]
+fn legacy_undo_group_replays_as_ordinary_operations_and_verifies() {
+    let remote = Remote::new();
+    let machine = Machine::new(&remote);
+    machine.init("personal", None);
+    machine.ok("personal", &["project", "create", "DEMO", "--name", "Demo"]);
+    let issue = machine.ok("personal", &["create", "--project", "DEMO", "--type", "Task", "--summary", "before"]);
+    let key = issue["key"].as_str().unwrap();
+    let database = machine.database("personal");
+    let connection = Connection::open(&database).unwrap();
+    let (target, undone_group, last_hlc): (String, String, String) = connection
+        .query_row(
+            "SELECT i.uid,o.group_id,(SELECT MAX(hlc) FROM applied_ops)
+             FROM issues i JOIN operations o ON o.summary='create DEMO-1' WHERE i.key=?1",
+            [key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    drop(connection);
+    let replica = machine.replica("personal").parse().unwrap();
+    let last_hlc = last_hlc.parse::<Hlc>().unwrap();
+    let legacy = Op {
+        id: OpId::from_u128(0xf101),
+        hlc: Hlc {
+            wall_ms: last_hlc.wall_ms,
+            counter: last_hlc.counter + 1,
+            replica,
+        },
+        action: Operation::IssueSet {
+            fields: [("summary".to_owned(), serde_json::json!("from legacy undo"))].into(),
+        },
+        target: target.parse().unwrap(),
+        group: OpId::from_u128(0xf102),
+        actor: "legacy".to_owned(),
+        replica,
+        cmd: Some(CommandHeader {
+            kind: "undo".to_owned(),
+            summary: "undo old edit".to_owned(),
+            n: 1,
+            undoes: Some(undone_group.parse().unwrap()),
+        }),
+    };
+    let log = machine.ledger("personal").join("ops").join(replica.to_string()).join("2026-12.jsonl");
+    FileSink::open(&log).unwrap().append_group(std::slice::from_ref(&legacy)).unwrap();
+
+    machine.ok("personal", &["sync", "rebuild"]);
+    assert_eq!(machine.ok("personal", &["show", key])["summary"], "from legacy undo");
+    machine.assert_verified("personal");
+    let connection = Connection::open(database).unwrap();
+    let metadata: (Option<i64>, Option<i64>) = connection
+        .query_row(
+            "SELECT undone_by,undoes FROM operations WHERE group_id=?1",
+            [legacy.group.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(metadata, (None, None));
 }
 
 #[test]
@@ -286,10 +346,6 @@ fn cli_writes_every_supported_command_as_a_rebuildable_operation_log() {
     json(&run(&db, &["sprint", "start", &target_id]));
     json(&run(&db, &["sprint", "complete", &target_id, "--carry-over", "backlog"]));
     json(&run(&db, &["sprint", "delete", &deleted_id, "--yes"]));
-    let deleted_operation_id = json(&run(&db, &["undo", "--list", "--limit", "1"]))["operations"][0]["id"]
-        .as_i64()
-        .unwrap()
-        .to_string();
     let after_delete = json(&run(&db, &["sprint", "create", "--project", "WORK", "--name", "After delete"]));
     assert!(after_delete["id"].as_i64().unwrap() > deleted["id"].as_i64().unwrap());
 
@@ -349,10 +405,7 @@ fn cli_writes_every_supported_command_as_a_rebuildable_operation_log() {
     ));
     json(&run(&db, &["recur", "remove", "--project", "WORK", "daily", "--yes"]));
 
-    json(&run(&db, &["undo", "--yes"]));
-    json(&run(&db, &["undo", "--yes"]));
-    json(&run(&db, &["undo", &deleted_operation_id, "--yes"]));
-    let after_undo = json(&run(
+    let after_writes = json(&run(
         &db,
         &[
             "create",
@@ -361,12 +414,12 @@ fn cli_writes_every_supported_command_as_a_rebuildable_operation_log() {
             "--type",
             "Task",
             "--summary",
-            "After undo",
+            "After writes",
             "--priority",
             "Low",
         ],
     ));
-    assert!(after_undo["key"].as_str().is_some());
+    assert!(after_writes["key"].as_str().is_some());
 
     let open_a_uid = {
         let connection = Connection::open(&db).unwrap();
@@ -413,24 +466,14 @@ fn cli_writes_every_supported_command_as_a_rebuildable_operation_log() {
     drop(connection);
     assert_eq!(json(&run(&db, &["show", open_a["key"].as_str().unwrap()]))["summary"], "Foreign edit");
 
-    json(&run(&db, &["undo", "--yes"]));
-    assert_eq!(json(&run(&db, &["show", open_a["key"].as_str().unwrap()]))["summary"], "Open A");
-    let connection = Connection::open(&db).unwrap();
-    let metadata: (String, i64, i64, i64) = connection
-        .query_row(
-            "SELECT undo.kind,original.id,original.undone_by,undo.undoes FROM operations original
-             JOIN operations undo ON undo.id=original.undone_by WHERE original.group_id=?1",
-            [foreign.group.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .unwrap();
-    assert_eq!(metadata.0, "undo");
-    assert_eq!(metadata.1, metadata.3);
-    assert!(metadata.2 > metadata.1);
-    drop(connection);
+    json(&run(&db, &["edit", open_a["key"].as_str().unwrap(), "--summary", "Local after foreign"]));
+    assert_eq!(
+        json(&run(&db, &["show", open_a["key"].as_str().unwrap()]))["summary"],
+        "Local after foreign"
+    );
     json(&run(
         &db,
-        &["comment", open_a["key"].as_str().unwrap(), "--body", "written after foreign undo"],
+        &["comment", open_a["key"].as_str().unwrap(), "--body", "written after foreign edit"],
     ));
 
     let operations = read_operations(&oplog);
@@ -447,42 +490,6 @@ fn cli_writes_every_supported_command_as_a_rebuildable_operation_log() {
     let mut shuffled = operations;
     shuffle(&mut shuffled);
     assert_eq!(rebuild(&temp.path().join("shuffled.db"), shuffled), expected);
-}
-
-#[test]
-fn undo_conflict_uses_group_hlc_for_later_changes_to_the_same_issue() {
-    let _lock = environment_lock();
-    let temp = tempdir().unwrap();
-    let db = temp.path().join("conflict.db");
-    let oplog = temp.path().join("conflict.jsonl");
-    let _oplog = OplogEnv::set(&oplog);
-
-    json(&run(&db, &["project", "create", "DEMO", "--name", "Demo"]));
-    let issue = json(&run(&db, &["create", "--project", "DEMO", "--type", "Task", "--summary", "before"]));
-    let key = issue["key"].as_str().unwrap();
-    json(&run(&db, &["edit", key, "--summary", "middle"]));
-    let first_edit = json(&run(&db, &["undo", "--list", "--limit", "1"]))["operations"][0]["id"]
-        .as_i64()
-        .unwrap()
-        .to_string();
-    json(&run(&db, &["comment", key, "--body", "later comment"]));
-    let refused = run(&db, &["undo", &first_edit, "--yes"]);
-    assert_eq!(refused.status.code(), Some(2));
-    assert_eq!(json(&run(&db, &["show", key]))["summary"], "middle");
-
-    json(&run(&db, &["undo", "--yes"]));
-    json(&run(&db, &["undo", &first_edit, "--yes"]));
-    assert_eq!(json(&run(&db, &["show", key]))["summary"], "before");
-
-    json(&run(&db, &["edit", key, "--summary", "second"]));
-    let second_edit = json(&run(&db, &["undo", "--list", "--limit", "1"]))["operations"][0]["id"]
-        .as_i64()
-        .unwrap()
-        .to_string();
-    json(&run(&db, &["edit", key, "--summary", "third"]));
-    let refused = run(&db, &["undo", &second_edit, "--yes"]);
-    assert_eq!(refused.status.code(), Some(2));
-    assert_eq!(json(&run(&db, &["show", key]))["summary"], "third");
 }
 
 #[test]

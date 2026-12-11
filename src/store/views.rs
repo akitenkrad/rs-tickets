@@ -1,4 +1,4 @@
-//! Persistent named views and their undo event snapshots.
+//! Persistent named views.
 
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -195,16 +195,6 @@ impl Store {
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         parse_row(row)
     }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct StoredViewSnapshot {
-    pub id: i64,
-    pub project: String,
-    pub name: String,
-    pub definition: String,
-    pub created: String,
-    pub updated: String,
 }
 
 struct RawStoredView {

@@ -1,6 +1,6 @@
 //! Regression tests for the P1 review findings handled in R1 (07 §1・§2): write ordering, the
 //! command header, torn-tail repair, the local replica identity, the HLC text width, and
-//! `undo --list` kinds and summaries.
+//! `log` kinds and summaries.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -70,13 +70,6 @@ fn assert_unique_hlcs_and_sequences(oplog: &Path) {
 
 fn replicas(oplog: &Path) -> BTreeSet<ReplicaId> {
     operations(oplog).iter().map(|operation| operation.replica).collect()
-}
-
-fn issue_type(db: &Path, key: &str) -> String {
-    Connection::open(db)
-        .unwrap()
-        .query_row("SELECT issue_type FROM issues WHERE key=?1", [key], |row| row.get(0))
-        .unwrap()
 }
 
 #[test]
@@ -171,7 +164,7 @@ fn sync_read_only_command_does_not_create_or_open_oplog() {
     json(&run_with_oplog(&db, &oplog, &["project", "create", "DEMO", "--name", "Demo"]));
     let before = fs::read(&oplog).unwrap();
     json(&run_with_oplog(&db, &oplog, &["list", "--jql", "project = DEMO"]));
-    json(&run_with_oplog(&db, &oplog, &["undo", "--list"]));
+    json(&run_with_oplog(&db, &oplog, &["log"]));
     assert_eq!(fs::read(&oplog).unwrap(), before);
 }
 
@@ -213,47 +206,6 @@ fn sync_apply_failure_does_not_append_to_oplog() {
     assert_eq!(second["key"], "FA-2");
     assert_unique_hlcs_and_sequences(&oplog);
     assert_eq!(rebuild(&oplog, &temp.path().join("rebuilt.db")), canonical(&db));
-}
-
-#[test]
-fn sync_rejected_undo_does_not_append_to_oplog() {
-    // The scenario of the review's r34/s4.sh: undo writes back an issue type that was renamed away.
-    let _lock = environment_lock();
-    let temp = tempdir().unwrap();
-    let db = temp.path().join("tickets.db");
-    let oplog = temp.path().join("ops.jsonl");
-
-    json(&run_with_oplog(&db, &oplog, &["project", "create", "DEMO", "--name", "Demo"]));
-    json(&run_with_oplog(
-        &db,
-        &oplog,
-        &["create", "--project", "DEMO", "--type", "Task", "--summary", "a"],
-    ));
-    json(&run_with_oplog(&db, &oplog, &["edit", "DEMO-1", "--type", "Bug"]));
-    json(&run_with_oplog(&db, &oplog, &["project", "type", "rename", "DEMO", "Task", "Chore"]));
-    let before = fs::metadata(&oplog).unwrap().len();
-
-    let refused = run_with_oplog(&db, &oplog, &["undo", "--yes"]);
-
-    assert!(!refused.status.success());
-    assert_eq!(fs::metadata(&oplog).unwrap().len(), before);
-    let connection = Connection::open(&db).unwrap();
-    let pending: i64 = connection.query_row("SELECT COUNT(*) FROM pending_ops", [], |row| row.get(0)).unwrap();
-    let undone: i64 = connection
-        .query_row("SELECT COUNT(*) FROM operations WHERE kind='undo' OR undone_by IS NOT NULL", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!((pending, undone), (0, 0));
-    drop(connection);
-
-    json(&run_with_oplog(&db, &oplog, &["edit", "DEMO-1", "--summary", "b"]));
-    json(&run_with_oplog(&db, &oplog, &["project", "type", "rename", "DEMO", "Chore", "Task"]));
-    assert_eq!(issue_type(&db, "DEMO-1"), "Bug");
-    assert_unique_hlcs_and_sequences(&oplog);
-    let rebuilt = temp.path().join("rebuilt.db");
-    assert_eq!(rebuild(&oplog, &rebuilt), canonical(&db));
-    assert_eq!(issue_type(&rebuilt, "DEMO-1"), "Bug");
 }
 
 #[test]
@@ -420,72 +372,7 @@ fn sync_restored_database_writes_with_a_new_replica_id() {
 }
 
 #[test]
-fn sync_undo_received_from_another_replica_marks_the_original_as_undone() {
-    let _lock = environment_lock();
-    let temp = tempdir().unwrap();
-    let a_db = temp.path().join("a.db");
-    let a_log = temp.path().join("a.jsonl");
-    let b_db = temp.path().join("b.db");
-    let b_log = temp.path().join("b.jsonl");
-    json(&run_with_oplog(&b_db, &b_log, &["project", "create", "BBB", "--name", "B"]));
-    json(&run_with_oplog(&a_db, &a_log, &["project", "create", "DEMO", "--name", "Demo"]));
-    json(&run_with_oplog(
-        &a_db,
-        &a_log,
-        &["create", "--project", "DEMO", "--type", "Task", "--summary", "s0"],
-    ));
-    json(&run_with_oplog(&a_db, &a_log, &["edit", "DEMO-1", "--summary", "s1"]));
-
-    receive(&a_log, &b_db);
-    let undone = json(&run_with_oplog(&b_db, &b_log, &["undo", "--yes"]));
-    assert_eq!(undone["operation"]["summary"], "edit DEMO-1");
-    receive(&b_log, &a_db);
-
-    assert_eq!(json(&run_with_oplog(&a_db, &a_log, &["show", "DEMO-1"]))["summary"], "s0");
-    let list = json(&run_with_oplog(&a_db, &a_log, &["undo", "--list"]));
-    let rows = list["operations"].as_array().unwrap();
-    let edit = rows.iter().find(|row| row["summary"] == "edit DEMO-1").unwrap();
-    let undo = rows.iter().find(|row| row["kind"] == "undo").unwrap();
-    assert_eq!(edit["undone"], true);
-    assert_eq!(undo["undoable"], false);
-    let edit_id = edit["id"].as_i64().unwrap();
-    assert_eq!(undo["summary"], format!("undo {}: edit DEMO-1", undone["operation"]["id"]));
-    let connection = Connection::open(&a_db).unwrap();
-    let (undone_by, undoes): (i64, i64) = connection
-        .query_row(
-            "SELECT e.undone_by,u.undoes FROM operations e JOIN operations u ON u.id=e.undone_by WHERE e.id=?1",
-            [edit_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(undoes, edit_id);
-    drop(connection);
-
-    // Neither B's undo nor the undone edit can be undone again on A.
-    let log_before = fs::metadata(&a_log).unwrap().len();
-    assert!(!run_with_oplog(&a_db, &a_log, &["undo", &undone_by.to_string(), "--yes"]).status.success());
-    assert!(!run_with_oplog(&a_db, &a_log, &["undo", &edit_id.to_string(), "--yes"]).status.success());
-    assert_eq!(fs::metadata(&a_log).unwrap().len(), log_before);
-    assert_eq!(json(&run_with_oplog(&a_db, &a_log, &["show", "DEMO-1"]))["summary"], "s0");
-
-    // A database rebuilt from both logs keeps the undo links as well.
-    let rebuilt = temp.path().join("rebuilt.db");
-    receive(&a_log, &rebuilt);
-    receive(&b_log, &rebuilt);
-    let undone_in_rebuilt: i64 = Connection::open(&rebuilt)
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM operations e JOIN operations u ON u.id=e.undone_by AND u.undoes=e.id
-             WHERE e.summary='edit DEMO-1' AND u.kind='undo'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(undone_in_rebuilt, 1);
-}
-
-#[test]
-fn sync_undo_list_kinds_and_summaries_match_the_pre_log_version() {
+fn sync_log_kinds_and_summaries_match_the_operation_log() {
     // Expected rows were produced by 6b41a47 (before the operation log) for the same commands.
     let _lock = environment_lock();
     let temp = tempdir().unwrap();
@@ -528,9 +415,7 @@ fn sync_undo_list_kinds_and_summaries_match_the_pre_log_version() {
         "2026-12-09",
         "daily",
     ]);
-    run(&["undo", "--yes"]);
-
-    let list = run(&["undo", "--list", "--limit", "50"]);
+    let list = run(&["log", "--limit", "50"]);
     let actual = list["operations"]
         .as_array()
         .unwrap()
@@ -540,25 +425,22 @@ fn sync_undo_list_kinds_and_summaries_match_the_pre_log_version() {
                 row["id"].as_i64().unwrap(),
                 row["kind"].as_str().unwrap().to_owned(),
                 row["summary"].as_str().unwrap().to_owned(),
-                row["undone"].as_bool().unwrap(),
-                row["undoable"].as_bool().unwrap(),
             )
         })
         .collect::<Vec<_>>();
     let expected = [
-        (11, "undo", "undo 10: recur add DEMO daily", false, false),
-        (10, "recur_add", "recur add DEMO daily", true, true),
-        (9, "view_save", "view save DEMO mine", false, true),
-        (8, "sprint_add", "sprint add 1 issue(s) to S1", false, true),
-        (7, "sprint_create", "sprint create S1", false, true),
-        (6, "link", "link DEMO-2 blocks DEMO-1", false, true),
-        (5, "transition", "transition DEMO-2 → In Progress", false, true),
-        (4, "edit", "edit DEMO-2", false, true),
-        (3, "create", "create DEMO-2", false, true),
-        (2, "create", "create DEMO-1", false, true),
-        (1, "project", "project create DEMO", false, false),
+        (10, "recur_add", "recur add DEMO daily"),
+        (9, "view_save", "view save DEMO mine"),
+        (8, "sprint_add", "sprint add 1 issue(s) to S1"),
+        (7, "sprint_create", "sprint create S1"),
+        (6, "link", "link DEMO-2 blocks DEMO-1"),
+        (5, "transition", "transition DEMO-2 → In Progress"),
+        (4, "edit", "edit DEMO-2"),
+        (3, "create", "create DEMO-2"),
+        (2, "create", "create DEMO-1"),
+        (1, "project", "project create DEMO"),
     ]
-    .map(|(id, kind, summary, undone, undoable)| (id, kind.to_owned(), summary.to_owned(), undone, undoable));
+    .map(|(id, kind, summary)| (id, kind.to_owned(), summary.to_owned()));
     assert_eq!(actual, expected);
 
     // The log carries the same kinds and summaries, so a rebuilt database lists them too.
@@ -576,7 +458,7 @@ fn sync_undo_list_kinds_and_summaries_match_the_pre_log_version() {
         rebuilt_rows,
         expected
             .iter()
-            .map(|(id, kind, summary, _, _)| (*id, kind.clone(), summary.clone()))
+            .map(|(id, kind, summary)| (*id, kind.clone(), summary.clone()))
             .collect::<Vec<_>>()
     );
 }

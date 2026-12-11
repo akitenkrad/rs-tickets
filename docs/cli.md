@@ -12,7 +12,7 @@ The examples use a project with the key `DEMO`. They omit `--db` and `--store`, 
 - [Exit statuses and errors](#exit-statuses-and-errors)
 - [Concepts](#concepts)
 - Projects: [`project`](#project), [`status`](#status), [`priority`](#priority), [`workflow`](#workflow)
-- Issues: [`create`](#create), [`show`](#show), [`edit`](#edit), [`transitions`](#transitions), [`transition`](#transition), [`comment`](#comment), [`link` and `unlink`](#link-and-unlink), [`undo`](#undo)
+- Issues: [`create`](#create), [`show`](#show), [`edit`](#edit), [`transitions`](#transitions), [`transition`](#transition), [`comment`](#comment), [`link` and `unlink`](#link-and-unlink), [`log`](#log)
 - Queries: [`list`](#list), [`view`](#view), [`stats`](#stats), [`pick`](#pick)
 - Recurring issues: [`recur`](#recur)
 - Sprints: [`sprint`](#sprint)
@@ -38,7 +38,7 @@ The database path also decides where `config.toml` is read: for a single file, i
 
 In a ledger, every successful write is also committed to the ledger's git repository and a background sync is started; see [Synchronization](sync.md#synchronization). While syncing keeps failing, every command prints one warning line on standard error.
 
-After every successful command that changes the database, `rs-tickets` writes the configured dashboard snapshot, if `[snapshot] path` is set. A snapshot failure is printed as a warning on standard error and does not undo the change or alter the exit status.
+After every successful command that changes the database, `rs-tickets` writes the configured dashboard snapshot, if `[snapshot] path` is set. A snapshot failure is printed as a warning on standard error and does not roll back the change or alter the exit status.
 
 ## Exit statuses and errors
 
@@ -144,7 +144,7 @@ rs-tickets status remove <KEY> <NAME>
 
 `<KEY>` is the project key. Without `--position`, the status is placed after the existing ones; `--position` sets the sort position directly and does not renumber other statuses. A pinned status is marked with `▶` in the TUI, sorts first on the sprint screen, and is counted by `stats` as `pinned_open`.
 
-`remove` deletes a status. It is refused (exit status 1, code `invalid`) when the status does not exist, when any issue of the project is in it (archived issues included), when a workflow rule names it as `--from` or `--to`, or when it is the last status of category `new` or `done`. The other statuses keep their positions. Like the other project configuration commands, `remove` is recorded but cannot be undone; add the status again instead. A project created before the operation log (in a database migrated from before schema v6 and not made into a ledger) cannot remove statuses.
+`remove` deletes a status. It is refused (exit status 1, code `invalid`) when the status does not exist, when any issue of the project is in it (archived issues included), when a workflow rule names it as `--from` or `--to`, or when it is the last status of category `new` or `done`. The other statuses keep their positions. Add the status again to correct a mistaken removal. A project created before the operation log (in a database migrated from before schema v6 and not made into a ledger) cannot remove statuses.
 
 ```sh
 rs-tickets status add DEMO "In Review" --category indeterminate
@@ -161,15 +161,15 @@ List and edit a project's ordered priority names.
 rs-tickets priority list <KEY>
 rs-tickets priority add <KEY> <NAME> [--position <N>]
 rs-tickets priority move <KEY> <NAME> <POSITION>
-rs-tickets priority remove <KEY> <NAME> [--clear]
+rs-tickets priority remove <KEY> <NAME> [--clear --yes]
 ```
 
-Position 0 is highest. `add` puts a new name at the lowest position unless `--position` is given; `move` renumbers the list around the requested position. `remove` is refused while any issue, including an archived issue, or recurring template uses the name and reports both counts. `--clear` clears those values and removes the name in one operation, so one `undo` restores the list and every value. Removing the last name is allowed. All changes are recorded in the operation log and can be undone. A project that predates the operation log cannot edit its priorities.
+Position 0 is highest. `add` puts a new name at the lowest position unless `--position` is given; `move` renumbers the list around the requested position. `remove` is refused while any issue, including an archived issue, or recurring template uses the name and reports both counts. `--clear` clears those values and removes the name in one operation. Because that loses values on many records, it also requires `--yes`; without it the command reports the issue and recurring-template counts and changes nothing. Removing the last name is allowed. A project that predates the operation log cannot edit its priorities.
 
 ```sh
 rs-tickets priority add DEMO "Must do" --position 0
 rs-tickets priority move DEMO "Must do" 1
-rs-tickets priority remove DEMO Medium --clear
+rs-tickets priority remove DEMO Medium --clear --yes
 rs-tickets priority list DEMO --json
 ```
 
@@ -198,24 +198,20 @@ $ rs-tickets transition DEMO-5 Done
 workflow rejected the operation: DEMO-5 cannot transition from To Do to Done
 ```
 
-## undo
+## log
 
-List recent write operations or undo one operation atomically.
+List recent write operations, newest first by time. The default limit is 20. The genesis records written when a ledger was made from a database (one per issue, sprint and so on, repeating operations already listed) are left out unless `--include-genesis` is given. Each row contains the operation id, local time, actor, kind, and summary. This read-only command works with a single file, the selected ledger, or `--store NAME`.
 
 ```text
-rs-tickets undo [ID] [--yes]
-rs-tickets undo --list [--limit N]
+rs-tickets log [--limit <N>] [--include-genesis]
 ```
 
-Without an ID, `undo` selects the newest operation that is undoable and has not already been undone. Without `--yes`, it prints the operation and affected issue/sprint counts and changes nothing. `--list` shows the id, local time, actor, summary, and undone/undoable state. Project and issue-type administration, imports, and undo operations are recorded but cannot be undone.
-
-Undo is refused with exit status 2 if a later operation changed any of the same issues, sprints, or saved view; undo the named blocking operation first. Legacy events recorded before schema v3 are not offered, and operations recorded before the schema v6 migration are listed as not undoable. In a ledger, undo appends the inverse operations as a new write, which syncs like any other; undoing an issue creation archives the issue. An undo increases affected issue versions and updates their timestamps, and the configured dashboard snapshot is written after a successful undo.
+With `--json`, the result uses `rs-tickets.log/v1` and contains `operations` whose fields are `id`, `at`, `actor`, `kind`, and `summary`.
 
 ```sh
-rs-tickets undo
-rs-tickets undo --yes
-rs-tickets undo 42 --yes
-rs-tickets undo --list --limit 10
+rs-tickets log
+rs-tickets --store work log --limit 10
+rs-tickets log --json
 ```
 
 ## create
@@ -297,7 +293,7 @@ Done     | done     | -
 Move an issue to another status.
 
 ```text
-rs-tickets transition <KEY> <STATUS> [--if-version <N>]
+rs-tickets transition <KEY> <STATUS> [--if-version <N>] [--yes]
 ```
 
 The workflow rules of the project apply. Moving to the current status prints `No changes`.
@@ -305,7 +301,7 @@ The workflow rules of the project apply. Moving to the current status prints `No
 **Completing descendants.** When the issue moves from a non-`done` status into a status of category `done`, every unfinished descendant (children, grandchildren, and so on, whose status is not in category `done`) is moved to the same status in the same transaction. If any of those moves is rejected, nothing is changed. The completed keys are listed on standard error; standard output, including the `--json` object for the issue itself, is unchanged. `--if-version` applies to the named issue only.
 
 ```console
-$ rs-tickets transition DEMO-1 Done
+$ rs-tickets transition DEMO-1 Done --yes
 completed 3 unfinished child issues of DEMO-1 (DEMO-2, DEMO-3, DEMO-4)
 DEMO-1: To Do → Done
 ```
@@ -374,7 +370,7 @@ rs-tickets view rename --project <PROJECT> <OLD> <NEW>
 rs-tickets view delete --project <PROJECT> <NAME> [--yes]
 ```
 
-`save` creates a version-1 definition whose filter is empty and whose query is `--jql`. Sort keys are `due`, `start`, `priority`, `status`, `issuetype`, `updated`, `created`, `key`, and `summary`; omitting the direction uses the TUI default for that key. Saving over an existing name requires `--yes`. `delete` without `--yes` prints the definition that would be deleted and changes nothing. Save, overwrite, rename, and delete are each one undoable operation and record `--actor`. If a saved type, status, or priority name no longer exists, it is omitted with a warning; former issue-type names resolve through type aliases, and priority names resolve case-insensitively to the project's configured spelling.
+`save` creates a version-1 definition whose filter is empty and whose query is `--jql`. Sort keys are `due`, `start`, `priority`, `status`, `issuetype`, `updated`, `created`, `key`, and `summary`; omitting the direction uses the TUI default for that key. Saving over an existing name requires `--yes`. `delete` without `--yes` prints the definition that would be deleted and changes nothing. Save, overwrite, rename, and delete each record `--actor`. If a saved type, status, or priority name no longer exists, it is omitted with a warning; former issue-type names resolve through type aliases, and priority names resolve case-insensitively to the project's configured spelling.
 
 ```sh
 rs-tickets view save --project DEMO "Urgent backlog" --jql 'priority in (Highest, High)' --sort priority:desc --backlog
@@ -431,11 +427,11 @@ rs-tickets recur run [--today <DATE>] [--dry-run] [--project <PROJECT>] [--rule 
 
 Daily schedules count `--interval` days from `--from`. Weekly schedules use `--weekday` (default: the weekday of `--from`) and count interval weeks from that week. Monthly schedules require `--month-day`; days beyond the end of a month are clamped to its last day. The default duration is 1 day for daily rules, 7 days for weekly rules, and the number of days in the first month for monthly rules; the chosen value is stored in the rule. `--duration` overrides it. Due dates are inclusive: `due = start + duration - 1`.
 
-`--horizon` defaults to 14 days. `run` creates every unrecorded occurrence through `today + horizon`, subject to `--from` and `--until`. An occurrence whose due date is before today is skipped without writing an occurrence row. It therefore remains skipped on later runs because it only becomes older. Created occurrence rows are permanent idempotency records: deleting or completing the issue does not make `run` recreate it. A run that creates issues is one undoable operation; undo removes exactly those issues and occurrence rows. `--dry-run` reports the same plan without changing the database.
+`--horizon` defaults to 14 days. `run` creates every unrecorded occurrence through `today + horizon`, subject to `--from` and `--until`. An occurrence whose due date is before today is skipped without writing an occurrence row. It therefore remains skipped on later runs because it only becomes older. Created occurrence rows are permanent idempotency records: deleting or completing the issue does not make `run` recreate it. A run records all created issues and occurrence rows as one operation. `--dry-run` reports the same plan without changing the database.
 
 Summary and description templates accept `{n}`, zero-padded sequence numbers such as `{n:02}`, `{week}`, `{year}`, `{date}`, `{start}`, `{due}`, and `{month}`. Week is the two-digit ISO week. For weekly rules, year is the ISO week-based year; otherwise it is the calendar year. Write `{{` or `}}` for a literal brace. Unknown or unbalanced placeholders are rejected by `add` and `edit`.
 
-`list` shows the schedule, next occurrence, and pause state. `show` includes the next five dates with rendered summaries. `edit` changes only future generation and does not modify existing issues. `remove` keeps existing issues and changes nothing without `--yes`. Add, edit, pause, resume, remove, and a non-empty run are undoable.
+`list` shows the schedule, next occurrence, and pause state. `show` includes the next five dates with rendered summaries. `edit` changes only future generation and does not modify existing issues. `remove` keeps existing issues and changes nothing without `--yes`. Add, edit, pause, resume, remove, and a non-empty run are recorded in the operation log.
 
 ```sh
 rs-tickets recur add --project DEMO weekly-study \

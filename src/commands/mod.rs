@@ -248,46 +248,12 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
         }
         Command::Link(arguments) => change_link(store, arguments, true, actor, json, lang),
         Command::Unlink(arguments) => change_link(store, arguments, false, actor, json, lang),
-        Command::Undo(arguments) => {
-            if arguments.list {
-                let operations = store.operations(arguments.limit)?;
-                if json {
-                    output::json_line(&operations)
-                } else {
-                    Ok(format_operations(&operations.operations, lang))
-                }
+        Command::Log(arguments) => {
+            let operations = store.operations(arguments.limit, arguments.include_genesis)?;
+            if json {
+                output::json_line(&operations)
             } else {
-                let result = if arguments.yes {
-                    store.undo(arguments.id, actor)?
-                } else {
-                    store.undo_preview(arguments.id)?
-                };
-                if json {
-                    output::json_line(&result)
-                } else if result.undone {
-                    Ok(match lang {
-                        Lang::En => format!("Undid operation {}: {}", result.operation.id, result.operation.summary),
-                        Lang::Ja => format!(
-                            "操作 {} を取り消しました：{}",
-                            result.operation.id,
-                            i18n::operation_summary(lang, &result.operation.summary)
-                        ),
-                    })
-                } else {
-                    Ok(match lang {
-                        Lang::En => format!(
-                            "Would undo operation {}: {} ({} issues, {} sprints). Re-run with --yes.",
-                            result.operation.id,
-                            i18n::operation_summary(lang, &result.operation.summary),
-                            result.affected_issues,
-                            result.affected_sprints
-                        ),
-                        Lang::Ja => format!(
-                            "操作 {} を取り消します：{}（課題 {} 件，スプリント {} 件）．実行するには --yes を付けてください．",
-                            result.operation.id, result.operation.summary, result.affected_issues, result.affected_sprints
-                        ),
-                    })
-                }
+                Ok(format_operations(&operations.operations, lang))
             }
         }
         Command::Status(arguments) => match arguments.command {
@@ -372,7 +338,18 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                     })
                 }
             }
-            PriorityCommand::Remove { key, name, clear } => {
+            PriorityCommand::Remove { key, name, clear, yes } => {
+                if clear && !yes {
+                    let (issues, templates) = store.priority_usage_counts(&key, &name)?;
+                    return Err(AppError::Invalid(match lang {
+                        Lang::En => format!(
+                            "Would clear priority {name} from {issues} issue(s) and {templates} recurring template(s) in {key}, then remove it. Re-run with --yes."
+                        ),
+                        Lang::Ja => format!(
+                            "{key} の課題 {issues} 件と定期課題テンプレート {templates} 件から優先度 {name} を消し，優先度を削除します．実行するには --yes を付けてください．"
+                        ),
+                    }));
+                }
                 let project = store.remove_priority(&key, &name, clear, actor)?;
                 if json {
                     output::json_line(&project)
@@ -1170,7 +1147,6 @@ pub fn writes_database(command: &Command) -> bool {
         | Command::Comment(_)
         | Command::Link(_)
         | Command::Unlink(_)
-        | Command::Undo(crate::cli::UndoArgs { yes: true, .. })
         | Command::Status(_)
         | Command::Workflow(_)
         | Command::View(crate::cli::ViewArgs {
@@ -1199,7 +1175,7 @@ pub fn writes_database(command: &Command) -> bool {
         | Command::Pick(_)
         | Command::Export(_)
         | Command::Backup(_)
-        | Command::Undo(_)
+        | Command::Log(_)
         | Command::Snapshot(_)
         | Command::Notes { .. }
         | Command::Open { .. }
@@ -1270,28 +1246,20 @@ fn format_operations(operations: &[crate::store::operations::OperationView], lan
     use chrono::{DateTime, Local};
 
     let mut lines = vec![match lang {
-        Lang::En => "ID  Time  Actor  Summary  State".to_owned(),
-        Lang::Ja => "ID  時刻  実行者  概要  状態".to_owned(),
+        Lang::En => "ID  Time  Actor  Kind  Summary".to_owned(),
+        Lang::Ja => "ID  時刻  実行者  種別  概要".to_owned(),
     }];
     for operation in operations {
         let at = DateTime::parse_from_rfc3339(&operation.at)
             .map(|value| value.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string())
             .unwrap_or_else(|_| operation.at.clone());
-        let state = match (lang, operation.undone, operation.undoable) {
-            (Lang::En, true, _) => "undone",
-            (Lang::En, false, true) => "undoable",
-            (Lang::En, false, false) => "not undoable",
-            (Lang::Ja, true, _) => "取消済み",
-            (Lang::Ja, false, true) => "取消可能",
-            (Lang::Ja, false, false) => "取消不可",
-        };
         lines.push(format!(
             "{}  {}  {}  {}  {}",
             operation.id,
             at,
             operation.actor,
+            operation.kind,
             i18n::operation_summary(lang, &operation.summary),
-            state
         ));
     }
     lines.join("\n")

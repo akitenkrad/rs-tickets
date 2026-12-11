@@ -4,7 +4,7 @@
 //! - Every group is "one entity and what belongs to it": a project, an issue with its labels, a
 //!   comment, a link, a sprint, the sprint memberships that started (or ended) at one time, a view,
 //!   a recurrence rule, an occurrence. Each group starts with a `cmd` of kind `genesis`, which
-//!   `undo` does not take.
+//!   the read-only operation log does not expose as writable commands.
 //! - Timestamps that the applier takes from the HLC wall time (comments, links, project and alias
 //!   creation, view and rule times, membership and occurrence times) are reproduced by giving the
 //!   operation the HLC of the original time. Each operation gets its own counter, so the HLCs of

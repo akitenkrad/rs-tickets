@@ -422,7 +422,7 @@ fn shuffle<T>(values: &mut [T], mut seed: u64) {
 }
 
 /// s1: a broad CLI session (requirements, statuses, parents, links, sprints with carry-over, views,
-/// recurrences, project and type renames, undo). Rebuilding from the log in any group order gives
+/// recurrences, and project and type renames). Rebuilding from the log in any group order gives
 /// the same tables as the source database.
 #[test]
 fn sync_r2_s1_cli_session_rebuilds_identically_in_any_order() {
@@ -517,19 +517,15 @@ fn sync_r2_s1_cli_session_rebuilds_identically_in_any_order() {
     s.ok(&["project", "rename", "DEMO", "WORK", "--name", "Work", "--yes"]);
     s.ok(&["project", "type", "rename", "WORK", "Task", "Chore"]);
     s.ok(&["recur", "run", "--today", "2026-12-21"]);
-    s.ok(&["undo", "--yes"]);
-    // `recur edit` and `recur run` from before the project rename are undone through the uids of
-    // their snapshots (R3, M7).
-    s.ok(&["undo", "--yes"]);
-    s.ok(&["undo", "--yes"]);
-    s.ok(&["edit", "WORK-2", "--summary", "after undos"]);
+    s.ok(&["recur", "edit", "--project", "WORK", "wk", "--priority", "High"]);
+    s.ok(&["edit", "WORK-2", "--summary", "after rename"]);
     s.assert_rebuilds_agree();
 }
 
-/// s2: repeated undo, writes after undo, sprint moves and their undo, and undo of old commands
-/// after a project rename.
+/// s2: repeated ordinary writes, sprint moves, and writes made before and after a project rename
+/// rebuild identically in every group order.
 #[test]
-fn sync_r2_s2_undo_session_rebuilds_identically_in_any_order() {
+fn sync_r2_s2_write_session_rebuilds_identically_in_any_order() {
     let mut s = Session::new(2);
     s.ok(&["project", "create", "DEMO", "--name", "Demo"]);
     let issue = s.ok(&["create", "--project", "DEMO", "--type", "Task", "--summary", "a", "--label", "x"])["key"]
@@ -539,12 +535,8 @@ fn sync_r2_s2_undo_session_rebuilds_identically_in_any_order() {
     s.ok(&["edit", &issue, "--summary", "b", "--add-label", "y"]);
     s.ok(&["edit", &issue, "--summary", "c", "--remove-label", "x"]);
     s.ok(&["transition", &issue, "Done"]);
-    for _ in 0..3 {
-        s.ok(&["undo", "--yes"]);
-    }
     s.ok(&["edit", &issue, "--summary", "d"]);
-    s.ok(&["undo", "--yes"]);
-    s.ok(&["undo", "--yes"]);
+
     let moved = s.ok(&["create", "--project", "DEMO", "--type", "Task", "--summary", "m"])["key"]
         .as_str()
         .unwrap()
@@ -553,27 +545,19 @@ fn sync_r2_s2_undo_session_rebuilds_identically_in_any_order() {
     let s2 = s.ok(&["sprint", "create", "--project", "DEMO", "--name", "S2"])["id"].to_string();
     s.ok(&["sprint", "add", &s1, &moved]);
     s.ok(&["sprint", "add", &s2, &moved]);
-    s.ok(&["undo", "--yes"]);
     s.ok(&["sprint", "remove", &moved]);
-    s.ok(&["undo", "--yes"]);
-    s.ok(&["create", "--project", "DEMO", "--type", "Task", "--summary", "p"]);
+    s.ok(&["sprint", "add", &s1, &moved]);
+
     let epic = s.ok(&["create", "--project", "DEMO", "--type", "Epic", "--summary", "E"])["key"]
         .as_str()
         .unwrap()
         .to_owned();
-    let l1 = s.ok(&["create", "--project", "DEMO", "--type", "Task", "--summary", "L1"])["key"]
+    let linked = s.ok(&["create", "--project", "DEMO", "--type", "Task", "--summary", "L"])["key"]
         .as_str()
         .unwrap()
         .to_owned();
-    let l2 = s.ok(&["create", "--project", "DEMO", "--type", "Task", "--summary", "L2"])["key"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let last_operation = |s: &mut Session| s.ok(&["undo", "--list", "--limit", "1"])["operations"][0]["id"].to_string();
-    s.ok(&["link", &l1, "--blocks", &l2]);
-    let link_op = last_operation(&mut s);
-    s.ok(&["edit", &l1, "--parent", &epic]);
-    let parent_op = last_operation(&mut s);
+    s.ok(&["link", &issue, "--blocks", &linked]);
+    s.ok(&["edit", &linked, "--parent", &epic]);
     s.ok(&[
         "recur",
         "add",
@@ -592,15 +576,12 @@ fn sync_r2_s2_undo_session_rebuilds_identically_in_any_order() {
         "0",
     ]);
     s.ok(&["recur", "edit", "--project", "DEMO", "rr", "--summary", "RR {n}"]);
-    let recur_op = last_operation(&mut s);
     let deleted = s.ok(&["sprint", "create", "--project", "DEMO", "--name", "Del"])["id"].to_string();
-    s.ok(&["sprint", "add", &deleted, &l2]);
+    s.ok(&["sprint", "add", &deleted, &linked]);
     s.ok(&["sprint", "delete", &deleted, "--yes"]);
-    let delete_op = last_operation(&mut s);
     s.ok(&["project", "rename", "DEMO", "WORK", "--name", "Work", "--yes"]);
-    for operation in [link_op, parent_op, recur_op, delete_op] {
-        s.any(&["undo", &operation, "--yes"]);
-    }
+    s.ok(&["edit", "WORK-1", "--summary", "after rename"]);
+    s.ok(&["recur", "edit", "--project", "WORK", "rr", "--summary", "After {n}"]);
     s.assert_rebuilds_agree();
 }
 
@@ -661,8 +642,9 @@ fn sync_r2_s9_failed_commands_do_not_change_the_log() {
     assert!(!s.any(&rule).status.success());
     assert_eq!(lines(&s), before);
     s.ok(&["project", "type", "rename", "DEMO", "Task", "Chore"]);
-    s.ok(&["undo", "--yes"]);
-    s.any(&["undo", "1", "--yes"]);
+    let before = lines(&s);
+    assert!(!s.any(&["priority", "remove", "DEMO", "Medium", "--clear"]).status.success());
+    assert_eq!(lines(&s), before);
     let before = lines(&s);
     assert!(!s.any(&["edit", "DEMO-1", "--summary", "   "]).status.success());
     assert_eq!(lines(&s), before);
@@ -695,10 +677,7 @@ fn sync_r2_label_only_edit_advances_updated_at() {
     assert_eq!(updated, "2026-12-03T03:00:00.000Z");
 }
 
-/// seq (L1): the events of the previous version — `issue_touched` on the parent of a new issue, no
-/// `label_added` for the labels of a new issue, `sprint_touched` on the carry-over target before
-/// the `sprint_moved` events recorded on the completed sprint, `recur_occurrences.seq` as the
-/// ordinal of the occurrence, and `view_snapshot` holding the view definition itself.
+/// seq (L1): issue history remains stable without inverse-operation snapshots.
 #[test]
 fn sync_r2_l1_events_follow_the_previous_version() {
     let mut s = Session::new(3);
@@ -776,29 +755,18 @@ fn sync_r2_l1_events_follow_the_previous_version() {
     let source_id: i64 = connection
         .query_row("SELECT id FROM sprints WHERE name='Source'", [], |row| row.get(0))
         .unwrap();
-    let target_id: i64 = connection
-        .query_row("SELECT id FROM sprints WHERE name='Target'", [], |row| row.get(0))
-        .unwrap();
     let completion = events(
         "SELECT kind||':'||COALESCE(sprint_id,'')||':'||COALESCE(issue_key,'') FROM events
          WHERE operation_id=(SELECT MAX(operation_id) FROM events WHERE kind='sprint_completed') ORDER BY id",
     );
     assert_eq!(
         completion,
-        [
-            format!("sprint_touched:{target_id}:"),
-            format!("sprint_moved:{source_id}:{child}"),
-            format!("sprint_completed:{source_id}:"),
-        ]
+        [format!("sprint_moved:{source_id}:{child}"), format!("sprint_completed:{source_id}:"),]
     );
     let occurrences = events("SELECT occurrence_date||'#'||seq FROM recur_occurrences ORDER BY occurrence_date");
     // The issue is DEMO-3; its occurrence is the second of the schedule.
     assert_eq!(occurrences, ["2026-12-03#2"]);
-    let snapshot = events("SELECT new_value FROM events WHERE kind='view_snapshot'");
-    let snapshot: Value = serde_json::from_str(&snapshot[0]).unwrap();
-    let definition: Value = serde_json::from_str(snapshot["definition"].as_str().unwrap()).unwrap();
-    assert!(definition.get("project").is_none(), "view_snapshot holds the sync wrapper: {definition}");
-    assert_eq!(definition["query"], json!("priority = High"));
+    assert!(events("SELECT kind FROM events WHERE kind LIKE '%snapshot%' OR kind='sprint_touched'").is_empty());
 }
 
 /// A torn tail (a half-written last line) is cut before the next write; rebuilding from the log

@@ -115,18 +115,12 @@ fn status_dates_and_creation_write_as_tui_and_update_snapshot() {
 }
 
 #[test]
-fn undo_confirmation_reverts_status_and_preserves_list_cursor() {
-    let (_temp, db, mut app) = app_with_script("exit 0");
+fn u_is_unbound_and_preserves_the_selected_issue() {
+    let (_temp, _db, mut app) = app_with_script("exit 0");
     let selected = app.selected_key().unwrap().to_owned();
-    app.handle_key(Key::Char('s')).unwrap();
-    app.handle_key(Key::Enter).unwrap();
-    assert_eq!(Store::open(&db).unwrap().issue(&selected, false, false).unwrap().status, "In Progress");
-
     app.handle_key(Key::Char('u')).unwrap();
-    app.handle_key(Key::Char('y')).unwrap();
-
-    assert_eq!(Store::open(&db).unwrap().issue(&selected, false, false).unwrap().status, "To Do");
     assert_eq!(app.selected_key(), Some(selected.as_str()));
+    assert_eq!(app.status_message(), None);
 }
 
 #[test]
