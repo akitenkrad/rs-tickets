@@ -7,12 +7,13 @@ use rs_tickets::store::{Store, ensure_sync_metadata};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-const TABLES: [&str; 30] = [
+const TABLES: [&str; 31] = [
     "projects",
     "project_aliases",
     "issue_types",
     "issue_type_aliases",
     "statuses",
+    "priorities",
     "transitions",
     "required_fields",
     "issues",
@@ -60,14 +61,14 @@ fn user_version(path: &Path) -> i64 {
 }
 
 #[test]
-fn empty_database_migrates_to_v6_with_every_table() {
+fn empty_database_migrates_to_v7_with_every_table() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
     File::create(&path).unwrap();
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 6);
+    assert_eq!(user_version(&path), 7);
     let actual = schema(&path).into_iter().map(|(name, _)| name).collect::<BTreeSet<_>>();
     for expected in TABLES {
         assert!(actual.contains(expected), "missing table {expected}: {actual:?}");
@@ -83,12 +84,12 @@ fn opening_v5_database_twice_is_idempotent() {
     let first_schema = schema(&path);
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 6);
+    assert_eq!(user_version(&path), 7);
     assert_eq!(schema(&path), first_schema);
 }
 
 #[test]
-fn opening_v4_database_migrates_to_v6_without_losing_data() {
+fn opening_v4_database_migrates_to_v7_without_losing_data() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
     let connection = Connection::open(&path).unwrap();
@@ -107,7 +108,7 @@ fn opening_v4_database_migrates_to_v6_without_losing_data() {
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 6);
+    assert_eq!(user_version(&path), 7);
     let connection = Connection::open(path).unwrap();
     assert_eq!(
         connection
@@ -129,7 +130,7 @@ fn opening_v4_database_migrates_to_v6_without_losing_data() {
 }
 
 #[test]
-fn opening_v1_database_migrates_to_v6_without_losing_existing_data() {
+fn opening_v1_database_migrates_to_v7_without_losing_existing_data() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
     let connection = Connection::open(&path).unwrap();
@@ -145,7 +146,7 @@ fn opening_v1_database_migrates_to_v6_without_losing_existing_data() {
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 6);
+    assert_eq!(user_version(&path), 7);
     let connection = Connection::open(&path).unwrap();
     assert_eq!(
         connection
@@ -166,7 +167,7 @@ fn opening_v1_database_migrates_to_v6_without_losing_existing_data() {
 }
 
 #[test]
-fn opening_v2_database_migrates_to_v6_and_keeps_legacy_events() {
+fn opening_v2_database_migrates_to_v7_and_keeps_legacy_events() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
     let connection = Connection::open(&path).unwrap();
@@ -183,7 +184,7 @@ fn opening_v2_database_migrates_to_v6_and_keeps_legacy_events() {
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 6);
+    assert_eq!(user_version(&path), 7);
     let connection = Connection::open(&path).unwrap();
     assert_eq!(
         connection
@@ -246,7 +247,7 @@ fn concurrent_opens_of_a_v2_database_all_succeed() {
         for handle in handles {
             handle.join().unwrap().unwrap();
         }
-        assert_eq!(user_version(&path), 6);
+        assert_eq!(user_version(&path), 7);
     }
 }
 
@@ -272,11 +273,11 @@ fn an_old_database_locked_past_the_busy_timeout_is_opened_once_the_lock_is_relea
     drop(holder);
 
     opener.join().unwrap().unwrap();
-    assert_eq!(user_version(&path), 6);
+    assert_eq!(user_version(&path), 7);
 }
 
 #[test]
-fn opening_v5_database_migrates_to_v6_and_backfills_sync_metadata_idempotently() {
+fn opening_v5_database_migrates_to_v7_and_backfills_sync_metadata_idempotently() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("tickets.db");
     let mut connection = Connection::open(&path).unwrap();
@@ -315,7 +316,7 @@ fn opening_v5_database_migrates_to_v6_and_backfills_sync_metadata_idempotently()
 
     drop(Store::open(&path).unwrap());
 
-    assert_eq!(user_version(&path), 6);
+    assert_eq!(user_version(&path), 7);
     connection = Connection::open(&path).unwrap();
     connection.execute_batch("PRAGMA foreign_keys=ON").unwrap();
     for table in ["projects", "issues", "comments", "links", "sprints", "views", "recur_rules"] {

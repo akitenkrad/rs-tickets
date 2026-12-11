@@ -39,6 +39,8 @@ pub const REQUIRED_FIELD_NAMES: [&str; 5] = ["due_date", "start_date", "priority
 pub const DEFAULT_STATUS: &str = "Open";
 /// Issue type used when a project never received an issue type list.
 pub const DEFAULT_ISSUE_TYPE: &str = "Task";
+/// Priorities used when a project never received a priority list.
+pub const DEFAULT_PRIORITIES: [&str; 5] = ["Highest", "High", "Medium", "Low", "Lowest"];
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct IssueState {
@@ -88,7 +90,7 @@ pub struct SeqConflict {
     pub created_by: ReplicaId,
 }
 
-/// One row of `statuses` or `issue_types`.
+/// One row of `statuses`, `priorities`, or `issue_types`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct NameRow {
     /// `category` of a status; `None` for issue types.
@@ -103,6 +105,7 @@ pub struct NameRow {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum NameKind {
     Status,
+    Priority,
     IssueType,
 }
 
@@ -111,6 +114,7 @@ impl NameKind {
     pub const fn field(self) -> &'static str {
         match self {
             Self::Status => "statuses",
+            Self::Priority => "priorities",
             Self::IssueType => "issue_types",
         }
     }
@@ -119,6 +123,7 @@ impl NameKind {
     pub const fn issue_field(self) -> &'static str {
         match self {
             Self::Status => "status",
+            Self::Priority => "priority",
             Self::IssueType => "issue_type",
         }
     }
@@ -127,6 +132,7 @@ impl NameKind {
     pub const fn history_prefix(self) -> &'static str {
         match self {
             Self::Status => "$status:",
+            Self::Priority => "$priority:",
             Self::IssueType => "$issue_type:",
         }
     }
@@ -134,6 +140,7 @@ impl NameKind {
     pub const fn default_name(self) -> &'static str {
         match self {
             Self::Status => DEFAULT_STATUS,
+            Self::Priority => "",
             Self::IssueType => DEFAULT_ISSUE_TYPE,
         }
     }
@@ -155,6 +162,12 @@ impl NameKind {
                 hierarchy: None,
                 position,
                 pinned: definition.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+            },
+            Self::Priority => NameRow {
+                category: None,
+                hierarchy: None,
+                position,
+                pinned: false,
             },
             Self::IssueType => NameRow {
                 category: None,
@@ -181,6 +194,12 @@ impl NameKind {
                 position,
                 pinned: false,
             },
+            Self::Priority => NameRow {
+                category: None,
+                hierarchy: None,
+                position,
+                pinned: false,
+            },
             Self::IssueType => NameRow {
                 category: None,
                 hierarchy: Some(0),
@@ -195,6 +214,12 @@ impl NameKind {
         match self {
             Self::Status => NameRow {
                 category: Some("new".to_owned()),
+                hierarchy: None,
+                position: 0,
+                pinned: false,
+            },
+            Self::Priority => NameRow {
+                category: None,
                 hierarchy: None,
                 position: 0,
                 pinned: false,
@@ -229,7 +254,16 @@ pub fn name_rows(
             }
         }
         None => {
-            rows.insert(kind.default_name().to_owned(), kind.default_row());
+            if kind == NameKind::Priority {
+                for (position, name) in DEFAULT_PRIORITIES.iter().enumerate() {
+                    rows.insert(
+                        (*name).to_owned(),
+                        kind.defined_row(&serde_json::json!({"name": name, "position": position}), position as i64),
+                    );
+                }
+            } else {
+                rows.insert(kind.default_name().to_owned(), kind.default_row());
+            }
         }
     }
     let mut undefined = Vec::new();
@@ -794,18 +828,29 @@ impl State {
 
     fn used_names(&self, project: EntityUid, kind: NameKind) -> BTreeSet<String> {
         let project = project.to_string();
-        self.issues
+        let mut used = self
+            .issues
             .values()
             .filter(|issue| issue.exists && issue.project.as_deref() == Some(project.as_str()))
-            .map(|issue| {
+            .filter_map(|issue| {
                 issue
                     .fields
                     .get(kind.issue_field())
                     .and_then(Value::as_str)
-                    .unwrap_or(kind.default_name())
-                    .to_owned()
+                    .map(str::to_owned)
+                    .or_else(|| (kind != NameKind::Priority).then(|| kind.default_name().to_owned()))
             })
-            .collect()
+            .collect::<BTreeSet<_>>();
+        if kind == NameKind::Priority {
+            used.extend(
+                self.recurrences
+                    .values()
+                    .filter_map(|rule| rule.value.as_ref())
+                    .filter(|rule| rule.get("project").and_then(Value::as_str) == Some(project.as_str()))
+                    .filter_map(|rule| rule.get("priority").and_then(Value::as_str).map(str::to_owned)),
+            );
+        }
+        used
     }
 
     fn project_name_rows(&self, project: EntityUid, kind: NameKind) -> BTreeMap<String, NameRow> {
@@ -957,7 +1002,7 @@ fn apply_project_set(state: &mut State, operation: &Op, fields: &BTreeMap<String
             keep_earliest(&mut state.project_alias_claims, (uid, alias.to_owned()), operation.hlc);
         }
     }
-    for kind in [NameKind::Status, NameKind::IssueType] {
+    for kind in [NameKind::Status, NameKind::Priority, NameKind::IssueType] {
         let Some(list) = fields.get(kind.field()) else { continue };
         for (name, definition) in list_definitions(list) {
             let key = (uid, kind, name);
@@ -1200,6 +1245,7 @@ pub mod canonical {
         pub created_at: Option<u64>,
         pub next_seq: u64,
         pub statuses: BTreeMap<String, NameRow>,
+        pub priorities: BTreeMap<String, NameRow>,
         pub issue_types: BTreeMap<String, NameRow>,
         pub transitions: BTreeSet<(Option<String>, String, Option<String>)>,
         pub required_fields: BTreeSet<(String, String)>,
@@ -1440,6 +1486,7 @@ pub fn canonical_json(state: &State) -> String {
     let mut project_rows = BTreeMap::new();
     for (uid, key) in &project_keys {
         let statuses = state.project_name_rows(*uid, NameKind::Status);
+        let priorities = state.project_name_rows(*uid, NameKind::Priority);
         let issue_types = state.project_name_rows(*uid, NameKind::IssueType);
         let logical = state.project_field(*uid, "key").and_then(Value::as_str).unwrap_or_default();
         let project = uid.to_string();
@@ -1461,6 +1508,7 @@ pub fn canonical_json(state: &State) -> String {
                 required_fields: required_rows(state.project_field(*uid, "required_fields"), &issue_types),
                 issue_type_aliases: type_alias_rows(state.project_field(*uid, "issue_type_aliases"), &issue_types),
                 statuses,
+                priorities,
                 issue_types,
             },
         );

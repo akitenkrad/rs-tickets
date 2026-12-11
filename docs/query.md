@@ -146,6 +146,8 @@ category in (new, indeterminate)       → DEMO-1, DEMO-2, DEMO-3, DEMO-5, DEMO-
 
 ### priority
 
+Priority names come from each project's configured list and are matched case-insensitively. Bare non-ASCII names such as `必ずやる` work without quotes; quote names that contain spaces.
+
 ```text
 priority = Highest                     → DEMO-5
 priority in (High, Highest)            → DEMO-2, DEMO-5
@@ -244,7 +246,7 @@ ORDER BY field [ASC|DESC] { , field [ASC|DESC] }
 | `start` | `startdate` | Empty values last in both directions. |
 | `resolved` | `resolutiondate` | Empty values last in both directions. |
 | `created`, `updated` | | Timestamps. |
-| `priority` | | `ASC` is `Lowest` → `Highest`; `DESC` is `Highest` → `Lowest`. Empty values last in both directions. |
+| `priority` | | Uses the position in each issue's project list. `DESC` puts position 0 first; `ASC` reverses it. Empty values last in both directions. |
 | `status` | | By category (`new`, `indeterminate`, `done`), then by the status position. |
 | `summary` | | Case-insensitive. |
 | `type` | `issuetype` | Case-insensitive type name. |
@@ -255,6 +257,8 @@ ORDER BY due                   → DEMO-4, DEMO-6, DEMO-2, DEMO-1, DEMO-3, DEMO-
 ORDER BY due DESC              → DEMO-2, DEMO-6, DEMO-4, DEMO-1, DEMO-3, DEMO-5
 ORDER BY status DESC, key      → DEMO-4, DEMO-2, DEMO-1, DEMO-3, DEMO-5, DEMO-6
 ```
+
+When a query spans projects or `--all-stores`, each issue uses the position in its own project's list. Equal positions are tied and the normal following sort fields, project key, and issue number decide their order.
 
 The TUI's default query for the first project is:
 

@@ -35,7 +35,7 @@ fn type_text(app: &mut App, value: &str) {
 }
 
 #[test]
-fn v1_database_migrates_to_v6_without_losing_existing_data() {
+fn v1_database_migrates_to_v7_without_losing_existing_data() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let connection = Connection::open(&db).unwrap();
@@ -74,7 +74,7 @@ fn v1_database_migrates_to_v6_without_losing_existing_data() {
 
     let connection = Connection::open(&db).unwrap();
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
     for table in ["project_aliases", "issue_key_aliases"] {
         let exists: i64 = connection
             .query_row(

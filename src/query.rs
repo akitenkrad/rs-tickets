@@ -1145,9 +1145,8 @@ fn compile_order(orders: &[Order]) -> String {
             OrderField::Resolved => push_null_last(&mut parts, "i.resolved_at", direction),
             OrderField::Priority => {
                 parts.push("i.priority IS NULL ASC".to_owned());
-                parts.push(format!(
-                    "CASE i.priority WHEN 'Highest' THEN 5 WHEN 'High' THEN 4 WHEN 'Medium' THEN 3 WHEN 'Low' THEN 2 WHEN 'Lowest' THEN 1 END {direction}"
-                ));
+                let position_direction = if order.direction == Direction::Desc { "ASC" } else { "DESC" };
+                parts.push(format!("pr.position {position_direction}"));
             }
             OrderField::Status => {
                 parts.push(format!(

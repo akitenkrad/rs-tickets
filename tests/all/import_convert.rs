@@ -69,7 +69,10 @@ fn fixture_conversion_imports_project_issues_comments_links_sprints_dates_and_hi
         3
     );
     assert_eq!(report["lossy_adf"][0]["issue"], "DEMO-3");
-    assert_eq!(report["unmapped_priorities"], serde_json::json!(["DEMO-4: Critical"]));
+    assert_eq!(
+        report["unmapped_priorities"],
+        serde_json::json!(["DEMO-4: Critical (appended to project priorities)"])
+    );
 
     let project = json(&run(&db, &["project", "show", "DEMO"]));
     assert_eq!(project["next_seq"], 13);

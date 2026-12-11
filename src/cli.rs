@@ -72,6 +72,8 @@ pub enum Command {
     Undo(UndoArgs),
     /// Manage project statuses.
     Status(StatusArgs),
+    /// Manage project priorities.
+    Priority(PriorityArgs),
     /// Manage allowed workflow transitions.
     Workflow(WorkflowArgs),
     /// List issues matching a JQL query.
@@ -828,6 +830,36 @@ pub enum StatusCommand {
     Remove {
         key: String,
         name: String,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct PriorityArgs {
+    #[command(subcommand)]
+    pub command: PriorityCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PriorityCommand {
+    List {
+        key: String,
+    },
+    Add {
+        key: String,
+        name: String,
+        #[arg(long)]
+        position: Option<i64>,
+    },
+    Move {
+        key: String,
+        name: String,
+        position: i64,
+    },
+    Remove {
+        key: String,
+        name: String,
+        #[arg(long)]
+        clear: bool,
     },
 }
 

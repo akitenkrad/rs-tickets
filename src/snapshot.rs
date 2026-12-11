@@ -12,7 +12,7 @@ use crate::error::{AppError, AppResult};
 use crate::file;
 use crate::store::Store;
 use crate::store::issues::{IssueView, LinkView};
-use crate::store::projects::{IssueTypeView, RequiredFieldView, StatusView};
+use crate::store::projects::{IssueTypeView, PriorityView, RequiredFieldView, StatusView};
 use crate::store::query;
 use crate::store::sprints::{SprintData, SprintReference};
 
@@ -40,6 +40,7 @@ pub struct SnapshotProject {
     pub aliases: Vec<String>,
     pub issue_types: Vec<IssueTypeView>,
     pub statuses: Vec<StatusView>,
+    pub priorities: Vec<PriorityView>,
     pub required_fields: Vec<RequiredFieldView>,
 }
 
@@ -175,6 +176,7 @@ pub fn build(store: &Store) -> AppResult<Snapshot> {
                 aliases,
                 issue_types: project.issue_types,
                 statuses: project.statuses,
+                priorities: project.priorities,
                 required_fields: project.required_fields,
             })
         })

@@ -307,6 +307,11 @@ fn resolve_filter(store: &Store, project: &str, filter: &ListFilter) -> AppResul
         .flat_map(|value| value.aliases.iter().map(move |alias| (alias.clone(), value.name.clone())))
         .collect::<BTreeMap<_, _>>();
     let current_statuses = project_view.statuses.iter().map(|value| value.name.clone()).collect::<BTreeSet<_>>();
+    let current_priorities = project_view
+        .priorities
+        .iter()
+        .map(|value| (value.name.to_ascii_lowercase(), value.name.clone()))
+        .collect::<BTreeMap<_, _>>();
     let mut resolved = filter.clone();
     let mut warnings = Vec::new();
     resolved.issue_types.clear();
@@ -326,6 +331,14 @@ fn resolve_filter(store: &Store, project: &str, filter: &ListFilter) -> AppResul
         }
         keep
     });
+    resolved.priorities.clear();
+    for name in &filter.priorities {
+        if let Some(current) = current_priorities.get(&name.to_ascii_lowercase()) {
+            resolved.priorities.insert(current.clone());
+        } else {
+            warnings.push(format!("view dropped unknown priority {name}"));
+        }
+    }
     Ok((resolved, warnings))
 }
 

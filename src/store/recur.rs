@@ -15,7 +15,7 @@ use crate::sync::{EntityUid, Operation};
 use super::Store;
 use super::issues::{RequiredValues, validate_hierarchy, validate_required};
 use super::oplog::{OpGroup, append_apply_commit};
-use super::projects::{ensure_project, resolve_issue_type};
+use super::projects::{canonical_priority, ensure_project, resolve_issue_type};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RecurRule {
@@ -192,6 +192,7 @@ impl Store {
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_project(&transaction, &input.project)?;
+        input.priority = canonical_priority(&transaction, &input.project, input.priority.as_deref())?;
         if transaction
             .query_row(
                 "SELECT 1 FROM recur_rules WHERE project_key=?1 AND name=?2",
@@ -345,6 +346,7 @@ impl Store {
         model::validate_summary(&render_template(&candidate.summary_template, first, sample_due, 1, &candidate.frequency)?)?;
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        candidate.priority = canonical_priority(&transaction, &project, candidate.priority.as_deref())?;
         let (issue_type, hierarchy) = resolve_issue_type(&transaction, &project, &candidate.issue_type)?;
         validate_hierarchy(&transaction, &project, hierarchy, candidate.parent.as_deref())?;
         validate_required(
@@ -570,7 +572,6 @@ fn validate_rule_values(input: &AddRecurInput) -> AppResult<()> {
     }
     validate_template(&input.summary_template)?;
     validate_template(&input.description_template)?;
-    model::validate_priority(input.priority.as_deref())?;
     model::validate_points(input.story_points)?;
     for label in &input.labels {
         model::validate_label(label)?;

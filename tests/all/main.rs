@@ -25,6 +25,7 @@ mod obsidian;
 mod paths;
 mod pick;
 mod planning;
+mod priorities;
 mod project;
 mod query_compat;
 mod query_eval;

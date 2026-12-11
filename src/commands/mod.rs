@@ -10,8 +10,8 @@ use std::io::{self, Read as _};
 use std::path::Path;
 
 use crate::cli::{
-    Command, ImportCommand, LinkArgs, ProjectCommand, ProjectTypeCommand, RecurCommand, RenderCommand, SprintCommand, StatusCommand, ViewCommand,
-    WorkflowCommand,
+    Command, ImportCommand, LinkArgs, PriorityCommand, ProjectCommand, ProjectTypeCommand, RecurCommand, RenderCommand, SprintCommand, StatusCommand,
+    ViewCommand, WorkflowCommand,
 };
 use crate::doctor;
 use crate::error::{AppError, AppResult};
@@ -331,6 +331,56 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                     output::json_line(&project)
                 } else {
                     Ok(i18n::status_removed(lang, &key, &name))
+                }
+            }
+        },
+        Command::Priority(arguments) => match arguments.command {
+            PriorityCommand::List { key } => {
+                let priorities = store.priority_list(&key)?;
+                if json {
+                    output::json_line(&priorities)
+                } else {
+                    let mut rows = vec![vec!["Name".to_owned(), "Position".to_owned()]];
+                    rows.extend(
+                        priorities
+                            .priorities
+                            .iter()
+                            .map(|priority| vec![priority.name.clone(), priority.position.to_string()]),
+                    );
+                    Ok(crate::text::format_table(&rows).join("\n"))
+                }
+            }
+            PriorityCommand::Add { key, name, position } => {
+                let project = store.add_priority(&key, &name, position, actor)?;
+                if json {
+                    output::json_line(&project)
+                } else {
+                    Ok(match lang {
+                        Lang::En => format!("Added priority {name} to {}", project.key),
+                        Lang::Ja => format!("{} に優先度を追加しました：{name}", project.key),
+                    })
+                }
+            }
+            PriorityCommand::Move { key, name, position } => {
+                let project = store.move_priority(&key, &name, position, actor)?;
+                if json {
+                    output::json_line(&project)
+                } else {
+                    Ok(match lang {
+                        Lang::En => format!("Moved priority {name} in {}", project.key),
+                        Lang::Ja => format!("{} の優先度を移動しました：{name}", project.key),
+                    })
+                }
+            }
+            PriorityCommand::Remove { key, name, clear } => {
+                let project = store.remove_priority(&key, &name, clear, actor)?;
+                if json {
+                    output::json_line(&project)
+                } else {
+                    Ok(match lang {
+                        Lang::En => format!("Removed priority {name} from {}", project.key),
+                        Lang::Ja => format!("{} から優先度を削除しました：{name}", project.key),
+                    })
                 }
             }
         },
@@ -1127,6 +1177,7 @@ pub fn writes_database(command: &Command) -> bool {
             command: ViewCommand::Save { .. } | ViewCommand::Rename { .. } | ViewCommand::Delete { yes: true, .. },
         })
         | Command::Restore { .. } => true,
+        Command::Priority(arguments) => !matches!(arguments.command, PriorityCommand::List { .. }),
         Command::Recur(arguments) => !matches!(
             arguments.command,
             RecurCommand::List { .. } | RecurCommand::Show { .. } | RecurCommand::Remove { yes: false, .. } | RecurCommand::Run { dry_run: true, .. }

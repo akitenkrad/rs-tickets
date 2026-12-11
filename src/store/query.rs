@@ -29,6 +29,8 @@ pub struct ListIssue {
     pub category: String,
     pub pinned: bool,
     pub priority: Option<String>,
+    #[serde(skip)]
+    pub priority_position: Option<i64>,
     pub start: Option<String>,
     pub due: Option<String>,
     pub due_state: &'static str,
@@ -484,13 +486,14 @@ impl Store {
 fn issue_select() -> &'static str {
     "SELECT i.key, i.project_key, i.seq, i.issue_type, it.hierarchy, i.parent_key, i.summary,
             i.status, s.category, s.pinned, i.priority, i.start_date, i.due_date, i.story_points,
-            i.created_at, i.updated_at, i.resolved_at, i.archived_at, i.version"
+            i.created_at, i.updated_at, i.resolved_at, i.archived_at, i.version, pr.position"
 }
 
 fn issue_from() -> &'static str {
     "FROM issues i
      JOIN issue_types it ON it.project_key = i.project_key AND it.name = i.issue_type
-     JOIN statuses s ON s.project_key = i.project_key AND s.name = i.status"
+     JOIN statuses s ON s.project_key = i.project_key AND s.name = i.status
+     LEFT JOIN priorities pr ON pr.project_key = i.project_key AND pr.name = i.priority"
 }
 
 fn query_issue_rows(connection: &Connection, sql: &str, values: &[rusqlite::types::Value], today: chrono::NaiveDate) -> AppResult<Vec<ListIssue>> {
@@ -522,6 +525,7 @@ fn query_issue_rows_basic(
                 category: row.get(8)?,
                 pinned: row.get::<_, i64>(9)? != 0,
                 priority: row.get(10)?,
+                priority_position: row.get(19)?,
                 start: row.get(11)?,
                 due_state: due_state(due.as_deref(), today),
                 due,
@@ -757,16 +761,6 @@ fn compare_listed(orders: &[query::Order], left: &ListIssue, right: &ListIssue) 
             (None, None) => Ordering::Equal,
         }
     }
-    fn priority_rank(priority: Option<&str>) -> Option<i32> {
-        match priority? {
-            "Highest" => Some(5),
-            "High" => Some(4),
-            "Medium" => Some(3),
-            "Low" => Some(2),
-            "Lowest" => Some(1),
-            _ => None,
-        }
-    }
     fn category_rank(category: &str) -> Option<i32> {
         match category {
             "new" => Some(0),
@@ -787,11 +781,11 @@ fn compare_listed(orders: &[query::Order], left: &ListIssue, right: &ListIssue) 
             query::OrderField::Created => directed(left.created.cmp(&right.created), direction),
             query::OrderField::Updated => directed(left.updated.cmp(&right.updated), direction),
             query::OrderField::Priority => left.priority.is_none().cmp(&right.priority.is_none()).then_with(|| {
-                // SQL sorts an unknown priority (CASE … END is NULL) first in ascending order.
-                directed(
-                    priority_rank(left.priority.as_deref()).cmp(&priority_rank(right.priority.as_deref())),
-                    direction,
-                )
+                let ordering = left.priority_position.cmp(&right.priority_position);
+                match direction {
+                    query::Direction::Desc => ordering,
+                    query::Direction::Asc => ordering.reverse(),
+                }
             }),
             // The status's position belongs to its project in one ledger; only the category is compared.
             query::OrderField::Status => directed(category_rank(&left.category).cmp(&category_rank(&right.category)), direction),

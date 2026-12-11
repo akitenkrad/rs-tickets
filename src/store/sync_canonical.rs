@@ -379,6 +379,7 @@ fn project_rows(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::Pro
         let names = |kind: NameKind| -> AppResult<BTreeMap<String, NameRow>> {
             let sql = match kind {
                 NameKind::Status => "SELECT name,category,NULL,position,pinned FROM statuses WHERE project_key=?1",
+                NameKind::Priority => "SELECT name,NULL,NULL,position,0 FROM priorities WHERE project_key=?1",
                 NameKind::IssueType => "SELECT name,NULL,hierarchy,position,0 FROM issue_types WHERE project_key=?1",
             };
             Ok(connection
@@ -412,6 +413,7 @@ fn project_rows(connection: &Connection) -> AppResult<BTreeMap<EntityUid, c::Pro
             parse_uid(&uid)?,
             c::ProjectRow {
                 statuses: names(NameKind::Status)?,
+                priorities: names(NameKind::Priority)?,
                 issue_types: names(NameKind::IssueType)?,
                 key,
                 name,

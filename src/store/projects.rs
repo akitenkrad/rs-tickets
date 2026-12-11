@@ -22,6 +22,7 @@ pub struct ProjectView {
     pub next_seq: i64,
     pub issue_types: Vec<IssueTypeView>,
     pub statuses: Vec<StatusView>,
+    pub priorities: Vec<PriorityView>,
     pub transitions: Vec<TransitionView>,
     pub required_fields: Vec<RequiredFieldView>,
 }
@@ -39,6 +40,19 @@ pub struct StatusView {
     pub category: String,
     pub position: i64,
     pub pinned: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PriorityView {
+    pub name: String,
+    pub position: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PriorityList {
+    pub schema: &'static str,
+    pub project: String,
+    pub priorities: Vec<PriorityView>,
 }
 
 #[derive(Debug, Serialize)]
@@ -138,6 +152,16 @@ impl Store {
                 {"name":"Done","category":"done","position":2,"pinned":false}
             ]),
         );
+        fields.insert(
+            "priorities".to_owned(),
+            json!([
+                {"name":"Highest","position":0},
+                {"name":"High","position":1},
+                {"name":"Medium","position":2},
+                {"name":"Low","position":3},
+                {"name":"Lowest","position":4}
+            ]),
+        );
         fields.insert("transitions".to_owned(), json!([]));
         fields.insert("required_fields".to_owned(), json!([]));
         let mut group = OpGroup::new(&transaction, actor, now)?;
@@ -190,6 +214,7 @@ impl Store {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        let priorities = priorities(&self.connection, &key)?;
         let mut transition_statement = self
             .connection
             .prepare("SELECT from_status, to_status, name FROM transitions WHERE project_key = ?1 ORDER BY id")?;
@@ -220,6 +245,7 @@ impl Store {
             next_seq,
             issue_types,
             statuses,
+            priorities,
             transitions,
             required_fields,
         })
@@ -240,6 +266,145 @@ impl Store {
             schema: "rs-tickets.projects/v1",
             projects,
         })
+    }
+
+    pub fn priority_list(&self, key: &str) -> AppResult<PriorityList> {
+        let project = self.resolve_project_key(key)?;
+        Ok(PriorityList {
+            schema: "rs-tickets.priorities/v1",
+            priorities: priorities(&self.connection, &project)?,
+            project,
+        })
+    }
+
+    pub fn add_priority(&mut self, key: &str, name: &str, position: Option<i64>, actor: &str) -> AppResult<ProjectView> {
+        if name.trim().is_empty() {
+            return Err(AppError::Invalid("priority name must not be empty".to_owned()));
+        }
+        let key = self.resolve_project_key(key)?;
+        let now = clock::now()?;
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_project(&transaction, &key)?;
+        if priority(&transaction, &key, name)?.is_some() {
+            return Err(AppError::Invalid(format!("priority {name} already exists")));
+        }
+        let mut values = priorities_value(&transaction, &key)?;
+        let index = priority_index(position, values.len())?;
+        values.insert(index, json!({"name": name, "position": index}));
+        normalize_positions(&mut values);
+        write_project_fields(
+            transaction,
+            self.sink.as_mut(),
+            ProjectCommand {
+                actor,
+                now,
+                kind: "priority_config",
+                summary: format!("project add priority {key} {name}"),
+            },
+            &key,
+            BTreeMap::from([("priorities".to_owned(), Value::Array(values))]),
+        )?;
+        self.project(&key)
+    }
+
+    pub fn move_priority(&mut self, key: &str, name: &str, position: i64, actor: &str) -> AppResult<ProjectView> {
+        let key = self.resolve_project_key(key)?;
+        let now = clock::now()?;
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(canonical) = priority(&transaction, &key, name)? else {
+            return Err(AppError::Invalid(format!("priority {name} does not exist in {key}")));
+        };
+        let mut values = priorities_value(&transaction, &key)?;
+        let old = values
+            .iter()
+            .position(|value| value.get("name").and_then(Value::as_str) == Some(canonical.as_str()))
+            .ok_or_else(|| AppError::Internal(format!("priority {canonical} disappeared")))?;
+        let value = values.remove(old);
+        let index = priority_index(Some(position), values.len())?;
+        values.insert(index, value);
+        normalize_positions(&mut values);
+        write_project_fields(
+            transaction,
+            self.sink.as_mut(),
+            ProjectCommand {
+                actor,
+                now,
+                kind: "priority_config",
+                summary: format!("project move priority {key} {canonical}"),
+            },
+            &key,
+            BTreeMap::from([("priorities".to_owned(), Value::Array(values))]),
+        )?;
+        self.project(&key)
+    }
+
+    pub fn remove_priority(&mut self, key: &str, name: &str, clear: bool, actor: &str) -> AppResult<ProjectView> {
+        let key = self.resolve_project_key(key)?;
+        let now = clock::now()?;
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(canonical) = priority(&transaction, &key, name)? else {
+            return Err(AppError::Invalid(format!("priority {name} does not exist in {key}")));
+        };
+        ensure_logged_project(&transaction, &key, "priorities")?;
+        let issues: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM issues WHERE project_key=?1 AND priority=?2",
+            params![key, canonical],
+            |row| row.get(0),
+        )?;
+        let rules: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM recur_rules WHERE project_key=?1 AND priority=?2",
+            params![key, canonical],
+            |row| row.get(0),
+        )?;
+        if !clear && issues + rules > 0 {
+            return Err(AppError::Invalid(format!(
+                "priority {canonical} is used by {issues} issue(s), archived ones included, and {rules} recurring template(s) in {key}"
+            )));
+        }
+        let mut values = priorities_value(&transaction, &key)?;
+        values.retain(|value| value.get("name").and_then(Value::as_str) != Some(canonical.as_str()));
+        normalize_positions(&mut values);
+        let project_uid: crate::sync::EntityUid = transaction
+            .query_row("SELECT uid FROM projects WHERE key=?1", [&key], |row| row.get::<_, String>(0))?
+            .parse()
+            .map_err(|error| AppError::Internal(format!("invalid project uid: {error}")))?;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        group.push(
+            project_uid,
+            Operation::ProjectSet {
+                fields: BTreeMap::from([("priorities".to_owned(), Value::Array(values))]),
+            },
+        );
+        if clear {
+            let issue_uids = transaction
+                .prepare("SELECT uid FROM issues WHERE project_key=?1 AND priority=?2 ORDER BY uid")?
+                .query_map(params![key, canonical], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for uid in issue_uids {
+                group.push(
+                    uid.parse().map_err(|error| AppError::Internal(format!("invalid issue uid: {error}")))?,
+                    Operation::IssueSet {
+                        fields: BTreeMap::from([("priority".to_owned(), Value::Null)]),
+                    },
+                );
+            }
+            let definitions = transaction
+                .prepare("SELECT uid,sync_definition FROM recur_rules WHERE project_key=?1 AND priority=?2 ORDER BY uid")?
+                .query_map(params![key, canonical], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for (uid, definition) in definitions {
+                let mut definition: Value = serde_json::from_str(&definition)?;
+                definition["priority"] = Value::Null;
+                group.push(
+                    uid.parse()
+                        .map_err(|error| AppError::Internal(format!("invalid recurrence uid: {error}")))?,
+                    Operation::RecurPut { definition },
+                );
+            }
+        }
+        let operations = group.finish("priority_config", format!("project remove priority {key} {canonical}"));
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        self.project(&key)
     }
 
     pub fn set_required_fields(&mut self, key: &str, issue_type: &str, fields: &[String], required: bool, actor: &str) -> AppResult<ProjectView> {
@@ -794,6 +959,63 @@ pub(crate) fn statuses_value(connection: &rusqlite::Connection, project: &str) -
         .collect::<Result<Vec<_>, _>>()?)
 }
 
+pub(crate) fn priorities_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
+    let mut statement = connection.prepare("SELECT name,position FROM priorities WHERE project_key=?1 ORDER BY position,name")?;
+    Ok(statement
+        .query_map([project], |row| {
+            Ok(json!({
+                "name":row.get::<_, String>(0)?,
+                "position":row.get::<_, i64>(1)?
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+fn priorities(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<PriorityView>> {
+    let mut statement = connection.prepare("SELECT name,position FROM priorities WHERE project_key=?1 ORDER BY position,name")?;
+    Ok(statement
+        .query_map([project], |row| {
+            Ok(PriorityView {
+                name: row.get(0)?,
+                position: row.get(1)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+fn priority_index(position: Option<i64>, len: usize) -> AppResult<usize> {
+    let position = position.unwrap_or(i64::try_from(len).unwrap_or(i64::MAX));
+    let index = usize::try_from(position).map_err(|_| AppError::Invalid("priority position must not be negative".to_owned()))?;
+    if index > len {
+        return Err(AppError::Invalid(format!("priority position must be between 0 and {len}")));
+    }
+    Ok(index)
+}
+
+fn normalize_positions(values: &mut [Value]) {
+    for (position, value) in values.iter_mut().enumerate() {
+        value["position"] = json!(position);
+    }
+}
+
+fn ensure_logged_project(connection: &rusqlite::Connection, key: &str, field: &str) -> AppResult<()> {
+    let managed = connection
+        .query_row(
+            "SELECT 1 FROM project_values v JOIN projects p ON p.uid=v.entity_uid WHERE p.key=?1 AND v.field='key'",
+            [key],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if managed {
+        Ok(())
+    } else {
+        Err(AppError::Invalid(format!(
+            "project {key} predates the operation log; its {field} cannot be changed"
+        )))
+    }
+}
+
 pub(crate) fn transitions_value(connection: &rusqlite::Connection, project: &str) -> AppResult<Vec<Value>> {
     let mut statement = connection.prepare("SELECT from_status,to_status,name FROM transitions WHERE project_key=?1 ORDER BY id")?;
     Ok(statement
@@ -893,6 +1115,36 @@ pub(crate) fn status(connection: &rusqlite::Connection, project: &str, name: &st
         )
         .optional()
         .map_err(AppError::from)
+}
+
+pub(crate) fn priority(connection: &rusqlite::Connection, project: &str, name: &str) -> AppResult<Option<String>> {
+    connection
+        .query_row(
+            "SELECT name FROM priorities WHERE project_key=?1 AND name=?2 COLLATE NOCASE",
+            params![project, name],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(AppError::from)
+}
+
+pub(crate) fn canonical_priority(connection: &rusqlite::Connection, project: &str, value: Option<&str>) -> AppResult<Option<String>> {
+    let Some(value) = value else { return Ok(None) };
+    if let Some(canonical) = priority(connection, project, value)? {
+        return Ok(Some(canonical));
+    }
+    let allowed = priorities(connection, project)?
+        .into_iter()
+        .map(|priority| priority.name)
+        .collect::<Vec<_>>();
+    let allowed = if allowed.is_empty() {
+        "none (the project priority list is empty)".to_owned()
+    } else {
+        allowed.join(", ")
+    };
+    Err(AppError::Invalid(format!(
+        "priority {value} is not defined in project {project}; allowed priorities: {allowed}"
+    )))
 }
 
 fn ensure_status(connection: &rusqlite::Connection, project: &str, name: &str) -> AppResult<(String, String)> {

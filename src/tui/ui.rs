@@ -21,6 +21,20 @@ const TREE_WIDTH: usize = 20;
 const TYPE_WIDTH: usize = 9;
 const STATUS_WIDTH: usize = 13;
 const PRIORITY_WIDTH: usize = 8;
+/// The priority column grows to fit the longest priority on the list (`できればやる`), up to this.
+const PRIORITY_MAX_WIDTH: usize = 12;
+
+/// Width of the list's priority column: the longest priority among the rows, within
+/// `PRIORITY_WIDTH..=PRIORITY_MAX_WIDTH`, so the column does not shift while scrolling.
+fn priority_width(app: &App) -> usize {
+    app.rows()
+        .iter()
+        .filter_map(|row| row.priority.as_deref())
+        .map(unicode_width::UnicodeWidthStr::width)
+        .max()
+        .unwrap_or(0)
+        .clamp(PRIORITY_WIDTH, PRIORITY_MAX_WIDTH)
+}
 const DUE_WIDTH: usize = 11;
 const PROGRESS_IMAGE_COLUMNS: u16 = 10;
 
@@ -737,8 +751,18 @@ fn draw_planning_table(frame: &mut Frame<'_>, app: &App, area: Rect, focus: Plan
         app.set_page_rows(height.saturating_sub(1));
     }
     let offset = selected.saturating_sub(height.saturating_sub(2));
+    let priority_width = issues
+        .iter()
+        .filter_map(|issue| issue.priority.as_deref())
+        .map(unicode_width::UnicodeWidthStr::width)
+        .max()
+        .unwrap_or(0)
+        .clamp(PRIORITY_WIDTH, PRIORITY_MAX_WIDTH);
     let mut lines = vec![Line::styled(
-        "  Key        Type      Priority Points Due         Summary",
+        format!(
+            "  Key        Type      {} Points Due         Summary",
+            pad_to_width("Priority", priority_width)
+        ),
         Style::new().fg(Color::DarkGray),
     )];
     if issues.is_empty() {
@@ -757,11 +781,11 @@ fn draw_planning_table(frame: &mut Frame<'_>, app: &App, area: Rect, focus: Plan
                 .map(|(index, issue)| {
                     let mark = if marks.contains(&issue.key) { "*" } else { " " };
                     let cursor = if active && index == selected { ">" } else { " " };
+                    let priority = pad_to_width(issue.priority.as_deref().unwrap_or("-"), priority_width);
                     let text = format!(
-                        "{cursor}{mark}{:<10} {:<9} {:<8} {:>6} {:<11} {}",
+                        "{cursor}{mark}{:<10} {:<9} {priority} {:>6} {:<11} {}",
                         issue.key,
                         truncate_to_width(&issue.issue_type, 9),
-                        issue.priority.as_deref().unwrap_or("-"),
                         issue.story_points.map_or_else(|| "-".into(), crate::text::format_points),
                         issue.due.as_deref().unwrap_or("-"),
                         issue.summary
@@ -1113,7 +1137,7 @@ fn format_row(app: &App, row: &Row, selected: bool) -> String {
     let tree = pad_to_width(&format!("{}{branch} {}", "  ".repeat(row.depth), row.key), TREE_WIDTH);
     let issue_type = pad_to_width(&row.issue_type, TYPE_WIDTH);
     let status = pad_to_width(&format!("{pinned}{}", row.status), STATUS_WIDTH);
-    let priority = pad_to_width(priority, PRIORITY_WIDTH);
+    let priority = pad_to_width(priority, priority_width(app));
     let due = pad_to_width(&format!("{due_mark}{due}"), DUE_WIDTH);
     let progress = row_progress(row).map_or_else(String::new, |counts| {
         let total = counts.done + counts.in_progress + counts.not_started;
@@ -1134,7 +1158,7 @@ fn format_list_header(app: &App, width: usize) -> String {
         pad_to_width(labels.col_key, TREE_WIDTH),
         pad_to_width(labels.col_type, TYPE_WIDTH),
         pad_to_width(labels.col_status, STATUS_WIDTH),
-        pad_to_width(labels.col_priority, PRIORITY_WIDTH + 1),
+        pad_to_width(labels.col_priority, priority_width(app) + 1),
         pad_to_width(labels.col_due, DUE_WIDTH),
         labels.col_summary,
     );

@@ -61,14 +61,6 @@ pub fn validate_summary(summary: &str) -> AppResult<()> {
     }
 }
 
-pub fn validate_priority(priority: Option<&str>) -> AppResult<()> {
-    if priority.is_none_or(|value| ["Highest", "High", "Medium", "Low", "Lowest"].contains(&value)) {
-        Ok(())
-    } else {
-        Err(AppError::Invalid("priority must be Highest, High, Medium, Low, or Lowest".to_owned()))
-    }
-}
-
 pub fn validate_points(points: Option<f64>) -> AppResult<()> {
     if points.is_none_or(f64::is_finite) {
         Ok(())

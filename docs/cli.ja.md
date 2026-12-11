@@ -11,7 +11,7 @@
 - [共通オプション](#共通オプション)
 - [終了コードとエラー](#終了コードとエラー)
 - [基本となる考え方](#基本となる考え方)
-- プロジェクト: [`project`](#project)，[`status`](#status)，[`workflow`](#workflow)
+- プロジェクト: [`project`](#project)，[`status`](#status)，[`priority`](#priority)，[`workflow`](#workflow)
 - 課題: [`create`](#create)，[`show`](#show)，[`edit`](#edit)，[`transitions`](#transitions)，[`transition`](#transition)，[`comment`](#comment)，[`link` と `unlink`](#link-と-unlink)，[`undo`](#undo)
 - 検索: [`list`](#list)，[`view`](#view)，[`stats`](#stats)，[`pick`](#pick)
 - 定期課題: [`recur`](#recur)
@@ -72,7 +72,7 @@ $ rs-tickets --json create --project DEMO --type Task --summary "Write the FAQ"
 
 **ステータスとカテゴリ．** ステータスは `new`，`indeterminate`，`done` の3つのカテゴリのどれかに属します．新しいプロジェクトには `To Do`（`new`），`In Progress`（`indeterminate`），`Done`（`done`）があります．新しい課題は，カテゴリ `new` の最初のステータスから始まります．`done` のステータスへ移すと解決日時を記録し，`done` から外すと解決日時を消します．
 
-**優先度．** `Highest`，`High`，`Medium`，`Low`，`Lowest`，または無し．綴りは完全に一致させます．
+**優先度．** プロジェクトごとに順序付きリストを持ち，位置0が最も高い優先度です．新しいプロジェクトは `Highest`，`High`，`Medium`，`Low`，`Lowest` から始まります．名前は大文字小文字を区別せずに照合し，プロジェクトに設定した表記で保存します．リストは空にでき，課題の優先度は常に無しにできます．
 
 **日付．** 開始日・期限・スプリントの日付は `YYYY-MM-DD` で書きます．開始日を期限より後にはできません．「今日」はそのマシンのローカル日付です．
 
@@ -114,8 +114,8 @@ rs-tickets project require <KEY> --type <ISSUE_TYPE> --field <FIELD>...
 rs-tickets project unrequire <KEY> --type <ISSUE_TYPE> --field <FIELD>...
 ```
 
-- `create` は，[基本となる考え方](#基本となる考え方)で述べた既定の種類・別名・ステータスを用意します．キーが既存のプロジェクトや旧プロジェクトキーと重なる場合は失敗します．
-- `show` は種類・ステータス・遷移・必須項目を表示します．`list` は全プロジェクトを次の番号とともに表示します．
+- `create` は，[基本となる考え方](#基本となる考え方)で述べた既定の種類・別名・ステータス・優先度を用意します．キーが既存のプロジェクトや旧プロジェクトキーと重なる場合は失敗します．
+- `show` は種類・ステータス・優先度・遷移・必須項目を表示します．`list` は全プロジェクトを次の番号とともに表示します．
 - `rename` は，`--yes` が無ければ，影響を受ける課題・スプリント・コメント・ラベル・リンク・イベントの件数を表示して終了コード1で終わり，何も変更しません．`--yes` を付けると，番号を変えずに `DEMO-n` を `SITE-n` に改め，旧キーを別名として残します．`--name` で表示名も変えます．
 - `type add` は課題の種類を追加します．`--position` を省くと既存の種類の後に置きます．`type rename` は旧名を別名として残すため，`Task` を `TASK` に改めた後も `--type Task` が使えます．
 - `require` と `unrequire` は必須項目を変えます．`--field` は繰り返しても，複数の値を並べても指定できます．
@@ -151,6 +151,26 @@ rs-tickets status add DEMO "In Review" --category indeterminate
 rs-tickets status add DEMO Today --category indeterminate --pinned
 rs-tickets status unpin DEMO Today
 rs-tickets status remove DEMO "In Review"
+```
+
+## priority
+
+プロジェクトの順序付き優先度名を一覧・変更します．
+
+```text
+rs-tickets priority list <KEY>
+rs-tickets priority add <KEY> <NAME> [--position <N>]
+rs-tickets priority move <KEY> <NAME> <POSITION>
+rs-tickets priority remove <KEY> <NAME> [--clear]
+```
+
+位置0が最も高い優先度です．`add` は，`--position` を省くと最も低い位置へ追加します．`move` は指定位置の前後を含めて位置を振り直します．`remove` は，アーカイブ済みを含む課題または定期課題テンプレートがその名前を使っている間は拒否し，両方の件数を表示します．`--clear` を付けると，それらの値を消して名前を削除するまでを1つの操作にするため，1回の `undo` でリストと全値を戻せます．最後の名前も削除できます．変更はすべて操作ログへ記録され，取り消せます．操作ログより前に作られたプロジェクトでは優先度を変更できません．
+
+```sh
+rs-tickets priority add DEMO "必ずやる" --position 0
+rs-tickets priority move DEMO "必ずやる" 1
+rs-tickets priority remove DEMO Medium --clear
+rs-tickets priority list DEMO --json
 ```
 
 ## workflow
@@ -354,7 +374,7 @@ rs-tickets view rename --project <PROJECT> <OLD> <NEW>
 rs-tickets view delete --project <PROJECT> <NAME> [--yes]
 ```
 
-`save` は，空のフィルタと `--jql` の検索条件を持つ版1の定義を作ります．並び順のキーは `due`，`start`，`priority`，`status`，`issuetype`，`updated`，`created`，`key`，`summary` です．向きを省くと，そのキーに対する TUI の既定値を使います．同名のビューを上書きするには `--yes` が必要です．`delete` は `--yes` を付けないと削除予定の定義を表示するだけで，変更しません．保存・上書き・名前変更・削除は，それぞれ1個の取消可能な操作で，`--actor` を記録します．保存された種類名やステータス名が無くなっている場合は，警告を表示してその値を除きます．種類の旧名は alias から解決します．
+`save` は，空のフィルタと `--jql` の検索条件を持つ版1の定義を作ります．並び順のキーは `due`，`start`，`priority`，`status`，`issuetype`，`updated`，`created`，`key`，`summary` です．向きを省くと，そのキーに対する TUI の既定値を使います．同名のビューを上書きするには `--yes` が必要です．`delete` は `--yes` を付けないと削除予定の定義を表示するだけで，変更しません．保存・上書き・名前変更・削除は，それぞれ1個の取消可能な操作で，`--actor` を記録します．保存された種類名・ステータス名・優先度名が無くなっている場合は，警告を表示してその値を除きます．種類の旧名は alias から解決し，優先度名は大文字小文字を区別せずにプロジェクトの表記へ解決します．
 
 ```sh
 rs-tickets view save --project DEMO "緊急バックログ" --jql 'priority in (Highest, High)' --sort priority:desc --backlog

@@ -106,6 +106,16 @@ fn snapshot_content_is_complete_compact_and_byte_deterministic() {
     assert_eq!(value["generated_at"], NOW);
     assert_eq!(value["today"], "2026-12-02");
     assert_eq!(value["projects"][0]["key"], "MYTASK");
+    assert_eq!(
+        value["projects"][0]["priorities"],
+        serde_json::json!([
+            {"name":"Highest","position":0},
+            {"name":"High","position":1},
+            {"name":"Medium","position":2},
+            {"name":"Low","position":3},
+            {"name":"Lowest","position":4}
+        ])
+    );
     let issue = &value["issues"][0];
     assert_eq!(issue["schema"], "rs-tickets.issue/v1");
     assert!(issue.get("description").is_none());

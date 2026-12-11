@@ -4,13 +4,14 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::error::{AppError, AppResult};
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 const SCHEMA_V1: &str = include_str!("schema_v1.sql");
 const SCHEMA_V2: &str = include_str!("schema_v2.sql");
 const SCHEMA_V3: &str = include_str!("schema_v3.sql");
 const SCHEMA_V4: &str = include_str!("schema_v4.sql");
 const SCHEMA_V5: &str = include_str!("schema_v5.sql");
 const SCHEMA_V6: &str = include_str!("schema_v6.sql");
+const SCHEMA_V7: &str = include_str!("schema_v7.sql");
 
 pub fn migrate(connection: &mut Connection) -> AppResult<()> {
     loop {
@@ -39,13 +40,14 @@ pub fn migrate(connection: &mut Connection) -> AppResult<()> {
                 4 => transaction.execute_batch(SCHEMA_V4)?,
                 5 => transaction.execute_batch(SCHEMA_V5)?,
                 6 => transaction.execute_batch(SCHEMA_V6)?,
+                7 => transaction.execute_batch(SCHEMA_V7)?,
                 _ => unreachable!("migration version is bounded by SCHEMA_VERSION"),
             }
-            if version == 6 {
+            if version >= 6 {
                 let violations: i64 = transaction.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
                 if violations != 0 {
                     return Err(AppError::Internal(format!(
-                        "schema v6 migration produced {violations} foreign-key violations"
+                        "schema v{version} migration produced {violations} foreign-key violations"
                     )));
                 }
             }

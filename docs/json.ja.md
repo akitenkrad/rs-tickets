@@ -15,7 +15,8 @@
 | `rs-tickets.stats-all-stores/v1` | `schema`, `stores`, `total` | `stats --all-stores` |
 | `rs-tickets.pick/v1` | `schema`, `issues` | `pick` |
 | `rs-tickets.transitions/v1` | `schema`, `key`, `current`, `available` | `transitions` |
-| `rs-tickets.project/v1` | `schema`, `key`, `name`, `next_seq`, `issue_types`, `statuses`, `transitions`, `required_fields` | project の設定コマンド |
+| `rs-tickets.project/v1` | `schema`, `key`, `name`, `next_seq`, `issue_types`, `statuses`, `priorities`, `transitions`, `required_fields` | project の設定コマンド |
+| `rs-tickets.priorities/v1` | `schema`, `project`, `priorities` | `priority list` |
 | `rs-tickets.project-renamed/v1` | `schema`, `old`, `new`, `name`, `issues`, `sprints`, `comments`, `labels`, `links`, `events` | `project rename --yes` |
 | `rs-tickets.sprint/v1` | `schema`, `id`, `project`, `name`, `state`, `start`, `end`, `goal`, `created`, `completed`, `days_left`, `issues?` | sprint の作成・表示・編集・開始・完了・追加 |
 | `rs-tickets.sprints/v1` | `schema`, `sprints` | `sprint list` |
@@ -63,6 +64,7 @@
 | スプリント | `schema: string`，`id: integer`，`project: string`，`name: string`，`state: string`，`start: string`，`end: string`，`goal: string`，`created: string`，`completed: string`，`days_left: integer` | `start`，`end`，`completed`，`days_left` |
 | プロジェクトの種別 | `name: string`，`hierarchy: integer`，`aliases: string[]` | 無し |
 | プロジェクトのステータス | `name: string`，`category: string`，`position: integer`，`pinned: boolean` | 無し |
+| プロジェクトの優先度 | `name: string`，`position: integer` | 無し |
 | 必須項目 | `type: string`，`field: string` | 無し |
 
 ## スキーマの詳細
@@ -116,10 +118,11 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `next_seq` | integer | 不可 | 次の課題連番 |
 | `issue_types` | object[] | 不可 | `{name,hierarchy,aliases}` |
 | `statuses` | object[] | 不可 | `{name,category,position,pinned}` |
+| `priorities` | object[] | 不可 | `{name,position}`．位置0が最も高い |
 | `transitions` | object[] | 不可 | `{from,to,name}`．`from` と `name` は NULL 可 |
 | `required_fields` | object[] | 不可 | `{type,field}` |
 
-例: `{"schema":"rs-tickets.project/v1","key":"DEMO","name":"Demo","next_seq":1,"issue_types":[],"statuses":[],"transitions":[],"required_fields":[]}`．
+例: `{"schema":"rs-tickets.project/v1","key":"DEMO","name":"Demo","next_seq":1,"issue_types":[],"statuses":[],"priorities":[],"transitions":[],"required_fields":[]}`．
 
 `rs-tickets.project-renamed/v1` は以前のキー，現在のキー，変更後のプロジェクト名，対象になった課題・スプリント・コメント・ラベル・リンク・イベントの件数を返します．キーは契約表に記した順序で出力します．
 
@@ -143,7 +146,7 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `generated_at` | string | 不可 | UTC の生成時刻 |
 | `revision` | integer | 不可 | events の最大 id．無ければ `0` |
 | `today` | string | 不可 | ローカル暦日 |
-| `projects` | object[] | 不可 | `{key,name,aliases,issue_types,statuses,required_fields}`，キー順．aliases は並べ替える |
+| `projects` | object[] | 不可 | `{key,name,aliases,issue_types,statuses,priorities,required_fields}`，キー順．aliases は並べ替え，priorities は位置順 |
 | `issues` | object[] | 不可 | アーカイブ済みを含む全課題，プロジェクトキー・数値連番順 |
 | `sprints` | sprint[] | 不可 | プロジェクト，id 順．issues は含めない |
 | `links` | object[] | 不可 | `{type,source,target}`，type/source/target 順 |

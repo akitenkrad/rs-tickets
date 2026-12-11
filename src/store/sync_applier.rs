@@ -107,7 +107,7 @@ fn apply_group_with(transaction: &Transaction<'_>, operations: &[Op], local: boo
     Ok(())
 }
 
-/// A local command may only use status and type names its project has. Operations received from
+/// A local command may only use status, priority, and type names its project has. Operations received from
 /// the log are not held to this (07 §3.1): their names get rows (§3.2). Rejecting here keeps a
 /// command such as an undo from bringing back a name that was removed.
 fn local_names_exist(transaction: &Transaction<'_>, operation: &Op) -> AppResult<bool> {
@@ -124,7 +124,7 @@ fn local_names_exist(transaction: &Transaction<'_>, operation: &Op) -> AppResult
         _ => return Ok(true),
     };
     let Some(project_key) = project_key else { return Ok(true) };
-    for (field, table) in [("issue_type", "issue_types"), ("status", "statuses")] {
+    for (field, table) in [("issue_type", "issue_types"), ("status", "statuses"), ("priority", "priorities")] {
         let Some(value) = fields.get(field).and_then(Value::as_str) else {
             continue;
         };
@@ -408,8 +408,44 @@ fn apply_one(transaction: &Transaction<'_>, operation: &Op, group: &[Op]) -> App
         Operation::SprintMemberRemove { issue, tags, retract } => apply_sprint_member_remove(transaction, operation, *issue, tags, *retract),
         Operation::ViewPut { definition } => apply_view_put(transaction, operation, definition),
         Operation::ViewDelete => apply_definition_delete(transaction, operation, "view", "views"),
-        Operation::RecurPut { definition } => apply_recur_put(transaction, operation, definition),
-        Operation::RecurDelete => apply_recur_delete(transaction, operation),
+        Operation::RecurPut { definition } => {
+            let mut projects = transaction
+                .query_row(
+                    "SELECT p.uid FROM recur_rules r JOIN projects p ON p.key=r.project_key WHERE r.uid=?1",
+                    [operation.target.to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|project| project.parse().ok())
+                .into_iter()
+                .collect::<BTreeSet<EntityUid>>();
+            if let Some(project) = definition.get("project").and_then(Value::as_str).and_then(|project| project.parse().ok()) {
+                projects.insert(project);
+            }
+            let outcome = apply_recur_put(transaction, operation, definition)?;
+            if matches!(outcome, ApplyOutcome::Applied) {
+                for project in projects {
+                    materialize_project_settings(transaction, project)?;
+                }
+            }
+            Ok(outcome)
+        }
+        Operation::RecurDelete => {
+            let project = transaction
+                .query_row(
+                    "SELECT p.uid FROM recur_rules r JOIN projects p ON p.key=r.project_key WHERE r.uid=?1",
+                    [operation.target.to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            let outcome = apply_recur_delete(transaction, operation)?;
+            if matches!(outcome, ApplyOutcome::Applied)
+                && let Some(project) = project.and_then(|project| project.parse().ok())
+            {
+                materialize_project_settings(transaction, project)?;
+            }
+            Ok(outcome)
+        }
         Operation::RecurOccur { date, issue, seq } => apply_recur_occur(transaction, operation, date, *issue, *seq),
         Operation::ProjectSet { fields } => apply_project_set(transaction, operation, fields),
     }
@@ -427,9 +463,9 @@ fn apply_project_set(transaction: &Transaction<'_>, operation: &Op, fields: &BTr
             put_project_value(transaction, operation.target, field, value)?;
         }
     }
-    // Per-name history of the status and type definitions (07 §3.2): every list a project.set
+    // Per-name history of the status, priority, and type definitions (07 §3.2): every list a project.set
     // carries records its entries, whether or not the list itself wins.
-    for kind in [NameKind::Status, NameKind::IssueType] {
+    for kind in [NameKind::Status, NameKind::Priority, NameKind::IssueType] {
         let Some(list) = fields.get(kind.field()) else { continue };
         for (name, definition) in list_definitions(list) {
             let field = format!("{}{name}", kind.history_prefix());
@@ -571,6 +607,18 @@ fn insert_project_change_events(
                 None,
             )?;
         }
+    }
+    if applied.contains("priorities") {
+        insert_event(
+            transaction,
+            operation,
+            None,
+            None,
+            "project_priorities_changed",
+            Some(&operation.target.to_string()),
+            old_values.get("priorities").and_then(Option::as_ref),
+            fields.get("priorities"),
+        )?;
     }
     if applied.contains("statuses") {
         let old = named_values(old_values.get("statuses").and_then(Option::as_ref));
@@ -748,7 +796,7 @@ fn recompute_project_keys(transaction: &Transaction<'_>) -> AppResult<()> {
     Ok(())
 }
 
-/// Rows of `statuses`, `issue_types`, `transitions`, `required_fields` and `issue_type_aliases`
+/// Rows of `statuses`, `priorities`, `issue_types`, `transitions`, `required_fields` and `issue_type_aliases`
 /// of a project (07 §3.2). Only rows that change are written (M12). A project that never received
 /// a key through the log (created before the operation log) keeps its rows; only the names its
 /// issues use are added.
@@ -758,6 +806,7 @@ fn materialize_project_settings(transaction: &Transaction<'_>, uid: EntityUid) -
     };
     let managed = project_value(transaction, uid, "key")?.is_some();
     let statuses = desired_name_rows(transaction, uid, &key, NameKind::Status, managed)?;
+    let priorities = desired_name_rows(transaction, uid, &key, NameKind::Priority, managed)?;
     let types = desired_name_rows(transaction, uid, &key, NameKind::IssueType, managed)?;
     let existing_types = name_table(transaction, &key, NameKind::IssueType)?;
     let type_rows = if managed {
@@ -801,6 +850,7 @@ fn materialize_project_settings(transaction: &Transaction<'_>, uid: EntityUid) -
         }
     }
     write_name_table(transaction, &key, NameKind::Status, &statuses, managed)?;
+    write_name_table(transaction, &key, NameKind::Priority, &priorities, managed)?;
     write_name_table(transaction, &key, NameKind::IssueType, &types, managed)?;
     for (issue_type, field) in required.iter().flatten() {
         if !current_required.contains(&(issue_type.clone(), field.clone())) {
@@ -860,8 +910,16 @@ fn desired_name_rows(
     managed: bool,
 ) -> AppResult<BTreeMap<String, NameRow>> {
     let column = kind.issue_field();
+    let sql = if kind == NameKind::Priority {
+        format!(
+            "SELECT DISTINCT {column} FROM issues WHERE project_key=?1 AND {column} IS NOT NULL
+             UNION SELECT DISTINCT priority FROM recur_rules WHERE project_key=?1 AND priority IS NOT NULL"
+        )
+    } else {
+        format!("SELECT DISTINCT {column} FROM issues WHERE project_key=?1")
+    };
     let used = transaction
-        .prepare(&format!("SELECT DISTINCT {column} FROM issues WHERE project_key=?1"))?
+        .prepare(&sql)?
         .query_map([key], |row| row.get::<_, String>(0))?
         .collect::<Result<BTreeSet<_>, _>>()?;
     if !managed {
@@ -887,6 +945,7 @@ fn desired_name_rows(
 fn name_table(transaction: &Transaction<'_>, key: &str, kind: NameKind) -> AppResult<BTreeMap<String, NameRow>> {
     let sql = match kind {
         NameKind::Status => "SELECT name,category,NULL,position,pinned FROM statuses WHERE project_key=?1",
+        NameKind::Priority => "SELECT name,NULL,NULL,position,0 FROM priorities WHERE project_key=?1",
         NameKind::IssueType => "SELECT name,NULL,hierarchy,position,0 FROM issue_types WHERE project_key=?1",
     };
     Ok(transaction
@@ -917,6 +976,11 @@ fn write_name_table(transaction: &Transaction<'_>, key: &str, kind: NameKind, ro
                  ON CONFLICT(project_key,name) DO UPDATE SET category=excluded.category,position=excluded.position,pinned=excluded.pinned",
                 params![key, name, row.category, row.position, i64::from(row.pinned)],
             )?,
+            NameKind::Priority => transaction.execute(
+                "INSERT INTO priorities(project_key,name,position) VALUES (?1,?2,?3)
+                 ON CONFLICT(project_key,name) DO UPDATE SET position=excluded.position",
+                params![key, name, row.position],
+            )?,
             NameKind::IssueType => transaction.execute(
                 "INSERT INTO issue_types(project_key,name,hierarchy,position) VALUES (?1,?2,?3,?4)
                  ON CONFLICT(project_key,name) DO UPDATE SET hierarchy=excluded.hierarchy,position=excluded.position",
@@ -927,6 +991,7 @@ fn write_name_table(transaction: &Transaction<'_>, key: &str, kind: NameKind, ro
     if managed {
         let table = match kind {
             NameKind::Status => "statuses",
+            NameKind::Priority => "priorities",
             NameKind::IssueType => "issue_types",
         };
         for name in existing.keys().filter(|name| !rows.contains_key(*name)) {
@@ -1060,6 +1125,7 @@ fn rename_project_key(transaction: &Transaction<'_>, old: &str, new: &str) -> Ap
         "issue_types",
         "issue_type_aliases",
         "statuses",
+        "priorities",
         "transitions",
         "required_fields",
         "issues",
@@ -1268,26 +1334,34 @@ fn materialize_rekey_aliases(transaction: &Transaction<'_>, uid: EntityUid) -> A
     Ok(())
 }
 
-/// The project key, status and issue type of an issue.
-fn issue_names(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<Option<(String, String, String)>> {
+/// The project key, status, priority, and issue type of an issue.
+type IssueNames = (String, String, Option<String>, String);
+
+fn issue_names(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<Option<IssueNames>> {
     Ok(transaction
-        .prepare_cached("SELECT project_key,status,issue_type FROM issues WHERE uid=?1")?
-        .query_row([uid.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .prepare_cached("SELECT project_key,status,priority,issue_type FROM issues WHERE uid=?1")?
+        .query_row([uid.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
         .optional()?)
 }
 
-/// Whether the status or the issue type of an issue has no row in its project's name table.
+/// Whether a named issue value has no row in its project's name table.
 fn issue_names_lack_rows(transaction: &Transaction<'_>, uid: EntityUid) -> AppResult<bool> {
-    let Some((project, status, issue_type)) = issue_names(transaction, uid)? else {
+    let Some((project, status, priority, issue_type)) = issue_names(transaction, uid)? else {
         return Ok(false);
     };
+    let priority_missing = match priority.as_deref() {
+        Some(priority) => !name_row_exists(transaction, NameKind::Priority, &project, priority)?,
+        None => false,
+    };
     Ok(!name_row_exists(transaction, NameKind::Status, &project, &status)?
+        || priority_missing
         || !name_row_exists(transaction, NameKind::IssueType, &project, &issue_type)?)
 }
 
 fn name_row_exists(transaction: &Transaction<'_>, kind: NameKind, project: &str, name: &str) -> AppResult<bool> {
     let sql = match kind {
         NameKind::Status => "SELECT EXISTS(SELECT 1 FROM statuses WHERE project_key=?1 AND name=?2)",
+        NameKind::Priority => "SELECT EXISTS(SELECT 1 FROM priorities WHERE project_key=?1 AND name=?2)",
         NameKind::IssueType => "SELECT EXISTS(SELECT 1 FROM issue_types WHERE project_key=?1 AND name=?2)",
     };
     Ok(transaction.prepare_cached(sql)?.query_row(params![project, name], |row| row.get(0))?)
@@ -1296,6 +1370,7 @@ fn name_row_exists(transaction: &Transaction<'_>, kind: NameKind, project: &str,
 fn name_in_use(transaction: &Transaction<'_>, kind: NameKind, project: &str, name: &str) -> AppResult<bool> {
     let sql = match kind {
         NameKind::Status => "SELECT EXISTS(SELECT 1 FROM issues WHERE project_key=?1 AND status=?2)",
+        NameKind::Priority => "SELECT EXISTS(SELECT 1 FROM issues WHERE project_key=?1 AND priority=?2)",
         NameKind::IssueType => "SELECT EXISTS(SELECT 1 FROM issues WHERE project_key=?1 AND issue_type=?2)",
     };
     Ok(transaction.prepare_cached(sql)?.query_row(params![project, name], |row| row.get(0))?)
@@ -1305,16 +1380,22 @@ fn name_in_use(transaction: &Transaction<'_>, kind: NameKind, project: &str, nam
 /// (07 §3.2: the rows are the listed names and the used names). Only a name that gains its first
 /// use without a row, or loses its last use, can; checking that keeps a bulk change such as a type
 /// rename from re-deriving the tables once per issue (M11).
-fn names_changed_rows(transaction: &Transaction<'_>, uid: EntityUid, before: &(String, String, String)) -> AppResult<bool> {
+fn names_changed_rows(transaction: &Transaction<'_>, uid: EntityUid, before: &(String, String, Option<String>, String)) -> AppResult<bool> {
     let Some(after) = issue_names(transaction, uid)? else { return Ok(false) };
-    let (project, old_status, old_type) = before;
+    let (project, old_status, old_priority, old_type) = before;
     if issue_names_lack_rows(transaction, uid)? {
         return Ok(true);
     }
     if *old_status != after.1 && !name_in_use(transaction, NameKind::Status, project, old_status)? {
         return Ok(true);
     }
-    Ok(*old_type != after.2 && !name_in_use(transaction, NameKind::IssueType, project, old_type)?)
+    if *old_priority != after.2
+        && let Some(priority) = old_priority
+        && !name_in_use(transaction, NameKind::Priority, project, priority)?
+    {
+        return Ok(true);
+    }
+    Ok(*old_type != after.3 && !name_in_use(transaction, NameKind::IssueType, project, old_type)?)
 }
 
 /// `issue_key_aliases` of the given `(project key, seq)` groups: [`materialize_aliases`] restricted
@@ -1403,7 +1484,7 @@ fn apply_issue_set(transaction: &Transaction<'_>, operation: &Op, fields: &BTree
     if !parent_exists(transaction, fields)? {
         return Ok(ApplyOutcome::Pending);
     }
-    let names_before = if fields.contains_key("status") || fields.contains_key("issue_type") {
+    let names_before = if fields.contains_key("status") || fields.contains_key("priority") || fields.contains_key("issue_type") {
         issue_names(transaction, operation.target)?
     } else {
         None

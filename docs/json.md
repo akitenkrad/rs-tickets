@@ -15,7 +15,8 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.stats-all-stores/v1` | `schema`, `stores`, `total` | `stats --all-stores` |
 | `rs-tickets.pick/v1` | `schema`, `issues` | `pick` |
 | `rs-tickets.transitions/v1` | `schema`, `key`, `current`, `available` | `transitions` |
-| `rs-tickets.project/v1` | `schema`, `key`, `name`, `next_seq`, `issue_types`, `statuses`, `transitions`, `required_fields` | project configuration commands |
+| `rs-tickets.project/v1` | `schema`, `key`, `name`, `next_seq`, `issue_types`, `statuses`, `priorities`, `transitions`, `required_fields` | project configuration commands |
+| `rs-tickets.priorities/v1` | `schema`, `project`, `priorities` | `priority list` |
 | `rs-tickets.project-renamed/v1` | `schema`, `old`, `new`, `name`, `issues`, `sprints`, `comments`, `labels`, `links`, `events` | `project rename --yes` |
 | `rs-tickets.sprint/v1` | `schema`, `id`, `project`, `name`, `state`, `start`, `end`, `goal`, `created`, `completed`, `days_left`, `issues?` | sprint create/show/edit/start/complete/add |
 | `rs-tickets.sprints/v1` | `schema`, `sprints` | `sprint list` |
@@ -63,6 +64,7 @@ The table documents every JSON schema emitted by the CLI.
 | Sprint | `schema: string`, `id: integer`, `project: string`, `name: string`, `state: string`, `start: string`, `end: string`, `goal: string`, `created: string`, `completed: string`, `days_left: integer` | `start`, `end`, `completed`, `days_left` |
 | Project issue type | `name: string`, `hierarchy: integer`, `aliases: string[]` | none |
 | Project status | `name: string`, `category: string`, `position: integer`, `pinned: boolean` | none |
+| Project priority | `name: string`, `position: integer` | none |
 | Required field | `type: string`, `field: string` | none |
 
 ## Schema details
@@ -116,10 +118,11 @@ Tree task objects are `{issue,extra,subtasks,subtask_progress}`. `subtask_progre
 | `next_seq` | integer | no | next issue sequence |
 | `issue_types` | object[] | no | `{name,hierarchy,aliases}` |
 | `statuses` | object[] | no | `{name,category,position,pinned}` |
+| `priorities` | object[] | no | `{name,position}`; position 0 is highest |
 | `transitions` | object[] | no | `{from,to,name}`; `from` and `name` may be null |
 | `required_fields` | object[] | no | `{type,field}` |
 
-Example: `{"schema":"rs-tickets.project/v1","key":"DEMO","name":"Demo","next_seq":1,"issue_types":[],"statuses":[],"transitions":[],"required_fields":[]}`.
+Example: `{"schema":"rs-tickets.project/v1","key":"DEMO","name":"Demo","next_seq":1,"issue_types":[],"statuses":[],"priorities":[],"transitions":[],"required_fields":[]}`.
 
 `rs-tickets.project-renamed/v1` reports the former and current keys, the resulting project name, and the affected issue, sprint, comment, label, link, and event counts. Its keys are emitted in the order listed in the contract table.
 
@@ -143,7 +146,7 @@ Example: `{"schema":"rs-tickets.sprints/v1","sprints":[]}`.
 | `generated_at` | string | no | UTC generation timestamp |
 | `revision` | integer | no | maximum event id, or `0` |
 | `today` | string | no | local calendar date |
-| `projects` | object[] | no | `{key,name,aliases,issue_types,statuses,required_fields}`, key order; aliases are sorted |
+| `projects` | object[] | no | `{key,name,aliases,issue_types,statuses,priorities,required_fields}`, key order; aliases are sorted and priorities are ordered by position |
 | `issues` | object[] | no | all issues, including archived issues, in project-key and numeric-sequence order |
 | `sprints` | sprint[] | no | project then id order; no issue array |
 | `links` | object[] | no | `{type,source,target}`, type/source/target order |

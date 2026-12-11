@@ -14,7 +14,7 @@ use crate::sync::{EntityUid, OpId, Operation};
 
 use super::Store;
 use super::oplog::{OpGroup, append_apply_commit};
-use super::projects::{ensure_project, resolve_issue_type, status};
+use super::projects::{canonical_priority, ensure_project, resolve_issue_type, status};
 use super::sprints::{SprintReference, issue_sprints};
 
 #[derive(Debug)]
@@ -160,7 +160,6 @@ impl Store {
         input.project = self.resolve_project_key(&input.project)?;
         input.parent = input.parent.as_deref().map(|key| self.resolve_issue_key(key)).transpose()?;
         model::validate_summary(&input.summary)?;
-        model::validate_priority(input.priority.as_deref())?;
         model::validate_points(input.points)?;
         model::validate_dates(input.start.as_deref(), input.due.as_deref())?;
         for label in &input.labels {
@@ -169,6 +168,7 @@ impl Store {
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_project(&transaction, &input.project)?;
+        input.priority = canonical_priority(&transaction, &input.project, input.priority.as_deref())?;
         let (issue_type, hierarchy) = resolve_issue_type(&transaction, &input.project, &input.issue_type)?;
         validate_hierarchy(&transaction, &input.project, hierarchy, input.parent.as_deref())?;
         validate_required(
@@ -323,11 +323,11 @@ impl Store {
         let description = input.description.unwrap_or_else(|| old.description.clone());
         let parent = input.parent.unwrap_or_else(|| old.parent.clone());
         let priority = input.priority.unwrap_or_else(|| old.priority.clone());
+        let priority = canonical_priority(&transaction, &old.project, priority.as_deref())?;
         let start = input.start.unwrap_or_else(|| old.start.clone());
         let due = input.due.unwrap_or_else(|| old.due.clone());
         let points = input.points.unwrap_or(old.points);
         model::validate_summary(&summary)?;
-        model::validate_priority(priority.as_deref())?;
         model::validate_points(points)?;
         model::validate_dates(start.as_deref(), due.as_deref())?;
         validate_hierarchy(&transaction, &old.project, hierarchy, parent.as_deref())?;

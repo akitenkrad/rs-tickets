@@ -15,7 +15,7 @@ use super::oplog::OpGroup;
 use super::recur::StoredRuleSnapshot;
 use super::views::StoredViewSnapshot;
 
-const UNDOABLE_KINDS: [&str; 24] = [
+const UNDOABLE_KINDS: [&str; 25] = [
     "create",
     "edit",
     "transition",
@@ -40,6 +40,7 @@ const UNDOABLE_KINDS: [&str; 24] = [
     "recur_resume",
     "recur_remove",
     "recur_run",
+    "priority_config",
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -315,7 +316,8 @@ fn check_conflict(connection: &Connection, operation_id: i64) -> AppResult<()> {
                      AND ((target.issue_key IS NOT NULL AND target.issue_key=later_event.issue_key)
                        OR (target.sprint_id IS NOT NULL AND target.sprint_id=later_event.sprint_id)
                        OR (target.kind='view_snapshot' AND later_event.kind='view_snapshot' AND target.field=later_event.field)
-                       OR (target.kind='recur_rule_snapshot' AND later_event.kind='recur_rule_snapshot' AND target.field=later_event.field))
+                       OR (target.kind='recur_rule_snapshot' AND later_event.kind='recur_rule_snapshot' AND target.field=later_event.field)
+                       OR (target.kind='project_priorities_changed' AND later_event.kind='project_priorities_changed' AND target.field=later_event.field))
                  )
                GROUP BY later.id,later.summary
              )
@@ -572,6 +574,21 @@ fn build_inverse_plan(transaction: &Transaction<'_>, operation: &OperationView, 
                     None => Operation::RecurDelete,
                 };
                 plan.actions.push(InverseAction::Operation(target, action));
+            }
+            "project_priorities_changed" => {
+                let target = parse_entity_uid(required_field(event)?, "project")?;
+                let old = event
+                    .old
+                    .as_deref()
+                    .map(serde_json::from_str::<Value>)
+                    .transpose()?
+                    .unwrap_or_else(|| Value::Array(Vec::new()));
+                plan.actions.push(InverseAction::Operation(
+                    target,
+                    Operation::ProjectSet {
+                        fields: BTreeMap::from([("priorities".to_owned(), old)]),
+                    },
+                ));
             }
             "issue_touched" | "sprint_deleted" | "sprint_moved" | "recur_occurrence_created" => {}
             other => return Err(AppError::Invalid(format!("event kind {other} cannot be undone"))),

@@ -486,6 +486,7 @@ pub(crate) enum Modal {
         hierarchy: i64,
         version: i64,
         issue_types: Vec<String>,
+        priorities: Vec<String>,
         values: PropertyValues,
         selected: usize,
         editor: Option<PropertyEditor>,
@@ -2137,6 +2138,7 @@ impl App {
                 hierarchy,
                 version,
                 issue_types,
+                priorities,
                 values,
                 selected,
                 editor,
@@ -2168,7 +2170,7 @@ impl App {
                                     *editor = Some(self.parent_editor(project, *hierarchy, values.parent.as_deref(), false)?);
                                 }
                             } else {
-                                *editor = Some(property_editor(field, values, issue_types));
+                                *editor = Some(property_editor(field, values, issue_types, priorities));
                             }
                             true
                         }
@@ -3165,8 +3167,7 @@ impl App {
     fn sort_planning_backlog(&mut self) {
         let sort = self.planning_sort;
         self.planning_backlog.sort_by(|left, right| match sort {
-            PlanningSort::Priority => priority_rank(right.priority.as_deref())
-                .cmp(&priority_rank(left.priority.as_deref()))
+            PlanningSort::Priority => optional_order(left.priority_position, right.priority_position, SortDirection::Asc)
                 .then_with(|| left.due.cmp(&right.due))
                 .then_with(|| left.key.cmp(&right.key)),
             PlanningSort::Due => left.due.cmp(&right.due).then_with(|| left.key.cmp(&right.key)),
@@ -3698,19 +3699,16 @@ impl App {
 
     fn open_properties(&mut self) -> AppResult<()> {
         let Some(issue) = self.detail.as_ref() else { return Ok(()) };
-        let issue_types = self
-            .store
-            .project(&issue.project)?
-            .issue_types
-            .into_iter()
-            .map(|issue_type| issue_type.name)
-            .collect();
+        let project = self.store.project(&issue.project)?;
+        let issue_types = project.issue_types.into_iter().map(|issue_type| issue_type.name).collect();
+        let priorities = project.priorities.into_iter().map(|priority| priority.name).collect();
         self.modal = Some(Modal::Properties {
             key: issue.key.clone(),
             project: issue.project.clone(),
             hierarchy: issue.hierarchy,
             version: issue.version,
             issue_types,
+            priorities,
             values: PropertyValues::from_issue(issue),
             selected: 0,
             editor: None,
@@ -4020,8 +4018,48 @@ impl App {
     }
 
     fn open_filter(&mut self) -> AppResult<()> {
-        let project = self.current_project()?;
-        let project = self.store.project(&project)?;
+        let (issue_types, statuses, priority_names) = if self.all_stores {
+            let mut issue_types = Vec::new();
+            let mut statuses = Vec::new();
+            let mut priorities = Vec::new();
+            let mut seen_types = BTreeSet::new();
+            let mut seen_statuses = BTreeSet::new();
+            let mut seen_priorities = BTreeSet::new();
+            for entry in &self.ledgers.ledgers {
+                let Some(store) = self.store_named(&entry.name) else { continue };
+                for summary in store.projects()?.projects {
+                    let project = store.project(&summary.key)?;
+                    for issue_type in project.issue_types.into_iter().filter(|issue_type| issue_type.hierarchy == 1) {
+                        if seen_types.insert(issue_type.name.clone()) {
+                            issue_types.push(issue_type.name);
+                        }
+                    }
+                    for status in project.statuses {
+                        if seen_statuses.insert(status.name.clone()) {
+                            statuses.push(status.name);
+                        }
+                    }
+                    for priority in project.priorities {
+                        if seen_priorities.insert(priority.name.clone()) {
+                            priorities.push(priority.name);
+                        }
+                    }
+                }
+            }
+            (issue_types, statuses, priorities)
+        } else {
+            let project = self.store.project(&self.current_project()?)?;
+            (
+                project
+                    .issue_types
+                    .into_iter()
+                    .filter(|issue_type| issue_type.hierarchy == 1)
+                    .map(|issue_type| issue_type.name)
+                    .collect(),
+                project.statuses.into_iter().map(|status| status.name).collect(),
+                project.priorities.into_iter().map(|priority| priority.name).collect(),
+            )
+        };
         let mut statement = self
             .store
             .connection()
@@ -4030,18 +4068,9 @@ impl App {
         self.modal = Some(Modal::Filter(FilterEditor {
             draft: self.list_filter.clone(),
             candidates: FilterCandidates {
-                issue_types: project
-                    .issue_types
-                    .into_iter()
-                    .filter(|issue_type| issue_type.hierarchy == 1)
-                    .map(|issue_type| issue_type.name)
-                    .collect(),
-                statuses: project.statuses.into_iter().map(|status| status.name).collect(),
-                priorities: ["Highest", "High", "Medium", "Low", "Lowest"]
-                    .into_iter()
-                    .map(|priority| Some(priority.to_owned()))
-                    .chain(std::iter::once(None))
-                    .collect(),
+                issue_types,
+                statuses,
+                priorities: priority_names.into_iter().map(Some).chain(std::iter::once(None)).collect(),
                 labels,
             },
             field: FilterField::IssueType,
@@ -5166,7 +5195,7 @@ enum PropertyWriteOutcome {
     Conflict,
 }
 
-fn property_editor(field: PropertyField, values: &PropertyValues, issue_types: &[String]) -> PropertyEditor {
+fn property_editor(field: PropertyField, values: &PropertyValues, issue_types: &[String], priorities: &[String]) -> PropertyEditor {
     match field {
         PropertyField::Summary => PropertyEditor::Text(values.summary.clone()),
         PropertyField::IssueType => {
@@ -5178,11 +5207,7 @@ fn property_editor(field: PropertyField, values: &PropertyValues, issue_types: &
             PropertyEditor::Choice { options, selected }
         }
         PropertyField::Priority => {
-            let options = ["Highest", "High", "Medium", "Low", "Lowest"]
-                .into_iter()
-                .map(|priority| Some(priority.to_owned()))
-                .chain(std::iter::once(None))
-                .collect::<Vec<_>>();
+            let options = priorities.iter().cloned().map(Some).chain(std::iter::once(None)).collect::<Vec<_>>();
             let selected = options.iter().position(|option| option == &values.priority).unwrap_or(options.len() - 1);
             PropertyEditor::Choice { options, selected }
         }
@@ -5366,11 +5391,7 @@ fn issue_order(
     let primary = match field {
         ListSortField::Due => optional_order(left.due.as_deref(), right.due.as_deref(), direction),
         ListSortField::Start => optional_order(left.start.as_deref(), right.start.as_deref(), direction),
-        ListSortField::Priority => optional_order(
-            priority_rank(left.priority.as_deref()),
-            priority_rank(right.priority.as_deref()),
-            direction,
-        ),
+        ListSortField::Priority => priority_order(left, right, direction),
         ListSortField::Status => {
             let left_rank = status_ranks
                 .get(&(left.project.clone(), left.status.clone()))
@@ -5393,13 +5414,7 @@ fn issue_order(
 
 fn default_issue_order(left: &ListIssue, right: &ListIssue) -> Ordering {
     optional_order(left.due.as_deref(), right.due.as_deref(), SortDirection::Asc)
-        .then_with(|| {
-            optional_order(
-                priority_rank(left.priority.as_deref()),
-                priority_rank(right.priority.as_deref()),
-                SortDirection::Desc,
-            )
-        })
+        .then_with(|| priority_order(left, right, SortDirection::Desc))
         .then_with(|| right.created.cmp(&left.created))
         .then_with(|| (left.project.as_str(), left.seq).cmp(&(right.project.as_str(), right.seq)))
 }
@@ -5421,15 +5436,13 @@ fn directed(ordering: Ordering, direction: SortDirection) -> Ordering {
     }
 }
 
-fn priority_rank(priority: Option<&str>) -> Option<i64> {
-    priority.map(|priority| match priority {
-        "Highest" => 5,
-        "High" => 4,
-        "Medium" => 3,
-        "Low" => 2,
-        "Lowest" => 1,
-        _ => 0,
-    })
+fn priority_order(left: &ListIssue, right: &ListIssue, direction: SortDirection) -> Ordering {
+    let position_direction = if direction == SortDirection::Desc {
+        SortDirection::Asc
+    } else {
+        SortDirection::Desc
+    };
+    optional_order(left.priority_position, right.priority_position, position_direction)
 }
 
 fn note_indexing_message(lang: Lang) -> &'static str {
@@ -5507,6 +5520,7 @@ fn list_issue_from_view(issue: IssueView, today: NaiveDate) -> ListIssue {
         category: issue.category,
         pinned: issue.pinned,
         priority: issue.priority,
+        priority_position: None,
         start: issue.start,
         due: issue.due,
         due_state,

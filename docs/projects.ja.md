@@ -1,6 +1,20 @@
 [English](projects.md) | **日本語**
 
-# プロジェクト，キー，課題の種類
+# プロジェクト，キー，課題の種類，優先度
+
+## 優先度の設定
+
+各プロジェクトは，固有の順序付き優先度リストを持ちます．位置0が最も高い優先度です．新しいプロジェクトは `Highest`，`High`，`Medium`，`Low`，`Lowest` から始まりますが，名前と順序は自由に変更できます．
+
+```sh
+rs-tickets priority list TODO
+rs-tickets priority add TODO "必ずやる" --position 0
+rs-tickets priority move TODO "必ずやる" 1
+rs-tickets priority remove TODO Medium
+rs-tickets priority remove TODO Low --clear
+```
+
+名前は大文字小文字を区別せずに照合し，プロジェクトに設定した表記で保存します．使用中の優先度は，`--clear` を付けない限り削除できません．`--clear` を付けると，アーカイブ済みを含む全課題と定期課題テンプレートからも，同じ取消可能な操作で優先度を消します．優先度リストは空にできます．
 
 ## プロジェクトキーの変更
 

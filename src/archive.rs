@@ -46,6 +46,11 @@ const TABLES: &[Table] = &[
         order: "project_key, name",
     },
     Table {
+        name: "priorities",
+        columns: &["project_key", "name", "position"],
+        order: "project_key, position, name",
+    },
+    Table {
         name: "transitions",
         columns: &["id", "project_key", "from_status", "to_status", "name"],
         order: "id",
@@ -319,7 +324,7 @@ fn write_sql_json(writer: &mut impl std::io::Write, value: ValueRef<'_>) -> AppR
 pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
     let manifest: Value = serde_json::from_slice(&fs::read(directory.join("manifest.json"))?)?;
     let exported_version = manifest.get("schema_version").and_then(Value::as_i64);
-    if manifest.get("schema").and_then(Value::as_str) != Some("rs-tickets.export/v1") || !matches!(exported_version, Some(1..=6)) {
+    if manifest.get("schema").and_then(Value::as_str) != Some("rs-tickets.export/v1") || !matches!(exported_version, Some(1..=7)) {
         return Err(AppError::Invalid("unsupported or malformed export manifest".to_owned()));
     }
     let occupied: i64 = store.connection().query_row(
@@ -337,7 +342,10 @@ pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
         if table.name == SEQUENCE_TABLE {
             return false;
         }
-        if exported_version != Some(6) && is_v6_table(table.name) {
+        if exported_version.is_some_and(|version| version < 6) && is_v6_table(table.name) {
+            return false;
+        }
+        if exported_version.is_some_and(|version| version < 7) && table.name == "priorities" {
             return false;
         }
         match exported_version {
@@ -348,7 +356,7 @@ pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
             Some(2) => !matches!(table.name, "operations" | "views" | "recur_rules" | "recur_occurrences"),
             Some(3) => !matches!(table.name, "views" | "recur_rules" | "recur_occurrences"),
             Some(4) => !matches!(table.name, "recur_rules" | "recur_occurrences"),
-            Some(5 | 6) => true,
+            Some(5..=7) => true,
             _ => false,
         }
     }) {
@@ -376,6 +384,16 @@ pub fn restore(store: &mut Store, directory: &Path) -> AppResult<ExportReport> {
             count += 1;
         }
         counts.insert(table.name.to_owned(), count);
+    }
+    if exported_version.is_some_and(|version| version < 7) {
+        transaction.execute_batch(
+            "INSERT INTO priorities(project_key,name,position)
+             SELECT key,'Highest',0 FROM projects
+             UNION ALL SELECT key,'High',1 FROM projects
+             UNION ALL SELECT key,'Medium',2 FROM projects
+             UNION ALL SELECT key,'Low',3 FROM projects
+             UNION ALL SELECT key,'Lowest',4 FROM projects;",
+        )?;
     }
     let sequence_path = directory.join(format!("{SEQUENCE_TABLE}.jsonl"));
     if sequence_path.exists() {

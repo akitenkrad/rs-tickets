@@ -115,6 +115,21 @@ pub fn project(project: &ProjectView, lang: Lang) -> String {
         ]
     }));
     lines.extend(crate::text::format_table(&rows));
+    lines.push(match lang {
+        Lang::En => "Priorities:".to_owned(),
+        Lang::Ja => "優先度：".to_owned(),
+    });
+    let mut rows = vec![vec![labels.name.to_owned(), labels.position.to_owned()]];
+    rows.extend(
+        project
+            .priorities
+            .iter()
+            .map(|priority| vec![priority.name.clone(), priority.position.to_string()]),
+    );
+    if project.priorities.is_empty() {
+        rows.push(vec!["-".into(), "-".into()]);
+    }
+    lines.extend(crate::text::format_table(&rows));
     lines.push(format!("{}:", labels.transitions));
     let mut rows = vec![vec![labels.from.to_owned(), labels.to.to_owned(), labels.transition_name.to_owned()]];
     rows.extend(project.transitions.iter().map(|transition| {

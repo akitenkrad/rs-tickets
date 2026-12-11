@@ -163,6 +163,10 @@ fn projects(connection: &Connection, writer: &mut Writer) -> AppResult<()> {
         fields.insert("name".to_owned(), Value::String(name));
         fields.insert("statuses".to_owned(), Value::Array(super::projects::statuses_value(connection, &key)?));
         fields.insert(
+            "priorities".to_owned(),
+            Value::Array(super::projects::priorities_value(connection, &key)?),
+        );
+        fields.insert(
             "issue_types".to_owned(),
             Value::Array(super::projects::issue_types_value(connection, &key)?),
         );

@@ -146,6 +146,8 @@ category in (new, indeterminate)       → DEMO-1, DEMO-2, DEMO-3, DEMO-5, DEMO-
 
 ### priority
 
+優先度名はプロジェクトごとの設定リストから取得し，大文字小文字を区別せずに照合します．`必ずやる` のように空白を含まない ASCII 以外の名前は引用符なしで使えます．空白を含む名前は引用符で囲みます．
+
 ```text
 priority = Highest                     → DEMO-5
 priority in (High, Highest)            → DEMO-2, DEMO-5
@@ -244,7 +246,7 @@ ORDER BY field [ASC|DESC] { , field [ASC|DESC] }
 | `start` | `startdate` | 空の値はどちらの向きでも最後． |
 | `resolved` | `resolutiondate` | 空の値はどちらの向きでも最後． |
 | `created`，`updated` | | 時刻． |
-| `priority` | | `ASC` は `Lowest` → `Highest`，`DESC` は `Highest` → `Lowest`．空の値はどちらの向きでも最後． |
+| `priority` | | 各課題のプロジェクトにある位置を使う．`DESC` は位置0を先頭にし，`ASC` は逆順．空の値はどちらの向きでも最後． |
 | `status` | | カテゴリ（`new`，`indeterminate`，`done`）の順，次にステータスの位置． |
 | `summary` | | 大文字小文字を区別しない． |
 | `type` | `issuetype` | 種類の名前，大文字小文字を区別しない． |
@@ -255,6 +257,8 @@ ORDER BY due                   → DEMO-4, DEMO-6, DEMO-2, DEMO-1, DEMO-3, DEMO-
 ORDER BY due DESC              → DEMO-2, DEMO-6, DEMO-4, DEMO-1, DEMO-3, DEMO-5
 ORDER BY status DESC, key      → DEMO-4, DEMO-2, DEMO-1, DEMO-3, DEMO-5, DEMO-6
 ```
+
+複数のプロジェクトにまたがる検索や `--all-stores` では，各課題について，そのプロジェクト内の位置を使います．同じ位置は同順位になり，後続の並び項目，プロジェクトキー，課題番号で順序を決めます．
 
 TUI が最初のプロジェクトに使う既定の検索条件は次のとおりです．
 

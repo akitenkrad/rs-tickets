@@ -11,7 +11,7 @@ The examples use a project with the key `DEMO`. They omit `--db` and `--store`, 
 - [Global options](#global-options)
 - [Exit statuses and errors](#exit-statuses-and-errors)
 - [Concepts](#concepts)
-- Projects: [`project`](#project), [`status`](#status), [`workflow`](#workflow)
+- Projects: [`project`](#project), [`status`](#status), [`priority`](#priority), [`workflow`](#workflow)
 - Issues: [`create`](#create), [`show`](#show), [`edit`](#edit), [`transitions`](#transitions), [`transition`](#transition), [`comment`](#comment), [`link` and `unlink`](#link-and-unlink), [`undo`](#undo)
 - Queries: [`list`](#list), [`view`](#view), [`stats`](#stats), [`pick`](#pick)
 - Recurring issues: [`recur`](#recur)
@@ -72,7 +72,7 @@ $ rs-tickets --json create --project DEMO --type Task --summary "Write the FAQ"
 
 **Statuses and categories.** Every status belongs to one of three categories: `new`, `indeterminate`, or `done`. A new project has `To Do` (`new`), `In Progress` (`indeterminate`), and `Done` (`done`). New issues start in the first `new` status. Moving into a `done` status sets the resolution time; moving out of it clears the resolution time.
 
-**Priorities.** `Highest`, `High`, `Medium`, `Low`, `Lowest`, or none. The spelling is exact.
+**Priorities.** Each project has an ordered list whose position 0 is highest. New projects start with `Highest`, `High`, `Medium`, `Low`, and `Lowest`. Names are matched case-insensitively and stored with the project's configured spelling. A project may have no priorities; issues can always have no priority.
 
 **Dates.** Start, due, and sprint dates use `YYYY-MM-DD`. A start date may not be after the due date. "Today" is the local calendar date of the machine.
 
@@ -114,8 +114,8 @@ rs-tickets project require <KEY> --type <ISSUE_TYPE> --field <FIELD>...
 rs-tickets project unrequire <KEY> --type <ISSUE_TYPE> --field <FIELD>...
 ```
 
-- `create` installs the default issue types, aliases, and statuses described in [Concepts](#concepts). It fails if the key is already a project or a former project key.
-- `show` prints issue types, statuses, transitions, and required fields. `list` prints every project with its next sequence number.
+- `create` installs the default issue types, aliases, statuses, and priorities described in [Concepts](#concepts). It fails if the key is already a project or a former project key.
+- `show` prints issue types, statuses, priorities, transitions, and required fields. `list` prints every project with its next sequence number.
 - `rename` without `--yes` only prints the number of affected issues, sprints, comments, labels, links, and events, exits with status 1, and changes nothing. With `--yes` it renames `DEMO-n` to `SITE-n` without changing the numbers and keeps the old keys as aliases. `--name` also changes the display name.
 - `type add` adds an issue type. Without `--position` it is placed after the existing types. `type rename` keeps the former name as an alias, so `--type Task` keeps working after `Task` is renamed to `TASK`.
 - `require` and `unrequire` change required fields. `--field` may be repeated or given several values.
@@ -151,6 +151,26 @@ rs-tickets status add DEMO "In Review" --category indeterminate
 rs-tickets status add DEMO Today --category indeterminate --pinned
 rs-tickets status unpin DEMO Today
 rs-tickets status remove DEMO "In Review"
+```
+
+## priority
+
+List and edit a project's ordered priority names.
+
+```text
+rs-tickets priority list <KEY>
+rs-tickets priority add <KEY> <NAME> [--position <N>]
+rs-tickets priority move <KEY> <NAME> <POSITION>
+rs-tickets priority remove <KEY> <NAME> [--clear]
+```
+
+Position 0 is highest. `add` puts a new name at the lowest position unless `--position` is given; `move` renumbers the list around the requested position. `remove` is refused while any issue, including an archived issue, or recurring template uses the name and reports both counts. `--clear` clears those values and removes the name in one operation, so one `undo` restores the list and every value. Removing the last name is allowed. All changes are recorded in the operation log and can be undone. A project that predates the operation log cannot edit its priorities.
+
+```sh
+rs-tickets priority add DEMO "Must do" --position 0
+rs-tickets priority move DEMO "Must do" 1
+rs-tickets priority remove DEMO Medium --clear
+rs-tickets priority list DEMO --json
 ```
 
 ## workflow
@@ -354,7 +374,7 @@ rs-tickets view rename --project <PROJECT> <OLD> <NEW>
 rs-tickets view delete --project <PROJECT> <NAME> [--yes]
 ```
 
-`save` creates a version-1 definition whose filter is empty and whose query is `--jql`. Sort keys are `due`, `start`, `priority`, `status`, `issuetype`, `updated`, `created`, `key`, and `summary`; omitting the direction uses the TUI default for that key. Saving over an existing name requires `--yes`. `delete` without `--yes` prints the definition that would be deleted and changes nothing. Save, overwrite, rename, and delete are each one undoable operation and record `--actor`. If a saved type or status name no longer exists, it is omitted with a warning; former issue-type names resolve through type aliases.
+`save` creates a version-1 definition whose filter is empty and whose query is `--jql`. Sort keys are `due`, `start`, `priority`, `status`, `issuetype`, `updated`, `created`, `key`, and `summary`; omitting the direction uses the TUI default for that key. Saving over an existing name requires `--yes`. `delete` without `--yes` prints the definition that would be deleted and changes nothing. Save, overwrite, rename, and delete are each one undoable operation and record `--actor`. If a saved type, status, or priority name no longer exists, it is omitted with a warning; former issue-type names resolve through type aliases, and priority names resolve case-insensitively to the project's configured spelling.
 
 ```sh
 rs-tickets view save --project DEMO "Urgent backlog" --jql 'priority in (Highest, High)' --sort priority:desc --backlog

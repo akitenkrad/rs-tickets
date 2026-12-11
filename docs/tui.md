@@ -109,7 +109,7 @@ The list shows the query result as a tree: epics, then their tasks, then subtask
 **Filter (`f`).** Narrows the list without changing the query. The fields are:
 
 - **Type**: offers only the project's hierarchy-1 types (for example `Epic`, or also `THEME` if you added it). Selecting one keeps the top-level issues of that type and everything under them. Issues under another top-level type, and issues without a top-level ancestor, are excluded.
-- **Status**, **Priority** (including "None"), and **Labels**: keep issues with any of the selected values.
+- **Status**, **Priority** (including "None"), and **Labels**: keep issues with any of the selected values. Priority candidates come from the current projects; the all-ledgers view uses their stable union.
 - **Due**: All, Overdue (and not done), Within 7 days, or No due date.
 - **Text**: a substring of the key or the summary.
 
@@ -126,7 +126,7 @@ In the Labels field, typing narrows the candidates; `↓` moves from the typed t
 
 Filters are kept separately from the query, so changing the query or toggling the backlog or completed issues does not clear them. When a filter is applied, branches are opened so that the matching issues are visible.
 
-**Sort (`o`).** Choose Due, Start, Priority, Status, Type, Updated, Created, Key, or Summary, or "Reset to default". `↑` `↓` select, `Tab` or `r` reverses the direction, and `Enter` applies; choosing the active field again reverses it. Sorting applies separately among siblings at every level of the tree, with due date, priority, and creation time as tie-breakers. "Reset to default" returns to the `ORDER BY` of the query, or to key order when there is none.
+**Sort (`o`).** Choose Due, Start, Priority, Status, Type, Updated, Created, Key, or Summary, or "Reset to default". `↑` `↓` select, `Tab` or `r` reverses the direction, and `Enter` applies; choosing the active field again reverses it. Priority order uses each issue's position in its project's list. Sorting applies separately among siblings at every level of the tree, with due date, priority, and creation time as tie-breakers. "Reset to default" returns to the `ORDER BY` of the query, or to key order when there is none.
 
 **Saved views (`v`, `V`).** `V` prompts for a name and saves the query, filter, sort key and direction, completed toggle, and backlog toggle in the database for the current project. If an active view exists, its name is prefilled; an existing name requires `y` before it is overwritten. `v` lists the project's views with short summaries. Select with `↑` `↓` (`g` / `G` for the first / last) and apply with `Enter`; `r` prompts for a new name, and `d` asks for `y`/`n` confirmation before deletion. `Esc` closes any view dialog. Save, overwrite, rename, and delete can each be undone with `u`.
 
@@ -169,12 +169,14 @@ The header shows `View: <name>` beside the Query/Filter/Sort lines while the rec
 |---|---|
 | Summary | Text; must not be empty |
 | Type | Choice among the project's types; only a type at the same hierarchy level is accepted |
-| Priority | Choice: Highest, High, Medium, Low, Lowest, or None |
+| Priority | Choice among the issue project's configured priorities, or None |
 | Points | A number of zero or more; empty clears it |
 | Labels | Space-separated labels |
 | Parent | Picker of candidate parents (not available for epics) |
 
 `↑` `↓` (or `k` `j`) select a field and `Enter` opens its editor. In a text field, type and press `Enter` to save; in a choice, use `↑` `↓` and `Enter`. The parent picker filters the candidates by key or summary as you type, `Tab` switches between unfinished candidates only and candidates including completed ones, `Enter` saves, and `Esc` returns to the field list. "No parent" is offered where the hierarchy allows it. `Esc` on the field list closes the window. Each save is a separate write with optimistic locking; if the issue was changed elsewhere, the window closes and the issue is reloaded.
+
+Priority names are displayed as configured in the issue list, details, WBS, sprint, planning, calendar, and properties window. Columns use Unicode display width and truncate long names when the terminal is narrow.
 
 ## Sprint screen
 

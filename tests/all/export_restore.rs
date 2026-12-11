@@ -66,7 +66,7 @@ fn export_restore_export_is_byte_identical_and_preserves_real_values() {
 
     let report = json(&run(&source, &["export", "--format", "jsonl", "--out", first.to_str().unwrap()]));
     assert_eq!(report["schema"], "rs-tickets.export/v1");
-    assert_eq!(report["schema_version"], 6);
+    assert_eq!(report["schema_version"], 7);
     assert_eq!(report["tables"]["issues"], 2);
     let issues = fs::read_to_string(first.join("issues.jsonl")).unwrap();
     assert!(
@@ -161,7 +161,7 @@ fn restore_accepts_a_v1_export_without_alias_tables() {
     fs::write(&manifest_path, format!("{}\n", serde_json::to_string(&manifest).unwrap())).unwrap();
 
     let report = json(&run(&restored, &["restore", export.to_str().unwrap()]));
-    assert_eq!(report["schema_version"], 6);
+    assert_eq!(report["schema_version"], 7);
     assert_eq!(json(&run(&restored, &["show", "DEMO-1"]))["summary"], "From v1");
     let connection = Connection::open(restored).unwrap();
     assert_eq!(

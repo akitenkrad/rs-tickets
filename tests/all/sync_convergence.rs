@@ -85,10 +85,11 @@ fn sprint_project(index: u8) -> EntityUid {
 
 const STATUSES: [&str; 4] = ["Open", "Doing", "Done", "Review"];
 const ISSUE_TYPES: [&str; 3] = ["Task", "Bug", "Chore"];
+const PRIORITIES: [&str; 3] = ["必ずやる", "できればやる", "Later"];
 
 /// The status and type lists of a `project.set`: some lists drop or rename (`Review` for `Doing`,
 /// `Chore` for `Bug`) names that issues may be using (07 §3.2).
-fn project_lists(value: u16) -> (serde_json::Value, serde_json::Value) {
+fn project_lists(value: u16) -> (serde_json::Value, serde_json::Value, serde_json::Value) {
     let status = |name: &str, category: &str| json!({"name": name, "category": category});
     let statuses = match value % 4 {
         0 => json!([status("Open", "new"), status("Doing", "indeterminate"), status("Done", "done")]),
@@ -102,7 +103,12 @@ fn project_lists(value: u16) -> (serde_json::Value, serde_json::Value) {
         1 => json!([kind("Task", 0), kind("Chore", 0)]),
         _ => json!([kind("Bug", 1), kind("Task", 0), kind("Chore", -1)]),
     };
-    (statuses, issue_types)
+    let priorities = match (value / 12) % 3 {
+        0 => json!([{"name": PRIORITIES[0]}, {"name": PRIORITIES[1]}]),
+        1 => json!([{"name": PRIORITIES[0]}, {"name": PRIORITIES[2]}]),
+        _ => json!([{"name": PRIORITIES[2]}, {"name": PRIORITIES[1]}]),
+    };
+    (statuses, issue_types, priorities)
 }
 
 fn label(index: u8) -> String {
@@ -665,7 +671,7 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
             },
         ),
         ActionSpec::ProjectSet { project: index, value } => {
-            let (statuses, issue_types) = project_lists(value);
+            let (statuses, issue_types, priorities) = project_lists(value);
             (
                 project(index),
                 Operation::ProjectSet {
@@ -673,6 +679,7 @@ fn build_operation(state: &State, spec: &ActionSpec) -> (EntityUid, Operation) {
                         ("key".to_owned(), json!(project_key(index))),
                         ("name".to_owned(), json!(format!("Project-{value}"))),
                         ("statuses".to_owned(), statuses),
+                        ("priorities".to_owned(), priorities),
                         ("issue_types".to_owned(), issue_types),
                     ]),
                 },
@@ -694,7 +701,7 @@ fn issue_field(state: &State, index: u8, field: u8, value: u16) -> (String, serd
             if value.is_multiple_of(3) {
                 json!(null)
             } else {
-                json!(["High", "Low"][usize::from(value % 2)])
+                json!(PRIORITIES[usize::from(value % 3)])
             },
         ),
         4 => ("start_date", if value.is_multiple_of(3) { json!(null) } else { day(value) }),
@@ -743,7 +750,7 @@ fn recur_definition(value: u16, parent: u8) -> serde_json::Value {
         "summary_template": "R {n}",
         "issue_type": ISSUE_TYPES[usize::from(value % 3)],
         "parent": (parent.is_multiple_of(2)).then(|| issue(parent / 2).to_string()),
-        "priority": null,
+        "priority": (!value.is_multiple_of(3)).then(|| PRIORITIES[usize::from(value % 3)]),
         "labels": [],
         "description_template": "",
         "story_points": null,

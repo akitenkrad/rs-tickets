@@ -531,6 +531,17 @@ fn convert_mode(store: &mut Store, options: &ConvertOptions, dry_run: bool) -> A
             params![options.project, name, category, position],
         )?;
     }
+    let priority_count: i64 = transaction.query_row("SELECT COUNT(*) FROM priorities WHERE project_key=?1", [&options.project], |row| {
+        row.get(0)
+    })?;
+    if priority_count == 0 {
+        for (position, name) in ["Highest", "High", "Medium", "Low", "Lowest"].iter().enumerate() {
+            transaction.execute(
+                "INSERT INTO priorities(project_key,name,position) VALUES (?1,?2,?3)",
+                params![options.project, name, position as i64],
+            )?;
+        }
+    }
 
     let known_keys = raw_keys.clone();
     for issue in &issues {
@@ -723,10 +734,36 @@ fn import_issue(
         parent = None;
     }
     let priority_name = fields.pointer("/priority/name").and_then(Value::as_str);
-    let priority = priority_name.filter(|value| matches!(*value, "Highest" | "High" | "Medium" | "Low" | "Lowest"));
-    if let Some(value) = priority_name.filter(|_| priority.is_none()) {
-        report.unmapped_priorities.push(format!("{key}: {value}"));
-    }
+    let priority = match priority_name {
+        Some(value) => {
+            let existing = transaction
+                .query_row(
+                    "SELECT name FROM priorities WHERE project_key=?1 AND name=?2 COLLATE NOCASE",
+                    params![options.project, value],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            match existing {
+                Some(canonical) => Some(canonical),
+                None => {
+                    let position: i64 = transaction.query_row(
+                        "SELECT COALESCE(MAX(position)+1,0) FROM priorities WHERE project_key=?1",
+                        [&options.project],
+                        |row| row.get(0),
+                    )?;
+                    transaction.execute(
+                        "INSERT INTO priorities(project_key,name,position) VALUES (?1,?2,?3)",
+                        params![options.project, value, position],
+                    )?;
+                    report
+                        .unmapped_priorities
+                        .push(format!("{key}: {value} (appended to project priorities)"));
+                    Some(value.to_owned())
+                }
+            }
+        }
+        None => None,
+    };
     let created = timestamp(fields.get("created").and_then(Value::as_str))?;
     let resolved = optional_timestamp(fields.get("resolutiondate").and_then(Value::as_str))?;
     let summary = fields.get("summary").and_then(Value::as_str).unwrap_or("(untitled)");
