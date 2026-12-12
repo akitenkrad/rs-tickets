@@ -501,7 +501,7 @@ fn wbs_sprint_source_survives_refresh_and_date_edit_reload() {
     app.handle_key(Key::Char('r')).unwrap();
     assert!(render(&app).contains("WBS · スプリント: Week-48"));
 
-    app.handle_key(Key::Char('d')).unwrap();
+    super::support::tui_command(&mut app, "dates");
     for character in "2026-11-24".chars() {
         app.handle_key(Key::Char(character)).unwrap();
     }
@@ -711,7 +711,7 @@ fn wbs_date_edit_writes_through_store_with_tui_actor() {
     let (_temp, db, mut app) = fixture();
     app.handle_key(Key::Char('4')).unwrap();
     app.handle_key(Key::Down).unwrap();
-    app.handle_key(Key::Char('d')).unwrap();
+    super::support::tui_command(&mut app, "dates");
     for _ in 0..10 {
         app.handle_key(Key::Backspace).unwrap();
     }
@@ -957,7 +957,7 @@ fn wbs_detail_and_date_edit_target_the_selected_visible_row_after_a_fold() {
     let detail = render(&app);
     assert!(detail.contains("MYTASK-5 · Task Two"), "{detail}");
     app.handle_key(Key::Char('h')).unwrap();
-    app.handle_key(Key::Char('d')).unwrap();
+    super::support::tui_command(&mut app, "dates");
     for character in "2026-12-03".chars() {
         app.handle_key(Key::Char(character)).unwrap();
     }
@@ -1049,7 +1049,7 @@ impl rs_tickets::tui::editor::Editor for FixedEditor {
 #[test]
 fn detail_opened_from_wbs_edits_and_comments_on_the_shown_issue() {
     let (_temp, db, _app) = fixture();
-    for (key, editor_text) in [('c', "架空のコメント"), ('e', "架空の説明")] {
+    for (command, editor_text) in [("comment", "架空のコメント"), ("edit", "架空の説明")] {
         let mut app = App::open_with_editor(
             &db,
             Some("project = MYTASK".into()),
@@ -1062,7 +1062,7 @@ fn detail_opened_from_wbs_edits_and_comments_on_the_shown_issue() {
         app.handle_key(Key::Char('4')).unwrap();
         app.handle_key(Key::Down).unwrap();
         app.handle_key(Key::Enter).unwrap();
-        app.handle_key(Key::Char(key)).unwrap();
+        super::support::tui_command(&mut app, command);
     }
     let store = Store::open(&db).unwrap();
     let task = store.issue("MYTASK-2", true, true).unwrap();

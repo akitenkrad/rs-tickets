@@ -120,7 +120,7 @@ fn the_ledger_choice_switches_the_ledger_shown() {
     assert_eq!(app.visible_keys(), ["TASK-1"]);
     assert_eq!(app.selected_summary(), Some("personal one"));
 
-    app.handle_key(Key::Char('L')).unwrap();
+    super::support::tui_command(&mut app, "store");
     let choice = screen(&app, 100, 30);
     assert!(choice.contains("personal (default) *"), "{choice}");
     assert!(choice.contains("All ledgers"), "{choice}");
@@ -131,7 +131,7 @@ fn the_ledger_choice_switches_the_ledger_shown() {
     assert_eq!(app.visible_keys(), ["TASK-1"]);
     assert_eq!(app.selected_summary(), Some("work one"));
 
-    app.handle_key(Key::Char('L')).unwrap();
+    super::support::tui_command(&mut app, "store");
     app.handle_key(Key::Up).unwrap();
     app.handle_key(Key::Enter).unwrap();
     assert_eq!(app.current_store(), Some("personal"));
@@ -142,7 +142,7 @@ fn the_ledger_choice_switches_the_ledger_shown() {
 fn the_view_of_every_ledger_names_keys_with_their_ledger_and_is_left_again() {
     let (_remote, machine) = two_ledgers(None);
     let (mut app, _launches) = open(&machine, "personal");
-    app.handle_key(Key::Char('A')).unwrap();
+    super::support::tui_command(&mut app, "store all");
     assert!(app.is_all_stores());
     assert_eq!(app.visible_keys(), ["personal:TASK-1", "work:TASK-1"]);
     let shown = screen(&app, 110, 30);
@@ -150,10 +150,10 @@ fn the_view_of_every_ledger_names_keys_with_their_ledger_and_is_left_again() {
     assert!(shown.contains("All ledgers: personal, work"), "{shown}");
 
     // The choice offers the view of every ledger too.
-    app.handle_key(Key::Char('A')).unwrap();
+    super::support::tui_command(&mut app, "store all");
     assert!(!app.is_all_stores());
     assert_eq!(app.visible_keys(), ["TASK-1"]);
-    app.handle_key(Key::Char('L')).unwrap();
+    super::support::tui_command(&mut app, "store");
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Enter).unwrap();
@@ -161,7 +161,7 @@ fn the_view_of_every_ledger_names_keys_with_their_ledger_and_is_left_again() {
     assert_eq!(app.visible_keys(), ["personal:TASK-1", "work:TASK-1"]);
 
     // What only makes sense for one ledger is refused there.
-    app.handle_key(Key::Char('n')).unwrap();
+    super::support::tui_command(&mut app, "create");
     assert!(app.status_message().unwrap().contains("every ledger"), "{:?}", app.status_message());
 }
 
@@ -173,7 +173,7 @@ fn an_edit_in_the_view_of_every_ledger_writes_to_the_ledger_of_the_issue_commits
     let personal_commits = machine.commits("personal");
     launches.borrow_mut().clear();
 
-    app.handle_key(Key::Char('A')).unwrap();
+    super::support::tui_command(&mut app, "store all");
     app.handle_key(Key::Down).unwrap();
     assert_eq!(app.selected_key(), Some("work:TASK-1"));
     // Its details are work's issue.
@@ -182,7 +182,7 @@ fn an_edit_in_the_view_of_every_ledger_writes_to_the_ledger_of_the_issue_commits
     assert!(screen(&app, 110, 30).contains("work one"));
     app.handle_key(Key::Esc).unwrap();
 
-    app.handle_key(Key::Char('s')).unwrap();
+    super::support::tui_command(&mut app, "transition");
     app.handle_key(Key::Enter).unwrap();
     assert_ne!(status_of(&machine, "work", "TASK-1"), "To Do");
     assert_eq!(status_of(&machine, "personal", "TASK-1"), "To Do");
@@ -205,7 +205,7 @@ fn a_write_in_the_tui_commits_like_the_command_line() {
     let (_remote, machine) = two_ledgers(None);
     let (mut app, launches) = open(&machine, "work");
     let before = machine.commits("work");
-    app.handle_key(Key::Char('s')).unwrap();
+    super::support::tui_command(&mut app, "transition");
     app.handle_key(Key::Enter).unwrap();
     assert_eq!(machine.commits("work"), before + 1, "the TUI's write was not committed");
     assert!(machine.git_text("work", &["status", "--porcelain"]).is_empty());
@@ -224,7 +224,7 @@ fn the_status_line_shows_unpushed_commits_and_a_failing_sync() {
     assert!(!line.contains("failing"), "{line}");
     assert!(screen(&app, 110, 30).contains("[personal] · unpushed 2"));
 
-    app.handle_key(Key::Char('s')).unwrap();
+    super::support::tui_command(&mut app, "transition");
     app.handle_key(Key::Enter).unwrap();
     assert!(app.sync_status_line().unwrap().contains("unpushed 3"), "{:?}", app.sync_status_line());
 
@@ -292,14 +292,14 @@ fn ledger_keys_do_nothing_but_say_so_for_a_single_file() {
     let mut app = App::open_with_editor(&db, None, GraphicsPreference::Off, Lang::En, Box::new(NoopEditor)).unwrap();
     assert_eq!(app.current_store(), None);
     assert_eq!(app.sync_status_line(), None);
-    for key in ['L', 'A'] {
-        app.handle_key(Key::Char(key)).unwrap();
+    for command in ["store", "store all"] {
+        super::support::tui_command(&mut app, command);
         assert!(!app.is_all_stores());
         assert!(app.status_message().unwrap().contains("single file"), "{:?}", app.status_message());
     }
     app.handle_key(Key::Char('?')).unwrap();
     let help = screen(&app, 110, 32);
-    assert!(help.contains("L ledger  A all ledgers"), "{help}");
+    assert!(help.contains(":store <name>") && help.contains(":store all"), "{help}");
 }
 
 /// A single file where two future sprints share number 1: `keeper` claimed it first, `loser`

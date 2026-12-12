@@ -84,14 +84,14 @@ fn type_text(app: &mut App, text: &str) {
 #[test]
 fn status_dates_and_creation_write_as_tui_and_update_snapshot() {
     let (_temp, db, mut app) = app_with_script("printf '%s' 'edited' > \"$1\"");
-    app.handle_key(Key::Char('s')).unwrap();
+    super::support::tui_command(&mut app, "transition");
     app.handle_key(Key::Enter).unwrap();
-    app.handle_key(Key::Char('d')).unwrap();
+    super::support::tui_command(&mut app, "dates");
     type_text(&mut app, "2026-12-01");
     app.handle_key(Key::Tab).unwrap();
     type_text(&mut app, "2026-12-05");
     app.handle_key(Key::Enter).unwrap();
-    app.handle_key(Key::Char('n')).unwrap();
+    super::support::tui_command(&mut app, "create");
     type_text(&mut app, "Created in TUI");
     app.handle_key(Key::Enter).unwrap();
     app.handle_key(Key::Char('y')).unwrap();
@@ -127,7 +127,7 @@ fn u_is_unbound_and_preserves_the_selected_issue() {
 #[test]
 fn date_dialog_rejects_start_after_due_without_writing() {
     let (_temp, db, mut app) = app_with_script("exit 0");
-    app.handle_key(Key::Char('d')).unwrap();
+    super::support::tui_command(&mut app, "dates");
     type_text(&mut app, "2026-12-10");
     app.handle_key(Key::Tab).unwrap();
     type_text(&mut app, "2026-12-01");
@@ -140,7 +140,7 @@ fn date_dialog_rejects_start_after_due_without_writing() {
 #[test]
 fn japanese_date_error_is_localized() {
     let (_temp, _db, mut app) = app_with_script_in_language("exit 0", Lang::Ja);
-    app.handle_key(Key::Char('d')).unwrap();
+    super::support::tui_command(&mut app, "dates");
     type_text(&mut app, "2026-12-10");
     app.handle_key(Key::Tab).unwrap();
     type_text(&mut app, "2026-12-01");
@@ -152,12 +152,12 @@ fn japanese_date_error_is_localized() {
 fn description_and_comment_use_editor_arguments_remove_temp_files_and_record_tui_actor() {
     let (temp, db, mut app) = app_with_script("test \"$1\" = --wait && shift; printf '%s' 'from editor' > \"$1\"");
     app.handle_key(Key::Enter).unwrap();
-    app.handle_key(Key::Char('s')).unwrap();
+    super::support::tui_command(&mut app, "transition");
     app.handle_key(Key::Esc).unwrap();
-    app.handle_key(Key::Char('d')).unwrap();
+    super::support::tui_command(&mut app, "dates");
     app.handle_key(Key::Esc).unwrap();
-    app.handle_key(Key::Char('e')).unwrap();
-    app.handle_key(Key::Char('c')).unwrap();
+    super::support::tui_command(&mut app, "edit");
+    super::support::tui_command(&mut app, "comment");
     let issue = Store::open(&db).unwrap().issue("MYTASK-1", true, true).unwrap();
     assert_eq!(issue.description, "from editor");
     assert_eq!(issue.comments.unwrap()[0].body, "from editor");
@@ -180,14 +180,14 @@ fn description_and_comment_use_editor_arguments_remove_temp_files_and_record_tui
 fn unchanged_editor_content_does_not_write() {
     let (_temp, db, mut app) = app_with_script("exit 0");
     app.handle_key(Key::Enter).unwrap();
-    app.handle_key(Key::Char('e')).unwrap();
+    super::support::tui_command(&mut app, "edit");
     assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().version, 1);
 }
 
 #[test]
 fn optimistic_conflict_reports_reload_message_and_refreshes_issue() {
     let (_temp, db, mut app) = app_with_script("exit 0");
-    app.handle_key(Key::Char('s')).unwrap();
+    super::support::tui_command(&mut app, "transition");
     let mut outside = Store::open(&db).unwrap();
     outside
         .edit_issue(

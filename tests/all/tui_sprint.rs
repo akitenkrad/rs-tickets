@@ -193,7 +193,7 @@ fn sprint_delete_modal_shows_count_and_y_deletes_then_selects_the_first_future_s
 
     app.handle_key(Key::Char('r')).unwrap();
     app.handle_key(Key::Char('2')).unwrap();
-    app.handle_key(Key::Char('D')).unwrap();
+    super::support::tui_command(&mut app, "sprint delete");
     let confirmation = render(&app, 110, 30);
     assert!(confirmation.contains("スプリントの削除"), "{confirmation}");
     assert!(
@@ -224,7 +224,7 @@ fn sprint_delete_modal_n_and_escape_cancel_without_writing() {
         let (_temp, db, mut app, id) = fixture(Lang::En);
         app.handle_key(Key::Char('2')).unwrap();
         let before = Store::open(&db).unwrap().revision().unwrap();
-        app.handle_key(Key::Char('D')).unwrap();
+        super::support::tui_command(&mut app, "sprint delete");
         app.handle_key(Key::Char('x')).unwrap();
         assert!(render(&app, 110, 30).contains("Delete sprint"));
         app.handle_key(cancel).unwrap();
@@ -249,7 +249,7 @@ fn closed_sprint_delete_is_rejected_in_the_status_line_without_a_modal() {
     app.handle_key(Key::Enter).unwrap();
     assert_eq!(app.selected_sprint_id(), Some(closed));
 
-    app.handle_key(Key::Char('D')).unwrap();
+    super::support::tui_command(&mut app, "sprint delete");
     assert_eq!(app.status_message(), Some("終了したスプリントは削除できません"));
     let screen = render(&app, 110, 30);
     assert!(!screen.contains("スプリントの削除"), "{screen}");
@@ -265,7 +265,7 @@ fn deleting_the_wbs_sprint_target_falls_back_to_the_issue_source() {
     assert!(render(&app, 110, 30).contains("WBS · Sprint: Week-49"));
 
     app.handle_key(Key::Char('2')).unwrap();
-    app.handle_key(Key::Char('D')).unwrap();
+    super::support::tui_command(&mut app, "sprint delete");
     app.handle_key(Key::Char('y')).unwrap();
     assert_eq!(app.selected_sprint_id(), None);
     assert!(Store::open(&db).unwrap().sprint(id, false).is_err());
@@ -347,19 +347,19 @@ fn sprint_image_axis_keeps_narrow_date_labels_whole() {
 fn sprint_create_start_complete_and_membership_use_tui_actor_and_snapshot() {
     let (temp, db, mut app, id) = fixture(Lang::En);
     app.handle_key(Key::Char('2')).unwrap();
-    app.handle_key(Key::Char('N')).unwrap();
+    super::support::tui_command(&mut app, "sprint new");
     app.handle_key(Key::Enter).unwrap();
     assert_eq!(Store::open(&db).unwrap().sprints("MYTASK", &[]).unwrap().sprints.len(), 2);
 
     app.handle_key(Key::Char('[')).unwrap();
-    app.handle_key(Key::Char('S')).unwrap();
+    super::support::tui_command(&mut app, "sprint start");
     assert_eq!(Store::open(&db).unwrap().sprint(id, false).unwrap().sprint.state, "active");
 
-    app.handle_key(Key::Char('m')).unwrap();
+    super::support::tui_command(&mut app, "sprint move");
     app.handle_key(Key::Enter).unwrap();
     assert!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().sprint.is_none());
 
-    app.handle_key(Key::Char('C')).unwrap();
+    super::support::tui_command(&mut app, "sprint complete");
     app.handle_key(Key::Enter).unwrap();
     assert_eq!(Store::open(&db).unwrap().sprint(id, false).unwrap().sprint.state, "closed");
     assert!(temp.path().join("snapshot.json").exists());
@@ -378,7 +378,7 @@ fn sprint_brackets_switch_cards_and_o_cycles_sorting() {
     let (_temp, _db, mut app, id) = fixture(Lang::En);
     app.handle_key(Key::Char('2')).unwrap();
     assert_eq!(app.selected_sprint_id(), Some(id));
-    app.handle_key(Key::Char('N')).unwrap();
+    super::support::tui_command(&mut app, "sprint new");
     app.handle_key(Key::Enter).unwrap();
     let created = app.selected_sprint_id();
     assert_ne!(created, Some(id));
@@ -705,7 +705,7 @@ fn move_targets_exclude_closed_sprints_while_viewing_one_from_search() {
     app.handle_key(Key::Enter).unwrap();
     assert_eq!(app.selected_sprint_id(), Some(closed));
     app.handle_key(Key::Char('x')).unwrap();
-    app.handle_key(Key::Char('m')).unwrap();
+    super::support::tui_command(&mut app, "sprint move");
     let choices = render(&app, 110, 30);
     assert!(choices.contains("Future Target"), "{choices}");
     assert_eq!(choices.matches("Closed Source").count(), 1, "{choices}");
@@ -729,7 +729,7 @@ fn new_sprint_defaults_to_iso_week_name_and_seven_days_from_today() {
 fn new_sprint_modal_is_prefilled_and_goal_is_empty() {
     let (_temp, db, mut app, _id) = fixture(Lang::En);
     app.handle_key(Key::Char('2')).unwrap();
-    app.handle_key(Key::Char('N')).unwrap();
+    super::support::tui_command(&mut app, "sprint new");
     app.handle_key(Key::Enter).unwrap();
     let today = rs_tickets::clock::today().unwrap();
     let (name, start, end) = rs_tickets::tui::app::default_sprint_fields(today);
@@ -749,7 +749,7 @@ fn completing_a_sprint_by_default_creates_the_next_week_and_carries_open_issues(
     }
     app.handle_key(Key::Char('r')).unwrap();
     app.handle_key(Key::Char('2')).unwrap();
-    app.handle_key(Key::Char('C')).unwrap();
+    super::support::tui_command(&mut app, "sprint complete");
     // The first choice names the new sprint and its dates: the day after 2026-12-07, for seven days.
     let screen = render(&app, 140, 40);
     assert!(
@@ -803,7 +803,7 @@ fn completing_into_a_new_sprint_leaves_done_issues_behind() {
 fn e_edits_name_dates_and_goal_of_the_selected_sprint() {
     let (_temp, db, mut app, id) = fixture(Lang::Ja);
     app.handle_key(Key::Char('2')).unwrap();
-    app.handle_key(Key::Char('E')).unwrap();
+    super::support::tui_command(&mut app, "sprint edit");
     let screen = render(&app, 120, 30);
     assert!(screen.contains("スプリントの編集"), "{screen}");
     assert!(
@@ -852,7 +852,7 @@ fn e_edits_name_dates_and_goal_of_the_selected_sprint() {
 fn sprint_edit_keeps_the_window_open_on_bad_input_and_esc_changes_nothing() {
     let (_temp, db, mut app, id) = fixture(Lang::En);
     app.handle_key(Key::Char('2')).unwrap();
-    app.handle_key(Key::Char('E')).unwrap();
+    super::support::tui_command(&mut app, "sprint edit");
     // End before start is refused; the window stays open with what was typed.
     app.handle_key(Key::Tab).unwrap();
     app.handle_key(Key::Tab).unwrap();
@@ -870,7 +870,7 @@ fn sprint_edit_keeps_the_window_open_on_bad_input_and_esc_changes_nothing() {
     assert_eq!(sprint.end.as_deref(), Some("2026-12-07"));
 
     // An empty name is refused too.
-    app.handle_key(Key::Char('E')).unwrap();
+    super::support::tui_command(&mut app, "sprint edit");
     for _ in "Week-49".chars() {
         app.handle_key(Key::Backspace).unwrap();
     }
@@ -895,7 +895,7 @@ fn closed_sprints_cannot_be_edited_from_the_tui() {
         app.handle_key(Key::Char(character)).unwrap();
     }
     app.handle_key(Key::Enter).unwrap();
-    app.handle_key(Key::Char('E')).unwrap();
+    super::support::tui_command(&mut app, "sprint edit");
     let screen = render(&app, 120, 30);
     assert!(!screen.contains("スプリントの編集"), "{screen}");
     assert!(screen.contains("終了したスプリントは編集できません"), "{screen}");

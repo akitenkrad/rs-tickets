@@ -346,7 +346,7 @@ fn tui_creation_keeps_the_task_default_after_type_renames() {
     json(&run(&db, &["project", "type", "rename", "DEMO", "Subtask", "SUBTASK"]));
 
     let mut app = App::open_with_editor(&db, Some("key = DEMO-1".into()), GraphicsPreference::Off, Lang::En, Box::new(NoopEditor)).unwrap();
-    app.handle_key(Key::Char('n')).unwrap();
+    super::support::tui_command(&mut app, "create");
     type_text(&mut app, "Created child");
     app.handle_key(Key::Enter).unwrap();
     app.handle_key(Key::Char('y')).unwrap();

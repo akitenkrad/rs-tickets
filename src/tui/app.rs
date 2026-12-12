@@ -30,6 +30,7 @@ use crate::viz::geometry::{DateSpan, Window, gantt_window, shift_window};
 use crate::viz::progress::ProgressCounts;
 
 use super::calendar::{self, CalendarIssue, CalendarMode};
+use super::command::{self, CommandId, History, ParseError};
 use super::editor::{CrosstermTerminalMode, Editor, EditorCommand, ProcessEditor, command_exists, resolve_editor_command};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -523,7 +524,9 @@ impl CreateField {
 }
 
 pub(crate) enum Modal {
-    Help,
+    Help {
+        command: Option<CommandId>,
+    },
     /// The ledgers to show, and (`None`) every ledger at once.
     LedgerChoice {
         options: Vec<Option<String>>,
@@ -754,6 +757,12 @@ pub(crate) enum SprintTarget {
     NewSprint,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CommandLine {
+    pub(crate) input: String,
+    pub(crate) candidates: Vec<command::CompletionCandidate>,
+}
+
 pub struct App {
     store: Store,
     database: PathBuf,
@@ -788,6 +797,8 @@ pub struct App {
     /// The query and Backlog state before a search on the list, restored by Esc.
     search_previous: Option<(String, Option<String>)>,
     pub(crate) modal: Option<Modal>,
+    command_line: Option<CommandLine>,
+    command_history: History,
     status: Option<String>,
     quit: bool,
     revision: i64,
@@ -951,6 +962,8 @@ impl App {
             page_rows: Cell::new(DEFAULT_PAGE_ROWS),
             search_previous: None,
             modal: None,
+            command_line: None,
+            command_history: History::default(),
             status: loaded_config.tui.invalid_footer.as_deref().map(|value| match lang {
                 Lang::En => format!("Unknown key guide setting {value:?}; using 1 line"),
                 Lang::Ja => format!("案内の設定値 {value:?} は不明です．1 行を使います"),
@@ -1047,21 +1060,18 @@ impl App {
 
     pub fn handle_key(&mut self, key: Key) -> AppResult<()> {
         self.status = None;
+        if self.command_line.is_some() {
+            return self.handle_command_key(key);
+        }
         if self.modal.is_some() {
             return self.handle_modal(key);
         }
         match key {
-            Key::Char('F') => {
-                self.toggle_footer();
+            Key::Char(':') => {
+                self.command_line = Some(CommandLine::default());
+                self.command_history.reset_navigation();
+                self.refresh_command_candidates()?;
                 return Ok(());
-            }
-            Key::Char('L') => {
-                self.open_ledger_choice();
-                return Ok(());
-            }
-            Key::Char('A') => {
-                let on = !self.all_stores;
-                return self.set_all_stores(on);
             }
             Key::Char(character @ '1'..='6') => {
                 if let Some(screen) = Screen::of_number(character) {
@@ -1276,6 +1286,14 @@ impl App {
 
     pub fn status_message(&self) -> Option<&str> {
         self.status.as_deref()
+    }
+
+    pub fn command_text(&self) -> Option<&str> {
+        self.command_line.as_ref().map(|line| line.input.as_str())
+    }
+
+    pub(crate) fn command_line(&self) -> Option<&CommandLine> {
+        self.command_line.as_ref()
     }
 
     pub fn revision(&self) -> i64 {
@@ -1579,10 +1597,486 @@ impl App {
             .unwrap_or_default()
     }
 
+    fn handle_command_key(&mut self, key: Key) -> AppResult<()> {
+        match key {
+            Key::Esc => {
+                self.command_line = None;
+                self.command_history.reset_navigation();
+            }
+            Key::Backspace => {
+                let Some(line) = self.command_line.as_mut() else { return Ok(()) };
+                if line.input.is_empty() {
+                    self.command_line = None;
+                    self.command_history.reset_navigation();
+                } else {
+                    line.input.pop();
+                    self.refresh_command_candidates()?;
+                }
+            }
+            Key::Up => {
+                let draft = self.command_line.as_ref().map_or_else(String::new, |line| line.input.clone());
+                if let Some(value) = self.command_history.older(&draft).map(str::to_owned)
+                    && let Some(line) = self.command_line.as_mut()
+                {
+                    line.input = value;
+                    self.refresh_command_candidates()?;
+                }
+            }
+            Key::Down => {
+                if let Some(value) = self.command_history.newer().map(str::to_owned)
+                    && let Some(line) = self.command_line.as_mut()
+                {
+                    line.input = value;
+                    self.refresh_command_candidates()?;
+                }
+            }
+            Key::Tab => {
+                self.refresh_command_candidates()?;
+                let candidate = self
+                    .command_line
+                    .as_ref()
+                    .and_then(|line| line.candidates.first())
+                    .map(|candidate| candidate.value.clone());
+                if let Some(mut value) = candidate {
+                    if command::spec_named(&value).is_some() {
+                        value.push(' ');
+                    }
+                    if let Some(line) = self.command_line.as_mut() {
+                        line.input = value;
+                    }
+                    self.refresh_command_candidates()?;
+                }
+            }
+            Key::Enter => {
+                let input = self.command_line.take().map_or_else(String::new, |line| line.input);
+                self.command_history.push(&input);
+                if !input.trim().is_empty()
+                    && let Err(error) = self.execute_command_text(&input)
+                {
+                    self.report_error(&error);
+                }
+            }
+            Key::Char(character) => {
+                if let Some(line) = self.command_line.as_mut() {
+                    line.input.push(character);
+                }
+                self.refresh_command_candidates()?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn refresh_command_candidates(&mut self) -> AppResult<()> {
+        let Some(input) = self.command_line.as_ref().map(|line| line.input.clone()) else {
+            return Ok(());
+        };
+        let mut values = command::CompletionValues::default();
+        if let Ok(project) = self.current_project().and_then(|project| self.store.project(&project)) {
+            values.statuses = project.statuses.into_iter().map(|status| status.name).collect();
+            values.issue_types = project.issue_types.into_iter().map(|issue_type| issue_type.name).collect();
+            values.priorities = project.priorities.into_iter().map(|priority| priority.name).collect();
+            values.priorities.push("none".to_owned());
+        }
+        values.ledgers = self.ledger_names().into_iter().map(str::to_owned).collect();
+        values.sprint_numbers = self.sprints.iter().map(|sprint| sprint.id.to_string()).collect();
+        values.settings = ["editor", "footer", "vault-name", "vault-path", "frontmatter-keys"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if let Ok(project) = self.current_project() {
+            values.views = self.store.views(&project)?.into_iter().map(|view| view.name).collect();
+        }
+        let mut issue_keys = BTreeSet::new();
+        issue_keys.extend(self.rows.iter().map(|row| split_row_key(&row.key).1.to_owned()));
+        issue_keys.extend(self.sprint_rows.iter().map(|issue| issue.key.clone()));
+        issue_keys.extend(self.planning_backlog.iter().map(|issue| issue.key.clone()));
+        issue_keys.extend(self.planning_sprint.iter().map(|issue| issue.key.clone()));
+        issue_keys.extend(self.wbs_all_rows.iter().map(|row| row.key.clone()));
+        issue_keys.extend(self.calendar_issues.iter().map(|issue| split_row_key(&issue.key).1.to_owned()));
+        issue_keys.extend(self.detail.iter().map(|issue| issue.key.clone()));
+        values.issue_keys = issue_keys.into_iter().collect();
+
+        let screen = command_screen(self.screen);
+        let candidates = command::complete(&input, &values)
+            .into_iter()
+            .filter(|candidate| command::spec_named(&candidate.value).is_none_or(|spec| spec.screens.contains(&screen)))
+            .collect();
+        if let Some(line) = self.command_line.as_mut() {
+            line.candidates = candidates;
+        }
+        Ok(())
+    }
+
+    fn execute_command_text(&mut self, input: &str) -> AppResult<()> {
+        let parsed = match command::parse(input) {
+            Ok(parsed) => parsed,
+            Err(ParseError::Empty) => return Ok(()),
+            Err(ParseError::UnterminatedQuote) => {
+                self.status = Some(i18n::tui_command_unterminated_quote(self.lang).to_owned());
+                return Ok(());
+            }
+            Err(ParseError::Unknown { name, suggestion }) => {
+                self.status = Some(i18n::tui_command_unknown(self.lang, &name, suggestion));
+                return Ok(());
+            }
+        };
+        let screen = command_screen(self.screen);
+        if !command::COMMANDS
+            .iter()
+            .any(|spec| spec.id == parsed.id && spec.screens.contains(&screen))
+        {
+            self.command_unavailable();
+            return Ok(());
+        }
+        if self.all_stores
+            && matches!(
+                parsed.id,
+                CommandId::Create | CommandId::Filter | CommandId::Sort | CommandId::View | CommandId::ViewSave
+            )
+        {
+            self.not_in_all_stores();
+            return Ok(());
+        }
+        if self.all_stores
+            && self.screen == Screen::List
+            && matches!(
+                parsed.id,
+                CommandId::Transition
+                    | CommandId::Priority
+                    | CommandId::Due
+                    | CommandId::Start
+                    | CommandId::Dates
+                    | CommandId::Prop
+                    | CommandId::SprintAdd
+                    | CommandId::SprintMove
+                    | CommandId::Open
+            )
+        {
+            self.focus_selected_row()?;
+        }
+        if matches!(
+            parsed.id,
+            CommandId::Transition
+                | CommandId::Priority
+                | CommandId::Due
+                | CommandId::Start
+                | CommandId::Dates
+                | CommandId::Prop
+                | CommandId::Points
+                | CommandId::Edit
+                | CommandId::Comment
+                | CommandId::SprintAdd
+                | CommandId::SprintMove
+                | CommandId::Backlog
+                | CommandId::Open
+        ) && self.command_targets().is_empty()
+        {
+            self.command_unavailable();
+            return Ok(());
+        }
+        match parsed.id {
+            CommandId::Create => self.open_create_prefilled(&parsed.args),
+            CommandId::Transition if parsed.args.is_empty() => self.open_status(),
+            CommandId::Transition => {
+                let targets = self.command_targets();
+                if targets.is_empty() {
+                    self.command_unavailable();
+                    return Ok(());
+                }
+                let status = parsed.args.join(" ");
+                let result = targets.into_iter().try_for_each(|(key, version)| {
+                    self.store
+                        .transition_issue_with_descendants(&key, &status, Some(version), "tui")
+                        .map(|_| ())
+                });
+                self.finish_write(result)
+            }
+            CommandId::Priority if parsed.args.is_empty() => self.open_properties(),
+            CommandId::Priority => {
+                let priority = command_optional_value(&parsed.args, self.lang)?;
+                self.edit_command_targets(|version| EditIssueInput {
+                    priority: Some(priority.clone()),
+                    if_version: Some(version),
+                    ..EditIssueInput::default()
+                })
+            }
+            CommandId::Due if parsed.args.is_empty() => self.open_dates(),
+            CommandId::Due => {
+                let due = command_optional_value(&parsed.args, self.lang)?;
+                self.edit_command_targets(|version| EditIssueInput {
+                    due: Some(due.clone()),
+                    if_version: Some(version),
+                    ..EditIssueInput::default()
+                })
+            }
+            CommandId::Start if parsed.args.is_empty() => self.open_dates(),
+            CommandId::Start => {
+                let start = command_optional_value(&parsed.args, self.lang)?;
+                self.edit_command_targets(|version| EditIssueInput {
+                    start: Some(start.clone()),
+                    if_version: Some(version),
+                    ..EditIssueInput::default()
+                })
+            }
+            CommandId::Dates => self.open_dates(),
+            CommandId::Prop => self.open_properties(),
+            CommandId::Points if parsed.args.is_empty() => {
+                self.open_planning_points();
+                Ok(())
+            }
+            CommandId::Points => {
+                let points = command_points(&parsed.args, self.lang)?;
+                self.edit_command_targets(|version| EditIssueInput {
+                    points: Some(points),
+                    if_version: Some(version),
+                    ..EditIssueInput::default()
+                })
+            }
+            CommandId::Edit => self.edit_description(),
+            CommandId::Comment => self.add_comment(),
+            CommandId::SprintAdd if parsed.args.is_empty() && self.screen == Screen::Planning => self.move_planning_to_sprint(),
+            CommandId::SprintAdd if parsed.args.is_empty() && self.screen == Screen::Sprint => {
+                self.open_sprint_move();
+                Ok(())
+            }
+            CommandId::SprintAdd if parsed.args.is_empty() => self.open_issue_sprint_move(),
+            CommandId::SprintAdd => self.command_sprint_add(&parsed.args),
+            CommandId::SprintMove if self.screen == Screen::Sprint => {
+                self.open_sprint_move();
+                Ok(())
+            }
+            CommandId::SprintMove => self.open_issue_sprint_move(),
+            CommandId::Backlog => self.move_planning_to_backlog(),
+            CommandId::SprintNew => {
+                let (name, start, end) = default_sprint_fields(crate::clock::today()?);
+                self.modal = Some(Modal::SprintCreate {
+                    editing: None,
+                    name,
+                    start,
+                    end,
+                    goal: String::new(),
+                    field: SprintCreateField::Name,
+                });
+                Ok(())
+            }
+            CommandId::SprintEdit => {
+                self.open_sprint_edit();
+                Ok(())
+            }
+            CommandId::SprintStart => {
+                let Some(row) = self.selected_sprint_row else {
+                    self.command_unavailable();
+                    return Ok(());
+                };
+                let result = self.store.start_sprint_at(SprintAt::Row(row), "tui");
+                self.finish_write(result.map(|_| ()))
+            }
+            CommandId::SprintComplete => {
+                self.open_sprint_complete();
+                Ok(())
+            }
+            CommandId::SprintDelete => self.open_sprint_delete(),
+            CommandId::Store if parsed.args.is_empty() => {
+                self.open_ledger_choice();
+                Ok(())
+            }
+            CommandId::Store => self.switch_ledger(&one_argument(&parsed.args, self.lang)?),
+            CommandId::StoreAll => self.set_all_stores(!self.all_stores),
+            CommandId::Filter => self.open_filter(),
+            CommandId::Sort if self.screen == Screen::List => {
+                self.open_sort();
+                Ok(())
+            }
+            CommandId::Sort if self.screen == Screen::Sprint => {
+                self.sprint_sort = self.sprint_sort.next();
+                self.sort_sprint_rows();
+                Ok(())
+            }
+            CommandId::Sort => {
+                self.planning_sort = self.planning_sort.next();
+                self.sort_planning_backlog();
+                Ok(())
+            }
+            CommandId::View if parsed.args.is_empty() && self.screen == Screen::Calendar => self.open_calendar_views(),
+            CommandId::View if parsed.args.is_empty() => self.open_views(),
+            CommandId::View if self.screen == Screen::Calendar => {
+                self.calendar_view = Some(self.store.view_by_unique_name(&one_argument(&parsed.args, self.lang)?)?);
+                self.reload_calendar()
+            }
+            CommandId::View => {
+                let view = self.store.view_by_unique_name(&one_argument(&parsed.args, self.lang)?)?;
+                self.apply_saved_view(&view)
+            }
+            CommandId::ViewSave if parsed.args.is_empty() => {
+                self.open_view_save();
+                Ok(())
+            }
+            CommandId::ViewSave => {
+                let name = one_argument(&parsed.args, self.lang)?;
+                let project = self.current_project()?;
+                let definition = self.current_view_definition()?;
+                self.save_current_view(&project, &name, definition, false)
+            }
+            CommandId::Goto => self.command_goto(&one_argument(&parsed.args, self.lang)?),
+            CommandId::SetFooter => {
+                self.modal = Some(Modal::FooterSetting {
+                    selected: match self.footer_mode {
+                        config::FooterMode::Full => 0,
+                        config::FooterMode::Compact => 1,
+                        config::FooterMode::Hidden => 2,
+                    },
+                });
+                Ok(())
+            }
+            CommandId::Set => self.command_set(&parsed.args),
+            CommandId::Open => self.open_selected_notes(),
+            CommandId::Reload => {
+                self.restart_note_index()?;
+                self.reload()?;
+                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
+                Ok(())
+            }
+            CommandId::Help => {
+                let command = if parsed.args.is_empty() {
+                    None
+                } else {
+                    let name = parsed.args.join(" ");
+                    Some(
+                        command::spec_named(&name)
+                            .ok_or_else(|| AppError::Invalid(i18n::tui_command_unknown(self.lang, &name, None)))?
+                            .id,
+                    )
+                };
+                self.modal = Some(Modal::Help { command });
+                Ok(())
+            }
+            CommandId::Quit => {
+                self.quit = true;
+                Ok(())
+            }
+        }
+    }
+
+    fn edit_command_targets(&mut self, edit: impl Fn(i64) -> EditIssueInput) -> AppResult<()> {
+        let targets = self.command_targets();
+        if targets.is_empty() {
+            self.command_unavailable();
+            return Ok(());
+        }
+        let result = targets
+            .into_iter()
+            .try_for_each(|(key, version)| self.store.edit_issue(&key, edit(version), "tui").map(|_| ()));
+        self.finish_write(result)
+    }
+
+    fn command_targets(&self) -> Vec<(String, i64)> {
+        if self.screen != Screen::Planning || (self.planning_backlog_marks.is_empty() && self.planning_sprint_marks.is_empty()) {
+            return self.selected_identity().into_iter().collect();
+        }
+        self.planning_backlog
+            .iter()
+            .filter(|issue| self.planning_backlog_marks.contains(&issue.key))
+            .chain(
+                self.planning_sprint
+                    .iter()
+                    .filter(|issue| self.planning_sprint_marks.contains(&issue.key)),
+            )
+            .map(|issue| (issue.key.clone(), issue.version))
+            .collect()
+    }
+
+    fn command_sprint_add(&mut self, arguments: &[String]) -> AppResult<()> {
+        let number = one_argument(arguments, self.lang)?
+            .parse::<i64>()
+            .map_err(|_| AppError::Invalid(i18n::tui_command_sprint_number(self.lang).to_owned()))?;
+        let keys = self.command_targets().into_iter().map(|(key, _)| key).collect::<Vec<_>>();
+        if keys.is_empty() {
+            self.command_unavailable();
+            return Ok(());
+        }
+        let result = self.store.add_to_sprint_at(SprintAt::Number(number), &keys, "tui").map(|_| ());
+        if self.screen == Screen::Planning {
+            self.finish_planning_write(result)
+        } else {
+            self.finish_write(result)
+        }
+    }
+
+    fn command_goto(&mut self, input: &str) -> AppResult<()> {
+        let (ledger, key) = split_row_key(input);
+        if let Some(ledger) = ledger {
+            self.focus(ledger)?;
+        }
+        let issue = self.store.issue(key, true, true)?;
+        self.detail_notes = self.notes_for_key(key)?;
+        self.detail = Some(issue);
+        self.detail_scroll = 0;
+        self.detail_return = self.screen;
+        self.screen = Screen::Detail;
+        Ok(())
+    }
+
+    fn command_set(&mut self, arguments: &[String]) -> AppResult<()> {
+        let [item, values @ ..] = arguments else {
+            return Err(AppError::Invalid(i18n::tui_command_setting_value(self.lang).to_owned()));
+        };
+        if values.is_empty() {
+            return Err(AppError::Invalid(i18n::tui_command_setting_value(self.lang).to_owned()));
+        }
+        let value = values.join(" ");
+        match item.as_str() {
+            "editor" | "tui.editor" => {
+                self.save_editor_setting(&value)?;
+            }
+            "footer" | "tui.footer" => {
+                let mode = match value.as_str() {
+                    "full" => config::FooterMode::Full,
+                    "compact" => config::FooterMode::Compact,
+                    "hidden" => config::FooterMode::Hidden,
+                    _ => return Err(AppError::Invalid(i18n::tui_command_footer_value(self.lang).to_owned())),
+                };
+                self.set_footer_mode(mode);
+            }
+            "vault-name" | "obsidian.vault_name" => self.save_obsidian_command(ObsidianSettingField::VaultName, &value)?,
+            "vault-path" | "obsidian.vault_path" => self.save_obsidian_command(ObsidianSettingField::VaultPath, &value)?,
+            "frontmatter-keys" | "obsidian.frontmatter_keys" => {
+                self.save_obsidian_command(ObsidianSettingField::FrontmatterKeys, &value)?;
+            }
+            _ => return Err(AppError::Invalid(i18n::tui_command_unknown_setting(self.lang, item))),
+        }
+        Ok(())
+    }
+
+    fn save_obsidian_command(&mut self, field: ObsidianSettingField, value: &str) -> AppResult<()> {
+        let mut loaded = config::load(&self.database)?;
+        match field {
+            ObsidianSettingField::VaultName => loaded.obsidian.vault_name = (!value.trim().is_empty()).then(|| value.trim().to_owned()),
+            ObsidianSettingField::VaultPath => loaded.obsidian.vault_path = (!value.trim().is_empty()).then(|| value.trim().to_owned()),
+            ObsidianSettingField::FrontmatterKeys => {
+                let values = value
+                    .split([',', ' '])
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect::<Vec<_>>();
+                loaded.obsidian.frontmatter_keys = if values.is_empty() { vec!["tickets".to_owned()] } else { values };
+            }
+        }
+        config::save(&self.database, &loaded)?;
+        self.restart_note_index()?;
+        self.status = Some(i18n::tui_labels(self.lang).settings_saved.to_owned());
+        Ok(())
+    }
+
+    fn command_unavailable(&mut self) {
+        self.status = Some(i18n::tui_command_unavailable(self.lang).to_owned());
+    }
+
     fn handle_list_key(&mut self, key: Key) -> AppResult<()> {
         if self.all_stores {
             match key {
-                Key::Char('n' | 'b' | '/' | 'f' | 'o' | 'v' | 'V') => {
+                Key::Char('b' | '/' | 'f' | 'o' | 'v') => {
                     self.not_in_all_stores();
                     return Ok(());
                 }
@@ -1592,7 +2086,7 @@ impl App {
                     return self.rebuild_rows();
                 }
                 // What acts on the selected issue acts in its ledger (05 §9.4).
-                Key::Enter | Key::Char('s' | 'd' | 'm' | 'O') => self.focus_selected_row()?,
+                Key::Enter | Key::Char('O') => self.focus_selected_row()?,
                 Key::Esc => return Ok(()),
                 _ => {}
             }
@@ -1607,16 +2101,11 @@ impl App {
             Key::Left | Key::Char('h') => self.collapse_or_parent()?,
             Key::Char(' ') => self.toggle_selected_fold()?,
             Key::Esc => self.clear_search()?,
-            Key::Char('s') => self.open_status()?,
-            Key::Char('d') => self.open_dates()?,
-            Key::Char('n') => self.open_create()?,
-            Key::Char('m') => self.open_issue_sprint_move()?,
             Key::Char('b') => self.toggle_backlog()?,
             Key::Char('/') => self.modal = Some(Modal::Search { value: String::new() }),
             Key::Char('f') => self.open_filter()?,
             Key::Char('o') => self.open_sort(),
             Key::Char('v') => self.open_views()?,
-            Key::Char('V') => self.open_view_save(),
             Key::Char('x') => self.toggle_done()?,
             Key::Char('z') => {
                 self.expanded.clear();
@@ -1632,7 +2121,7 @@ impl App {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help),
+            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
             Key::Char('q') => self.quit = true,
             _ => {}
         }
@@ -1656,19 +2145,13 @@ impl App {
         }
         match key {
             Key::Left | Key::Char('h') | Key::Esc | Key::Char('q') => self.close_detail(),
-            Key::Char('s') => self.open_status()?,
-            Key::Char('d') => self.open_dates()?,
-            Key::Char('p') => self.open_properties()?,
-            Key::Char('m') => self.open_issue_sprint_move()?,
             Key::Char('O') => self.open_selected_notes()?,
-            Key::Char('e') => self.edit_description()?,
-            Key::Char('c') => self.add_comment()?,
             Key::Char('r') => {
                 self.restart_note_index()?;
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help),
+            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
             _ => {}
         }
         Ok(())
@@ -1688,28 +2171,6 @@ impl App {
                     selected: 0,
                 });
             }
-            Key::Char('N') => {
-                let (name, start, end) = default_sprint_fields(crate::clock::today()?);
-                self.modal = Some(Modal::SprintCreate {
-                    editing: None,
-                    name,
-                    start,
-                    end,
-                    goal: String::new(),
-                    field: SprintCreateField::Name,
-                });
-            }
-            Key::Char('E') => self.open_sprint_edit(),
-            Key::Char('S') => {
-                if let Some(row) = self.selected_sprint_row {
-                    let result = self.store.start_sprint_at(SprintAt::Row(row), "tui");
-                    self.finish_write(result.map(|_| ()))?;
-                }
-            }
-            Key::Char('C') => self.open_sprint_complete(),
-            Key::Char('D') => self.open_sprint_delete()?,
-            Key::Char('m') => self.open_sprint_move(),
-            Key::Char('s') => self.open_status()?,
             Key::Char('o') => {
                 self.sprint_sort = self.sprint_sort.next();
                 self.sort_sprint_rows();
@@ -1724,8 +2185,7 @@ impl App {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help),
-            Key::Char('P') => self.switch_screen(Screen::Planning)?,
+            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
             Key::Char('q') => self.quit = true,
             _ => {}
         }
@@ -1754,9 +2214,6 @@ impl App {
             Key::Char('[') => self.cycle_sprint(-1)?,
             Key::Char(']') => self.cycle_sprint(1)?,
             Key::Char(' ') => self.toggle_planning_mark(),
-            Key::Char('>') => self.move_planning_to_sprint()?,
-            Key::Char('<') => self.move_planning_to_backlog()?,
-            Key::Char('p') => self.open_planning_points(),
             Key::Char('o') => {
                 let selected = self.planning_backlog.get(self.planning_backlog_selected).map(|issue| issue.key.clone());
                 self.planning_sort = self.planning_sort.next();
@@ -1772,17 +2229,6 @@ impl App {
                     value: self.planning_filter.clone(),
                 })
             }
-            Key::Char('N') => {
-                let (name, start, end) = default_sprint_fields(crate::clock::today()?);
-                self.modal = Some(Modal::SprintCreate {
-                    editing: None,
-                    name,
-                    start,
-                    end,
-                    goal: String::new(),
-                    field: SprintCreateField::Name,
-                });
-            }
             Key::Enter => self.enter_planning_issue()?,
             Key::Char('O') => self.open_selected_notes()?,
             Key::Char('r') => {
@@ -1790,7 +2236,7 @@ impl App {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help),
+            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
             Key::Char('q') => self.quit = true,
             _ => {}
         }
@@ -1828,15 +2274,13 @@ impl App {
             Key::Char('t') => self.center_wbs_window(crate::clock::today()?),
             Key::Char('v') => self.toggle_wbs_source()?,
             Key::Char('x') if self.wbs_source == WbsSource::Sprint => self.toggle_sprint_done()?,
-            Key::Char('d') => self.open_dates()?,
-            Key::Char('s') => self.open_status()?,
             Key::Enter => self.enter_wbs_issue()?,
             Key::Char('r') => {
                 self.restart_note_index()?;
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help),
+            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
             Key::Char('q') => self.quit = true,
             _ => {}
         }
@@ -1901,7 +2345,7 @@ impl App {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help),
+            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
             Key::Char('q') => self.quit = true,
             _ => {}
         }
@@ -2013,7 +2457,7 @@ impl App {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help),
+            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
             Key::Char('q') => self.quit = true,
             _ => {}
         }
@@ -2040,7 +2484,7 @@ impl App {
             return Ok(());
         }
         let keep = match &mut modal {
-            Modal::Help => key != Key::Char('q'),
+            Modal::Help { .. } => key != Key::Char('q'),
             Modal::LedgerChoice { options, selected } => match key {
                 Key::Char('g') => {
                     *selected = 0;
@@ -3002,10 +3446,6 @@ impl App {
         Ok(true)
     }
 
-    fn toggle_footer(&mut self) {
-        self.set_footer_mode(self.footer_mode.next());
-    }
-
     fn set_footer_mode(&mut self, mode: config::FooterMode) {
         self.footer_mode = mode;
         let labels = i18n::tui_labels(self.lang);
@@ -3697,7 +4137,16 @@ impl App {
     }
 
     fn open_properties(&mut self) -> AppResult<()> {
-        let Some(issue) = self.detail.as_ref() else { return Ok(()) };
+        let loaded;
+        let issue = if let Some(issue) = self.detail.as_ref() {
+            issue
+        } else if let Some((key, _)) = self.selected_identity() {
+            loaded = self.store.issue(&key, false, false)?;
+            &loaded
+        } else {
+            self.command_unavailable();
+            return Ok(());
+        };
         let project = self.store.project(&issue.project)?;
         let issue_types = project.issue_types.into_iter().map(|issue_type| issue_type.name).collect();
         let priorities = project.priorities.into_iter().map(|priority| priority.name).collect();
@@ -3910,6 +4359,26 @@ impl App {
             warnings: Vec::new(),
             view: CreateView::Form,
         }));
+        Ok(())
+    }
+
+    fn open_create_prefilled(&mut self, arguments: &[String]) -> AppResult<()> {
+        self.open_create()?;
+        let Some(Modal::Create(dialog)) = self.modal.as_mut() else {
+            return Ok(());
+        };
+        if let Some(issue_type) = arguments.first() {
+            let index = dialog
+                .issue_types
+                .iter()
+                .position(|candidate| candidate.name.eq_ignore_ascii_case(issue_type))
+                .ok_or_else(|| AppError::Invalid(i18n::tui_command_unknown_issue_type(self.lang, issue_type)))?;
+            dialog.issue_type_index = index;
+            dialog.candidates = self.store.create_parent_candidates(&dialog.project, dialog.issue_type().hierarchy)?;
+        }
+        if arguments.len() > 1 {
+            dialog.summary = arguments[1..].join(" ");
+        }
         Ok(())
     }
 
@@ -5518,6 +5987,46 @@ fn toggle_set_value(values: &mut BTreeSet<String>, value: Option<&String>) {
     let Some(value) = value else { return };
     if !values.remove(value) {
         values.insert(value.clone());
+    }
+}
+
+fn command_optional_value(arguments: &[String], lang: Lang) -> AppResult<Option<String>> {
+    let [value] = arguments else {
+        return Err(AppError::Invalid(i18n::tui_command_expected_one_value(lang).to_owned()));
+    };
+    Ok((!value.eq_ignore_ascii_case("none")).then(|| value.clone()))
+}
+
+fn command_points(arguments: &[String], lang: Lang) -> AppResult<Option<f64>> {
+    let value = one_argument(arguments, lang)?;
+    if value.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    let points = value
+        .parse::<f64>()
+        .map_err(|_| AppError::Invalid(i18n::tui_command_points_value(lang).to_owned()))?;
+    if !points.is_finite() || points < 0.0 {
+        return Err(AppError::Invalid(i18n::tui_command_points_value(lang).to_owned()));
+    }
+    Ok(Some(points))
+}
+
+fn one_argument(arguments: &[String], lang: Lang) -> AppResult<String> {
+    let [value] = arguments else {
+        return Err(AppError::Invalid(i18n::tui_command_expected_one_value(lang).to_owned()));
+    };
+    Ok(value.clone())
+}
+
+fn command_screen(screen: Screen) -> command::CommandScreen {
+    match screen {
+        Screen::List => command::CommandScreen::List,
+        Screen::Detail => command::CommandScreen::Detail,
+        Screen::Sprint => command::CommandScreen::Sprint,
+        Screen::Planning => command::CommandScreen::Planning,
+        Screen::Wbs => command::CommandScreen::Wbs,
+        Screen::Calendar => command::CommandScreen::Calendar,
+        Screen::Settings => command::CommandScreen::Settings,
     }
 }
 

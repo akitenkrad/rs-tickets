@@ -509,7 +509,7 @@ fn tui_write_uses_the_same_operation_log_path() {
         )
         .unwrap();
         app.handle_key(Key::Char('2')).unwrap();
-        app.handle_key(Key::Char('N')).unwrap();
+        super::support::tui_command(&mut app, "sprint new");
         app.handle_key(Key::Enter).unwrap();
         drop(app);
         let operations = read_operations(&oplog);

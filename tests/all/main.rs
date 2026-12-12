@@ -68,6 +68,7 @@ mod tree;
 mod tui_actions;
 mod tui_backlog;
 mod tui_calendar;
+mod tui_command;
 mod tui_create;
 mod tui_detail;
 mod tui_footer;

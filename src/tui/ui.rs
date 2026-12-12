@@ -15,6 +15,7 @@ use super::app::{
     PlanningFocus, PropertyEditor, Row, Screen, SortEditor, SprintChoiceKind, SprintCreateField, parent_choice_indices,
 };
 use super::calendar::{self, CalendarIssue, CalendarMode, PlacedBand};
+use super::command::{self, CommandId, CommandScreen};
 use super::editor::EditorCommandSource;
 
 const TREE_WIDTH: usize = 20;
@@ -39,11 +40,14 @@ const DUE_WIDTH: usize = 11;
 const PROGRESS_IMAGE_COLUMNS: u16 = 10;
 
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
-    let footer_height = match app.footer_mode() {
-        crate::config::FooterMode::Full if frame.area().height < 20 => 3,
-        crate::config::FooterMode::Full => 4,
-        crate::config::FooterMode::Compact => 2,
-        crate::config::FooterMode::Hidden => 1,
+    let footer_height = match app.command_line() {
+        Some(line) => u16::try_from(line.candidates.len().min(8) + 1).unwrap_or(9),
+        None => match app.footer_mode() {
+            crate::config::FooterMode::Full if frame.area().height < 20 => 3,
+            crate::config::FooterMode::Full => 4,
+            crate::config::FooterMode::Compact => 2,
+            crate::config::FooterMode::Hidden => 1,
+        },
     };
     let header_height = if app.screen() == Screen::List && app.list_summary().is_some() {
         3
@@ -1334,6 +1338,28 @@ fn markdown_line(line: &str) -> Line<'static> {
 }
 
 fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    if let Some(command) = app.command_line() {
+        let mut lines = command
+            .candidates
+            .iter()
+            .take(8)
+            .enumerate()
+            .map(|(index, candidate)| {
+                let line = Line::raw(format!("{} {}", if index == 0 { ">" } else { " " }, candidate.label));
+                if index == 0 {
+                    line.style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>();
+        lines.push(Line::from(vec![
+            Span::styled(":", Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Span::raw(command.input.clone()),
+        ]));
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
+    }
     let labels = i18n::tui_labels(app.lang);
     let width = usize::from(area.width);
     let hidden = app.footer_mode() == crate::config::FooterMode::Hidden;
@@ -1357,7 +1383,7 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 fn status_line(app: &App, width: usize, hidden_hint: bool) -> Line<'static> {
     let status = app.status_message().unwrap_or("");
-    let hint = hidden_hint.then_some("? F");
+    let hint = hidden_hint.then_some("? :");
     let sync = app.sync_status_line();
     let hint_width = hint.map_or(0, unicode_width::UnicodeWidthStr::width);
     let sync_width = sync
@@ -1459,31 +1485,13 @@ fn compact_footer_line(app: &App, labels: &i18n::TuiLabels, width: usize) -> Lin
 /// keys alone; the line never leaves a key out while the keys alone fit.
 fn shared_key_line(app: &App, labels: &i18n::TuiLabels, width: usize) -> Line<'static> {
     let heading_style = Style::new().fg(Color::DarkGray).add_modifier(Modifier::BOLD);
-    let with_toggle = |mut pairs: Vec<i18n::KeyHelpPair>, toggle: i18n::KeyHelpPair| {
-        // How to fold the footer, beside the help.
-        let at = pairs.iter().position(|(key, _)| *key == "?").map_or(pairs.len(), |index| index + 1);
-        pairs.insert(at, toggle);
-        pairs
-    };
-    let full = with_toggle(shared_pairs(app, labels, labels.shared_help), labels.footer_toggle);
-    let short = with_toggle(shared_pairs(app, labels, labels.shared_help_short), labels.footer_toggle_short);
-    // `F` gives way before the words do: `?` lists it in any case.
-    let full_without_toggle = shared_pairs(app, labels, labels.shared_help);
-    let short_without_toggle = shared_pairs(app, labels, labels.shared_help_short);
+    let full = shared_pairs(app, labels, labels.shared_help);
+    let short = shared_pairs(app, labels, labels.shared_help_short);
     let pairs_width =
         |pairs: &[i18n::KeyHelpPair]| pairs.iter().map(|pair| key_help_pair_width(*pair)).sum::<usize>() + pairs.len().saturating_sub(1) * 2;
     let heading = format!("{} ", labels.shared_heading);
     let heading_width = unicode_width::UnicodeWidthStr::width(heading.as_str());
-    for (with_heading, pairs) in [
-        (true, &full),
-        (false, &full),
-        (true, &short),
-        (false, &short),
-        (true, &full_without_toggle),
-        (false, &full_without_toggle),
-        (true, &short_without_toggle),
-        (false, &short_without_toggle),
-    ] {
+    for (with_heading, pairs) in [(true, &full), (false, &full), (true, &short), (false, &short)] {
         let needed = pairs_width(pairs) + if with_heading { heading_width } else { 0 };
         if needed <= width {
             let mut spans = Vec::new();
@@ -1499,12 +1507,12 @@ fn shared_key_line(app: &App, labels: &i18n::TuiLabels, width: usize) -> Line<'s
             return Line::from(spans);
         }
     }
-    // The keys alone. Should even they not fit, `r`, `A`, `L`, `Tab`, and `q` go in turn;
+    // The keys alone. Should even they not fit, `r`, `Tab`, and `q` go in turn;
     // `?` stays.
     let mut keys = short.iter().map(|(key, _)| *key).collect::<Vec<_>>();
     let keys_width =
         |keys: &[&str]| keys.iter().map(|key| unicode_width::UnicodeWidthStr::width(*key) + 2).sum::<usize>() + keys.len().saturating_sub(1);
-    for drop in ["r", "A", "L", "Tab", "q"] {
+    for drop in ["r", "Tab", "q"] {
         if keys_width(&keys) <= width {
             break;
         }
@@ -1811,8 +1819,8 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
         return draw_modal_content(frame, labels.filter, lines, width, height);
     }
     let (title, lines, height) = match modal {
-        Modal::Help => {
-            let lines = help_modal_lines(app, &labels, usize::from(frame.area().width.saturating_sub(4)).min(100));
+        Modal::Help { command } => {
+            let lines = help_modal_lines(app, &labels, usize::from(frame.area().width.saturating_sub(4)).min(100), *command);
             let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
             (labels.key_help, lines, height)
         }
@@ -2241,7 +2249,7 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
     // 64 columns to fit its longest option. Other windows keep their fixed width.
     let width = if matches!(
         modal,
-        Modal::Create(_) | Modal::SprintChoice { .. } | Modal::Help | Modal::CalendarViews { .. } | Modal::CalendarIssues { .. }
+        Modal::Create(_) | Modal::SprintChoice { .. } | Modal::Help { .. } | Modal::CalendarViews { .. } | Modal::CalendarIssues { .. }
     ) {
         let content = lines.iter().map(Line::width).max().unwrap_or(0);
         u16::try_from(content + 2)
@@ -2495,7 +2503,7 @@ fn draw_modal_content(frame: &mut Frame<'_>, title: &str, lines: Vec<Line<'_>>, 
 
 /// The help of the current screen: its own keys (every group of its footer), then the movement
 /// and the keys every screen shares. Pairs flow onto further lines within `width`.
-fn help_modal_lines(app: &App, labels: &i18n::TuiLabels, width: usize) -> Vec<Line<'static>> {
+fn help_modal_lines(app: &App, labels: &i18n::TuiLabels, width: usize, target: Option<CommandId>) -> Vec<Line<'static>> {
     let screen = screen_help_groups(app, labels)
         .iter()
         .copied()
@@ -2512,7 +2520,6 @@ fn help_modal_lines(app: &App, labels: &i18n::TuiLabels, width: usize) -> Vec<Li
             .into_iter()
             .filter(|(key, _)| !matches!(*key, "Tab" | "L" | "A")),
     );
-    shared.push(labels.footer_toggle);
     let common: [HelpGroup<'_>; 2] = [(labels.movement_heading, movement), (labels.shared_heading, &shared)];
     let heading_width = screen
         .iter()
@@ -2520,7 +2527,8 @@ fn help_modal_lines(app: &App, labels: &i18n::TuiLabels, width: usize) -> Vec<Li
         .map(|(heading, _)| unicode_width::UnicodeWidthStr::width(*heading))
         .max()
         .unwrap_or(0);
-    let mut lines = Vec::new();
+    let heading_style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+    let mut lines = vec![Line::styled(labels.keys_heading, heading_style)];
     for (heading, pairs) in &screen {
         lines.extend(help_section_lines(heading, pairs, heading_width, width));
     }
@@ -2528,6 +2536,43 @@ fn help_modal_lines(app: &App, labels: &i18n::TuiLabels, width: usize) -> Vec<Li
     for (heading, pairs) in &common {
         lines.extend(help_section_lines(heading, pairs, heading_width, width));
     }
+    lines.push(Line::default());
+    lines.push(Line::styled(labels.commands_heading, heading_style));
+    let current = match app.screen() {
+        Screen::List => CommandScreen::List,
+        Screen::Detail => CommandScreen::Detail,
+        Screen::Sprint => CommandScreen::Sprint,
+        Screen::Planning => CommandScreen::Planning,
+        Screen::Wbs => CommandScreen::Wbs,
+        Screen::Calendar => CommandScreen::Calendar,
+        Screen::Settings => CommandScreen::Settings,
+    };
+    let entries: Vec<(String, &'static str)> = command::COMMANDS
+        .iter()
+        .filter(|spec| target.map_or_else(|| spec.screens.contains(&current), |target| spec.id == target))
+        .map(|spec| {
+            let aliases = if spec.aliases.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ({})",
+                    spec.aliases.iter().map(|alias| format!(":{alias}")).collect::<Vec<_>>().join(", ")
+                )
+            };
+            (format!(":{}{}", spec.usage, aliases), i18n::tui_command_description(app.lang, spec.name))
+        })
+        .collect();
+    let usage_width = entries
+        .iter()
+        .map(|(usage, _)| unicode_width::UnicodeWidthStr::width(usage.as_str()))
+        .max()
+        .unwrap_or(0);
+    lines.extend(entries.into_iter().map(|(usage, description)| {
+        Line::from(vec![
+            Span::styled(pad_to_width(&usage, usage_width), Style::new().fg(Color::Green)),
+            Span::raw(format!("  {description}")),
+        ])
+    }));
     lines
 }
 

@@ -331,7 +331,7 @@ fn tui_renders_a_wide_priority_at_80_columns_and_properties_use_the_project_list
 
     app.handle_key(Key::Enter).unwrap();
     assert!(app.is_detail());
-    app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(&mut app, "prop");
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Enter).unwrap();

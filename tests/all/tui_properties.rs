@@ -102,7 +102,7 @@ fn render_at_size(app: &App, width: u16, height: u16) -> String {
 }
 
 fn open_parent_picker(app: &mut App) {
-    app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(app, "prop");
     move_down(app, 5);
     app.handle_key(Key::Enter).unwrap();
 }
@@ -125,7 +125,7 @@ fn open_filtered_detail(db: &std::path::Path, key: &str, hierarchy: i64, lang: L
 #[test]
 fn summary_save_records_tui_history_and_keeps_updated_properties_open() {
     let mut fixture = fixture(Lang::En);
-    fixture.app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(&mut fixture.app, "prop");
     fixture.app.handle_key(Key::Enter).unwrap();
     clear_input(&mut fixture.app);
     fixture.app.handle_key(Key::Enter).unwrap();
@@ -151,7 +151,7 @@ fn summary_save_records_tui_history_and_keeps_updated_properties_open() {
 #[test]
 fn priority_can_be_selected_and_cleared_with_none() {
     let mut fixture = fixture(Lang::En);
-    fixture.app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(&mut fixture.app, "prop");
     move_down(&mut fixture.app, 2);
     fixture.app.handle_key(Key::Enter).unwrap();
     fixture.app.handle_key(Key::Down).unwrap();
@@ -176,7 +176,7 @@ fn priority_can_be_selected_and_cleared_with_none() {
 #[test]
 fn points_accept_decimal_clear_to_none_and_reject_invalid_or_negative_input() {
     let mut fixture = fixture(Lang::En);
-    fixture.app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(&mut fixture.app, "prop");
     move_down(&mut fixture.app, 3);
     fixture.app.handle_key(Key::Enter).unwrap();
     clear_input(&mut fixture.app);
@@ -217,7 +217,7 @@ fn points_accept_decimal_clear_to_none_and_reject_invalid_or_negative_input() {
 #[test]
 fn labels_are_saved_as_additions_and_removals() {
     let mut fixture = fixture(Lang::En);
-    fixture.app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(&mut fixture.app, "prop");
     move_down(&mut fixture.app, 4);
     fixture.app.handle_key(Key::Enter).unwrap();
     clear_input(&mut fixture.app);
@@ -431,7 +431,7 @@ fn parent_picker_scrolls_to_keep_a_selection_visible_with_many_candidates() {
 #[test]
 fn issue_type_can_change_to_same_hierarchy_choice() {
     let mut fixture = fixture(Lang::En);
-    fixture.app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(&mut fixture.app, "prop");
     fixture.app.handle_key(Key::Down).unwrap();
     fixture.app.handle_key(Key::Enter).unwrap();
     fixture.app.handle_key(Key::Down).unwrap();
@@ -447,7 +447,7 @@ fn issue_type_can_change_to_same_hierarchy_choice() {
 #[test]
 fn consecutive_property_saves_use_the_new_version() {
     let mut fixture = fixture(Lang::En);
-    fixture.app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(&mut fixture.app, "prop");
     fixture.app.handle_key(Key::Enter).unwrap();
     clear_input(&mut fixture.app);
     type_text(&mut fixture.app, "First save");
@@ -468,7 +468,7 @@ fn consecutive_property_saves_use_the_new_version() {
 #[test]
 fn property_save_conflict_does_not_overwrite_and_closes_modal_after_reload() {
     let mut fixture = fixture(Lang::En);
-    fixture.app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(&mut fixture.app, "prop");
     fixture.app.handle_key(Key::Enter).unwrap();
     clear_input(&mut fixture.app);
     type_text(&mut fixture.app, "TUI change");
@@ -500,7 +500,7 @@ fn property_save_conflict_does_not_overwrite_and_closes_modal_after_reload() {
 #[test]
 fn q_is_inserted_while_property_text_input_is_open() {
     let mut fixture = fixture(Lang::En);
-    fixture.app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(&mut fixture.app, "prop");
     fixture.app.handle_key(Key::Enter).unwrap();
     fixture.app.handle_key(Key::Char('q')).unwrap();
 
@@ -510,21 +510,21 @@ fn q_is_inserted_while_property_text_input_is_open() {
 }
 
 #[test]
-fn p_does_not_open_properties_from_list() {
+fn prop_opens_properties_from_list() {
     let mut fixture = fixture(Lang::En);
     fixture.app.handle_key(Key::Esc).unwrap();
     assert!(!fixture.app.is_detail());
-    fixture.app.handle_key(Key::Char('p')).unwrap();
-    assert!(!render(&fixture.app).contains("Properties"));
+    super::support::tui_command(&mut fixture.app, "prop");
+    assert!(render(&fixture.app).contains("Properties"));
 }
 
 #[test]
 fn property_footer_and_help_are_localized_in_english_and_japanese() {
-    for (lang, footer, help) in [(Lang::En, "properties", "p properties"), (Lang::Ja, "プロパティ", "p プロパティ")] {
+    for (lang, help) in [(Lang::En, ":prop"), (Lang::Ja, ":prop")] {
         let mut fixture = fixture(lang);
         super::support::show_full_footer(&mut fixture.app);
         let detail = render_at_width(&fixture.app, 180);
-        assert!(detail.contains(footer), "{detail}");
+        assert!(!detail.contains(" p "), "{detail}");
         fixture.app.handle_key(Key::Char('?')).unwrap();
         assert!(render(&fixture.app).contains(help));
     }

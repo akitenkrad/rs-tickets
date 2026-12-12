@@ -298,7 +298,8 @@ fn the_details_scroll_with_g_shift_g_and_half_pages() {
 #[test]
 fn modals_with_choices_jump_to_the_first_and_last_choice() {
     let (_temp, mut app) = fixture(Lang::En);
-    press(&mut app, &[Key::Char('s'), Key::Char('G')]);
+    super::support::tui_command(&mut app, "transition");
+    press(&mut app, &[Key::Char('G')]);
     let screen = render(&app, 110, 28);
     let selected = screen.lines().find(|line| line.contains("│>")).unwrap_or_default().to_owned();
     assert!(selected.contains("Done"), "{screen}");
@@ -370,11 +371,13 @@ fn shift_o_opens_notes_from_the_details_and_o_does_nothing() {
 }
 
 #[test]
-fn shift_v_saves_the_view_on_the_list_and_shift_s_does_not() {
+fn view_save_command_opens_the_dialog_and_old_shift_keys_do_not() {
     let (_temp, mut app) = fixture(Lang::En);
     press(&mut app, &[Key::Char('S')]);
     assert!(!render(&app, 110, 28).contains("View name"));
     press(&mut app, &[Key::Char('V')]);
+    assert!(!render(&app, 110, 28).contains("View name"));
+    super::support::tui_command(&mut app, "view save");
     assert!(render(&app, 110, 28).contains("View name"));
 }
 
@@ -440,7 +443,7 @@ fn the_tab_row_numbers_the_screens_and_names_the_ledger() {
             }
             assert!(top.trim_end().ends_with("personal"), "{top}");
         }
-        press(&mut app, &[Key::Char('A')]);
+        super::support::tui_command(&mut app, "store all");
         assert!(app.is_all_stores());
         let top = render(&app, 110, 28).lines().next().unwrap().to_owned();
         assert!(top.trim_end().ends_with(all), "{top}");
@@ -479,14 +482,15 @@ fn every_footer_offers_the_shared_keys_and_never_binds_u() {
         press(&mut app, &keys);
         let screen = render(&app, 240, 28);
         let footer = footer(&screen);
-        for key in [" Tab ", " L ", " A ", " ? ", " q "] {
+        for key in [" Tab ", " : ", " ? ", " q "] {
             assert!(footer.contains(key), "{key:?} missing:\n{footer}");
         }
         assert!(!footer.contains(" u "), "{footer}");
     }
-    press(&mut app, &[Key::Char('1'), Key::Char('A')]);
+    press(&mut app, &[Key::Char('1')]);
+    super::support::tui_command(&mut app, "store all");
     let footer = footer(&render(&app, 240, 28));
-    for key in [" Tab ", " L ", " A ", " ? "] {
+    for key in [" Tab ", " : ", " ? "] {
         assert!(footer.contains(key), "{key:?} missing:\n{footer}");
     }
     assert!(!footer.contains(" u "), "{footer}");
@@ -510,13 +514,13 @@ fn help_shows_the_keys_of_the_current_screen_movement_and_the_shared_keys() {
         let list = render(&app, 120, 50);
         assert!(!list.contains("+/-"), "{list}");
         assert!(list.contains("Ctrl+d/u"), "{list}");
-        assert!(list.contains(" V "), "{list}");
+        assert!(list.contains(":view save"), "{list}");
         assert!(list.contains("Shift+Tab"), "{list}");
         press(&mut app, &[Key::Esc, Key::Char('4'), Key::Char('?')]);
         let wbs = render(&app, 120, 50);
         assert!(wbs.contains("+/-"), "{wbs}");
         assert!(wbs.contains("Ctrl+d/u"), "{wbs}");
-        assert!(!wbs.contains(" V "), "{wbs}");
+        assert!(!wbs.contains(":view save"), "{wbs}");
         let (movement, shared) = match lang {
             Lang::En => ("Movement", "General"),
             Lang::Ja => ("移動（全画面）", "共通"),
@@ -536,7 +540,7 @@ fn the_shared_keys_have_a_line_of_their_own_at_80_and_110_columns() {
                 let screen = render(&app, width, 28);
                 let lines = screen.lines().collect::<Vec<_>>();
                 let shared = lines[lines.len() - 1];
-                for key in [" Tab ", " L ", " A ", " ? ", " q "] {
+                for key in [" Tab ", " : ", " ? ", " q "] {
                     assert!(shared.contains(key), "{key:?} missing at {width}:\n{screen}");
                 }
                 let screen_rows = lines[lines.len() - 3..lines.len() - 1].join("\n");
@@ -556,7 +560,7 @@ fn a_failing_key_shows_the_error_in_the_status_line_and_keeps_the_tui_open() {
     let (temp, mut app) = ledger_fixture(Lang::En);
     // The work ledger cannot be opened: switching to it fails.
     std::fs::write(temp.path().join("work.db"), b"not a database, only some bytes that sqlite rejects").unwrap();
-    app.handle_key_or_report(Key::Char('L'));
+    super::support::tui_command(&mut app, "store");
     app.handle_key_or_report(Key::Char('j'));
     app.handle_key_or_report(Key::Enter);
     assert_eq!(app.current_store(), Some("personal"));

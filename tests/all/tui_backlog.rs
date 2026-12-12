@@ -155,7 +155,7 @@ fn list_issue_can_be_added_to_a_future_sprint_and_disappears_from_backlog() {
 
     let mut app = open_app(&db, "project = MYTASK", Lang::En);
     app.handle_key(Key::Char('b')).unwrap();
-    app.handle_key(Key::Char('m')).unwrap();
+    super::support::tui_command(&mut app, "sprint move");
     assert!(render(&app, 90, 24).contains("Week-49"));
     app.handle_key(Key::Enter).unwrap();
 
@@ -178,7 +178,7 @@ fn detail_uses_the_displayed_issue_when_adding_a_nested_issue_to_a_sprint() {
     assert_eq!(app.selected_key(), Some(task.as_str()));
     app.handle_key(Key::Enter).unwrap();
     assert!(app.is_detail());
-    app.handle_key(Key::Char('m')).unwrap();
+    super::support::tui_command(&mut app, "sprint move");
     assert!(render(&app, 90, 24).contains("Detail target"));
     app.handle_key(Key::Enter).unwrap();
 
@@ -196,7 +196,7 @@ fn current_sprint_choice_marks_current_and_can_move_the_issue_to_backlog() {
     drop(store);
 
     let mut app = open_app(&db, "project = MYTASK", Lang::En);
-    app.handle_key(Key::Char('m')).unwrap();
+    super::support::tui_command(&mut app, "sprint move");
     let modal = render(&app, 90, 24);
     assert!(modal.contains("Move to backlog"), "{modal}");
     assert!(modal.contains("Current sprint (current)"), "{modal}");
@@ -216,7 +216,7 @@ fn epic_and_subtask_report_why_they_cannot_be_added_to_a_sprint() {
     drop(store);
 
     let mut app = open_app(&db, "project = MYTASK ORDER BY key ASC", Lang::Ja);
-    app.handle_key(Key::Char('m')).unwrap();
+    super::support::tui_command(&mut app, "sprint move");
     assert_eq!(app.status_message(), Some("エピックはスプリントに入れられません"));
 
     app.handle_key(Key::Char('l')).unwrap();
@@ -224,7 +224,7 @@ fn epic_and_subtask_report_why_they_cannot_be_added_to_a_sprint() {
     app.handle_key(Key::Char('l')).unwrap();
     app.handle_key(Key::Down).unwrap();
     assert_eq!(app.selected_key(), Some(subtask.as_str()));
-    app.handle_key(Key::Char('m')).unwrap();
+    super::support::tui_command(&mut app, "sprint move");
     assert_eq!(app.status_message(), Some("サブタスクは親のタスクを入れてください"));
 }
 
@@ -236,7 +236,7 @@ fn issue_move_reports_when_no_active_or_future_sprint_exists() {
     drop(store);
 
     let mut app = open_app(&db, "project = MYTASK", Lang::Ja);
-    app.handle_key(Key::Char('m')).unwrap();
+    super::support::tui_command(&mut app, "sprint move");
     assert_eq!(
         app.status_message(),
         Some("入れられるスプリントがありません．スプリント画面の N で作れます")
@@ -281,7 +281,7 @@ fn detail_shows_open_sprint_name_and_dash_for_backlog_or_closed_sprint() {
 }
 
 #[test]
-fn list_and_detail_footer_and_help_include_the_new_keys() {
+fn list_and_detail_help_moves_sprint_writes_to_commands() {
     let (_temp, db) = project_fixture();
     let mut store = Store::open(&db).unwrap();
     create_issue(&mut store, "Task", "Help target", None);
@@ -290,12 +290,13 @@ fn list_and_detail_footer_and_help_include_the_new_keys() {
     let mut app = open_app(&db, "project = MYTASK", Lang::En);
     super::support::show_full_footer(&mut app);
     let list = render(&app, 160, 28);
-    assert!(list.contains("m  sprint") && list.contains("b  Backlog"), "{list}");
+    assert!(!list.contains("m  sprint") && list.contains("b  Backlog"), "{list}");
     app.handle_key(Key::Char('?')).unwrap();
     let help = render(&app, 160, 32);
-    assert!(help.contains("m sprint") && help.contains("b Backlog"), "{help}");
+    assert!(help.contains(":sprint move") && help.contains("b Backlog"), "{help}");
     app.handle_key(Key::Esc).unwrap();
     app.handle_key(Key::Enter).unwrap();
-    let detail = render(&app, 160, 28);
-    assert!(detail.contains("m  sprint"), "{detail}");
+    app.handle_key(Key::Char('?')).unwrap();
+    let detail = render(&app, 160, 32);
+    assert!(detail.contains(":sprint move") && !detail.contains("m sprint"), "{detail}");
 }

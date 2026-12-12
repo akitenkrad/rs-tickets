@@ -16,6 +16,7 @@ use self::app::{App, Key};
 
 pub mod app;
 pub(crate) mod calendar;
+pub mod command;
 pub mod editor;
 pub mod ui;
 

@@ -96,7 +96,7 @@ fn detail_uses_japanese_labels_scrolls_and_q_returns_to_list() {
     app.handle_key(Key::Char('r')).unwrap();
     assert!(app.is_detail());
     app.handle_key(Key::Char('?')).unwrap();
-    assert!(render(&app, 70, 12).contains("キー一覧"));
+    assert!(render(&app, 70, 12).contains("ヘルプ"));
     app.handle_key(Key::Esc).unwrap();
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Char('j')).unwrap();
@@ -242,17 +242,17 @@ fn detail_shows_parent_summary_truncated_to_the_available_width() {
 #[test]
 fn japanese_modals_and_help_have_no_english_fixed_labels() {
     let (_temp, mut app) = detailed_app(Lang::Ja);
-    app.handle_key(Key::Char('d')).unwrap();
+    super::support::tui_command(&mut app, "dates");
     let dates = render(&app, 110, 28);
     assert!(dates.contains("開始日:") && dates.contains("期限:"), "{dates}");
     assert_no_english_dialog_text(&dates);
     app.handle_key(Key::Esc).unwrap();
-    app.handle_key(Key::Char('s')).unwrap();
+    super::support::tui_command(&mut app, "transition");
     let status = render(&app, 110, 28);
     assert!(status.contains("ステータスの選択"), "{status}");
     assert_no_english_dialog_text(&status);
     app.handle_key(Key::Esc).unwrap();
-    app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(&mut app, "prop");
     for _ in 0..5 {
         app.handle_key(Key::Down).unwrap();
     }
@@ -265,14 +265,14 @@ fn japanese_modals_and_help_have_no_english_fixed_labels() {
     app.handle_key(Key::Char('?')).unwrap();
     let help = render(&app, 110, 28);
     assert!(
-        help.contains("キー一覧") && help.contains("スクロール") && help.contains("移動（全画面）"),
+        help.contains("キー") && help.contains("コマンド") && help.contains("スクロール") && help.contains("移動（全画面）"),
         "{help}"
     );
     assert_no_english_dialog_text(&help);
     app.handle_key(Key::Esc).unwrap();
     app.handle_key(Key::Char('q')).unwrap();
 
-    app.handle_key(Key::Char('n')).unwrap();
+    super::support::tui_command(&mut app, "create");
     let create = render(&app, 110, 28);
     assert!(create.contains("課題の作成") && create.contains("件名:"), "{create}");
     assert_no_english_dialog_text(&create);

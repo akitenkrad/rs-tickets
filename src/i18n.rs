@@ -101,10 +101,10 @@ pub struct TuiLabels {
     pub calendar_compact: &'static [KeyHelpPair],
     pub settings_compact: &'static [KeyHelpPair],
     pub compact_shared: &'static [KeyHelpPair],
-    pub footer_toggle: KeyHelpPair,
-    pub footer_toggle_short: KeyHelpPair,
     pub key_help: &'static str,
-    /// The heading of the keys every screen shares (screen, ledger, refresh, help, quit).
+    pub keys_heading: &'static str,
+    pub commands_heading: &'static str,
+    /// The heading of the keys every screen shares (screen, refresh, help, command, quit).
     pub shared_heading: &'static str,
     /// The shared keys of the footer. `q` quits, except on the details (`detail_back`).
     pub shared_help: &'static [KeyHelpPair],
@@ -285,7 +285,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             tab_switch: "Tab switch",
             list_help: &[
                 ("Move", &[("↑↓/jk", "move"), ("Space", "fold"), ("→/l", "open"), ("←/h", "fold")]),
-                ("Issue", &[("s", "status"), ("d", "dates"), ("n", "new"), ("m", "sprint"), ("O", "notes")]),
+                ("Issue", &[("O", "notes")]),
                 (
                     "View",
                     &[
@@ -296,51 +296,25 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                         ("z/Z", "fold/open all"),
                         ("b", "Backlog"),
                         ("v", "views"),
-                        ("V", "save view"),
                     ],
                 ),
             ],
-            detail_help: &[
-                ("Move", &[("↑↓/jk", "scroll"), ("Esc/h", "back")]),
-                ("Edit", &[("s", "status"), ("d", "dates"), ("p", "properties"), ("m", "sprint")]),
-                ("Body", &[("e", "description"), ("c", "comment"), ("O", "notes")]),
-            ],
-            list_compact: &[
-                ("Enter", "details"),
-                ("/", "search"),
-                ("f", "filter"),
-                ("v", "views"),
-                ("s", "status"),
-                ("n", "new"),
-            ],
-            detail_compact: &[("Esc", "back"), ("s", "status"), ("d", "dates"), ("e", "description"), ("c", "comment")],
-            sprint_compact: &[("Enter", "details"), ("m", "move"), ("s", "status"), ("[]", "sprint")],
-            planning_compact: &[("Space", "mark"), (">/<", "move"), ("[]", "sprint"), ("Enter", "details")],
+            detail_help: &[("Move", &[("↑↓/jk", "scroll"), ("Esc/h", "back")]), ("Issue", &[("O", "notes")])],
+            list_compact: &[("Enter", "details"), ("/", "search"), ("f", "filter"), ("v", "views")],
+            detail_compact: &[("Esc", "back"), ("O", "notes")],
+            sprint_compact: &[("Enter", "details"), ("x", "completed"), ("[]", "sprint")],
+            planning_compact: &[("Space", "mark"), ("[]", "sprint"), ("Enter", "details")],
             wbs_compact: &[("Enter", "details"), ("[]", "7 days"), ("+/-", "zoom"), ("t", "today")],
             calendar_compact: &[("Enter", "details"), ("m", "month⇄week"), ("[]", "prev/next"), ("v", "saved view")],
             settings_compact: &[("Enter/e", "change")],
-            compact_shared: &[("Tab", "screen"), ("?", "help"), ("F", "guide")],
-            footer_toggle: ("F", "toggle guide"),
-            footer_toggle_short: ("F", "guide"),
-            key_help: "Key help",
+            compact_shared: &[("Tab", "screen"), ("?", "help"), (":", "command")],
+            key_help: "Help",
+            keys_heading: "Keys",
+            commands_heading: "Commands",
             shared_heading: "General",
-            shared_help: &[
-                ("Tab", "next screen"),
-                ("L", "ledger"),
-                ("A", "all ledgers"),
-                ("r", "refresh"),
-                ("?", "help"),
-                ("q", "quit"),
-            ],
+            shared_help: &[("Tab", "next screen"), ("r", "refresh"), ("?", "help"), (":", "command"), ("q", "quit")],
             detail_back: ("q", "back"),
-            shared_help_short: &[
-                ("Tab", "screen"),
-                ("L", "ledger"),
-                ("A", "all"),
-                ("r", "reload"),
-                ("?", "help"),
-                ("q", "quit"),
-            ],
+            shared_help_short: &[("Tab", "screen"), ("r", "reload"), ("?", "help"), (":", "command"), ("q", "quit")],
             movement_heading: "Movement",
             movement_help: &[
                 ("↑↓/jk", "one row"),
@@ -356,8 +330,6 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("Esc/h/q", "back"),
             ],
             screen_switch_help: &[
-                ("L", "ledger"),
-                ("A", "all ledgers (keys ledger:KEY)"),
                 ("Tab/Shift+Tab", "next/previous screen"),
                 ("1-6", "Issues, Sprint, Planning, WBS, Calendar, Settings"),
             ],
@@ -450,45 +422,14 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             viewed_from_search: "Viewed from search",
             sprint_help: &[
                 ("Move", &[("↑↓/jk", "row"), ("[]", "sprint"), ("/", "search")]),
-                (
-                    "Issue",
-                    &[
-                        ("Enter", "details"),
-                        ("m", "move"),
-                        ("s", "status"),
-                        ("x", "completed"),
-                        ("o", "sort"),
-                        ("O", "notes"),
-                    ],
-                ),
-                (
-                    "Sprint",
-                    &[
-                        ("N", "new"),
-                        ("E", "edit"),
-                        ("S", "start"),
-                        ("C", "complete"),
-                        ("D", "delete"),
-                        ("3", "planning"),
-                    ],
-                ),
+                ("Issue", &[("Enter", "details"), ("x", "completed"), ("o", "sort"), ("O", "notes")]),
             ],
             planning_help: &[
                 ("Move", &[("↑↓/jk", "row"), ("←→/hl", "table"), ("[]", "sprint")]),
-                (
-                    "Plan",
-                    &[
-                        ("Space", "mark"),
-                        (">/<", "move"),
-                        ("p", "points"),
-                        ("o", "sort"),
-                        ("/", "filter"),
-                        ("Esc", "clear filter"),
-                    ],
-                ),
-                ("Sprint", &[("N", "new"), ("Enter", "details"), ("O", "notes")]),
+                ("Plan", &[("Space", "mark"), ("o", "sort"), ("/", "filter"), ("Esc", "clear filter")]),
+                ("Issue", &[("Enter", "details"), ("O", "notes")]),
             ],
-            planning_no_issues: "No issues. Press > in Backlog to add",
+            planning_no_issues: "No issues. Use :sprint add in Backlog to add",
             planning_no_backlog_issues: "No issues",
             planning_load: "Load",
             planning_unestimated: "Unestimated",
@@ -505,7 +446,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                     ],
                 ),
                 ("Period", &[("[]", "7 days"), ("+/-", "zoom"), ("a", "all"), ("t", "today")]),
-                ("Edit", &[("s", "status"), ("d", "dates"), ("v", "source")]),
+                ("View", &[("v", "source")]),
             ],
             wbs_sprint_help: &[
                 (
@@ -519,7 +460,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                     ],
                 ),
                 ("Period", &[("[]", "7 days"), ("+/-", "zoom"), ("a", "all"), ("t", "today")]),
-                ("View", &[("s", "status"), ("v", "source"), ("x", "completed"), ("d", "dates")]),
+                ("View", &[("v", "source"), ("x", "completed")]),
             ],
             calendar_help: &[
                 ("Move", &[("←→/hl", "day"), ("↑↓/jk", "week/row"), ("g/G", "first/last")]),
@@ -594,10 +535,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             tab_switch: "Tab 切替",
             list_help: &[
                 ("移動", &[("↑↓/jk", "移動"), ("Space", "折畳"), ("→/l", "開く"), ("←/h", "畳む")]),
-                (
-                    "課題",
-                    &[("s", "状態"), ("d", "日付"), ("n", "作成"), ("m", "スプリント"), ("O", "ノート")],
-                ),
+                ("課題", &[("O", "ノート")]),
                 (
                     "表示",
                     &[
@@ -608,51 +546,25 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                         ("z/Z", "全部畳む/開く"),
                         ("b", "バックログ"),
                         ("v", "ビュー"),
-                        ("V", "ビュー保存"),
                     ],
                 ),
             ],
-            detail_help: &[
-                ("移動", &[("↑↓/jk", "スクロール"), ("Esc/h", "戻る")]),
-                ("編集", &[("s", "状態"), ("d", "日付"), ("p", "プロパティ"), ("m", "スプリント")]),
-                ("本文", &[("e", "説明"), ("c", "コメント"), ("O", "ノート")]),
-            ],
-            list_compact: &[
-                ("Enter", "詳細"),
-                ("/", "検索"),
-                ("f", "フィルタ"),
-                ("v", "ビュー"),
-                ("s", "状態"),
-                ("n", "作成"),
-            ],
-            detail_compact: &[("Esc", "戻る"), ("s", "状態"), ("d", "日付"), ("e", "説明"), ("c", "コメント")],
-            sprint_compact: &[("Enter", "詳細"), ("m", "出し入れ"), ("s", "状態"), ("[]", "スプリント")],
-            planning_compact: &[("Space", "印"), (">/<", "移動"), ("[]", "スプリント"), ("Enter", "詳細")],
+            detail_help: &[("移動", &[("↑↓/jk", "スクロール"), ("Esc/h", "戻る")]), ("課題", &[("O", "ノート")])],
+            list_compact: &[("Enter", "詳細"), ("/", "検索"), ("f", "フィルタ"), ("v", "ビュー")],
+            detail_compact: &[("Esc", "戻る"), ("O", "ノート")],
+            sprint_compact: &[("Enter", "詳細"), ("x", "完了済み"), ("[]", "スプリント")],
+            planning_compact: &[("Space", "印"), ("[]", "スプリント"), ("Enter", "詳細")],
             wbs_compact: &[("Enter", "詳細"), ("[]", "7日移動"), ("+/-", "拡大縮小"), ("t", "今日")],
             calendar_compact: &[("Enter", "詳細"), ("m", "月⇄週"), ("[]", "前/次"), ("v", "保存ビュー")],
             settings_compact: &[("Enter/e", "変更")],
-            compact_shared: &[("Tab", "画面"), ("?", "ヘルプ"), ("F", "案内")],
-            footer_toggle: ("F", "案内の切替"),
-            footer_toggle_short: ("F", "案内"),
-            key_help: "キー一覧",
+            compact_shared: &[("Tab", "画面"), ("?", "ヘルプ"), (":", "コマンド")],
+            key_help: "ヘルプ",
+            keys_heading: "キー",
+            commands_heading: "コマンド",
             shared_heading: "共通",
-            shared_help: &[
-                ("Tab", "次の画面"),
-                ("L", "台帳"),
-                ("A", "全台帳"),
-                ("r", "再読込"),
-                ("?", "ヘルプ"),
-                ("q", "終了"),
-            ],
+            shared_help: &[("Tab", "次の画面"), ("r", "再読込"), ("?", "ヘルプ"), (":", "コマンド"), ("q", "終了")],
             detail_back: ("q", "戻る"),
-            shared_help_short: &[
-                ("Tab", "画面"),
-                ("L", "台帳"),
-                ("A", "全台帳"),
-                ("r", "更新"),
-                ("?", "ヘルプ"),
-                ("q", "終了"),
-            ],
+            shared_help_short: &[("Tab", "画面"), ("r", "更新"), ("?", "ヘルプ"), (":", "コマンド"), ("q", "終了")],
             movement_heading: "移動（全画面）",
             movement_help: &[
                 ("↑↓/jk", "1 行"),
@@ -667,12 +579,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                 ("Ctrl+d/u", "半ページ下/上"),
                 ("Esc/h/q", "戻る"),
             ],
-            screen_switch_help: &[
-                ("L", "台帳の切替"),
-                ("A", "全台帳の表示（キーは 台帳:キー）"),
-                ("Tab/Shift+Tab", "次/前の画面"),
-                ("1-6", "課題・スプリント・計画・WBS・カレンダー・設定"),
-            ],
+            screen_switch_help: &[("Tab/Shift+Tab", "次/前の画面"), ("1-6", "課題・スプリント・計画・WBS・カレンダー・設定")],
             status: "ステータスの選択",
             completion_confirm: "完了の確認",
             completion_confirm_hint: "y: すべて完了にする · n/Esc: やめる",
@@ -762,38 +669,14 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             viewed_from_search: "検索から表示中",
             sprint_help: &[
                 ("移動", &[("↑↓/jk", "行"), ("[]", "スプリント"), ("/", "検索")]),
-                (
-                    "課題",
-                    &[
-                        ("Enter", "詳細"),
-                        ("m", "出し入れ"),
-                        ("s", "状態"),
-                        ("x", "完了済み"),
-                        ("o", "並べ替え"),
-                        ("O", "ノート"),
-                    ],
-                ),
-                (
-                    "スプリント",
-                    &[("N", "作成"), ("E", "編集"), ("S", "開始"), ("C", "終了"), ("D", "削除"), ("3", "計画")],
-                ),
+                ("課題", &[("Enter", "詳細"), ("x", "完了済み"), ("o", "並べ替え"), ("O", "ノート")]),
             ],
             planning_help: &[
                 ("移動", &[("↑↓/jk", "行"), ("←→/hl", "表"), ("[]", "スプリント")]),
-                (
-                    "計画",
-                    &[
-                        ("Space", "印"),
-                        (">/<", "移動"),
-                        ("p", "ポイント"),
-                        ("o", "並び"),
-                        ("/", "絞込"),
-                        ("Esc", "絞込を消す"),
-                    ],
-                ),
-                ("スプリント", &[("N", "作成"), ("Enter", "詳細"), ("O", "ノート")]),
+                ("計画", &[("Space", "印"), ("o", "並び"), ("/", "絞込"), ("Esc", "絞込を消す")]),
+                ("課題", &[("Enter", "詳細"), ("O", "ノート")]),
             ],
-            planning_no_issues: "課題がありません．Backlog で > を押して追加",
+            planning_no_issues: "課題がありません．Backlog で :sprint add を実行して追加",
             planning_no_backlog_issues: "課題がありません",
             planning_load: "負荷",
             planning_unestimated: "未見積",
@@ -810,7 +693,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                     ],
                 ),
                 ("期間", &[("[]", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("t", "今日")]),
-                ("編集", &[("s", "状態"), ("d", "日付"), ("v", "対象")]),
+                ("表示", &[("v", "対象")]),
             ],
             wbs_sprint_help: &[
                 (
@@ -824,7 +707,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                     ],
                 ),
                 ("期間", &[("[]", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("t", "今日")]),
-                ("表示", &[("s", "状態"), ("v", "対象"), ("x", "完了済み"), ("d", "日付")]),
+                ("表示", &[("v", "対象"), ("x", "完了済み")]),
             ],
             calendar_help: &[
                 ("移動", &[("←→/hl", "日"), ("↑↓/jk", "週/行"), ("g/G", "先頭/末尾")]),
@@ -915,6 +798,146 @@ pub fn query_labels(lang: Lang) -> QueryLabels {
             pinned_open: "固定中の未完了",
             due_open: "期限切れ・今日期限の未完了",
         },
+    }
+}
+
+pub fn tui_command_description(lang: Lang, name: &str) -> &'static str {
+    match (lang, name) {
+        (Lang::En, "create") => "Open issue creation; arguments prefill type and summary",
+        (Lang::En, "transition") => "Change the selected issue status",
+        (Lang::En, "priority") => "Change priority",
+        (Lang::En, "due") => "Change or clear the due date",
+        (Lang::En, "start") => "Change or clear the start date",
+        (Lang::En, "dates") => "Open the dates dialog",
+        (Lang::En, "prop") => "Open issue properties",
+        (Lang::En, "points") => "Change or clear story points",
+        (Lang::En, "edit") => "Edit the description",
+        (Lang::En, "comment") => "Add a comment",
+        (Lang::En, "sprint add") => "Move issues to a sprint",
+        (Lang::En, "sprint move") => "Open the sprint move dialog",
+        (Lang::En, "backlog") => "Return issues to the backlog",
+        (Lang::En, "sprint new") => "Create a sprint",
+        (Lang::En, "sprint edit") => "Edit the selected sprint",
+        (Lang::En, "sprint start") => "Start the selected sprint",
+        (Lang::En, "sprint complete") => "Complete the selected sprint",
+        (Lang::En, "sprint delete") => "Delete the selected sprint after confirmation",
+        (Lang::En, "store") => "Switch ledger",
+        (Lang::En, "store all") => "Toggle the view of every ledger",
+        (Lang::En, "filter") => "Open filters",
+        (Lang::En, "sort") => "Change sorting",
+        (Lang::En, "view") => "Open or apply a saved view",
+        (Lang::En, "view save") => "Save the current view",
+        (Lang::En, "goto") => "Open an issue by key",
+        (Lang::En, "set footer") => "Open footer settings",
+        (Lang::En, "set") => "Change a setting",
+        (Lang::En, "open") => "Open a linked note",
+        (Lang::En, "reload") => "Reload data",
+        (Lang::En, "help") => "Open help",
+        (Lang::En, "q") => "Quit",
+        (Lang::Ja, "create") => "課題作成画面を開く（引数で種類と要約を初期入力）",
+        (Lang::Ja, "transition") => "選択した課題の状態を変更",
+        (Lang::Ja, "priority") => "優先度を変更",
+        (Lang::Ja, "due") => "期限を変更または解除",
+        (Lang::Ja, "start") => "開始日を変更または解除",
+        (Lang::Ja, "dates") => "日付画面を開く",
+        (Lang::Ja, "prop") => "課題の属性画面を開く",
+        (Lang::Ja, "points") => "ポイントを変更または解除",
+        (Lang::Ja, "edit") => "説明を編集",
+        (Lang::Ja, "comment") => "コメントを追加",
+        (Lang::Ja, "sprint add") => "課題をスプリントへ移す",
+        (Lang::Ja, "sprint move") => "スプリントの移動画面を開く",
+        (Lang::Ja, "backlog") => "課題をバックログへ戻す",
+        (Lang::Ja, "sprint new") => "スプリントを作成",
+        (Lang::Ja, "sprint edit") => "選択したスプリントを編集",
+        (Lang::Ja, "sprint start") => "選択したスプリントを開始",
+        (Lang::Ja, "sprint complete") => "選択したスプリントを終了",
+        (Lang::Ja, "sprint delete") => "確認後に選択したスプリントを削除",
+        (Lang::Ja, "store") => "台帳を切り替える",
+        (Lang::Ja, "store all") => "全台帳の表示を切り替える",
+        (Lang::Ja, "filter") => "フィルタ画面を開く",
+        (Lang::Ja, "sort") => "並び順を変更",
+        (Lang::Ja, "view") => "保存済みビューを開く・適用",
+        (Lang::Ja, "view save") => "現在のビューを保存",
+        (Lang::Ja, "goto") => "課題キーを指定して開く",
+        (Lang::Ja, "set footer") => "フッタ設定を開く",
+        (Lang::Ja, "set") => "設定を変更",
+        (Lang::Ja, "open") => "関連ノートを開く",
+        (Lang::Ja, "reload") => "再読込",
+        (Lang::Ja, "help") => "ヘルプを開く",
+        (Lang::Ja, "q") => "終了",
+        _ => "",
+    }
+}
+
+pub fn tui_command_expected_one_value(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "expected one value",
+        Lang::Ja => "値を1つ指定してください",
+    }
+}
+
+pub fn tui_command_unterminated_quote(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Unterminated quoted value",
+        Lang::Ja => "引用符が閉じていません",
+    }
+}
+
+pub fn tui_command_unknown(lang: Lang, name: &str, suggestion: Option<&str>) -> String {
+    match (lang, suggestion) {
+        (Lang::En, Some(suggestion)) => format!("Unknown command: {name} (did you mean {suggestion}?)"),
+        (Lang::En, None) => format!("Unknown command: {name}"),
+        (Lang::Ja, Some(suggestion)) => format!("不明なコマンドです: {name}（{suggestion} ですか？）"),
+        (Lang::Ja, None) => format!("不明なコマンドです: {name}"),
+    }
+}
+
+pub fn tui_command_unavailable(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Command is not available on this screen",
+        Lang::Ja => "この画面では使えません",
+    }
+}
+
+pub fn tui_command_points_value(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "points must be a non-negative number or none",
+        Lang::Ja => "ポイントには0以上の数値または none を指定してください",
+    }
+}
+
+pub fn tui_command_sprint_number(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "sprint number must be an integer",
+        Lang::Ja => "スプリント番号には整数を指定してください",
+    }
+}
+
+pub fn tui_command_setting_value(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "expected a setting and value",
+        Lang::Ja => "設定項目と値を指定してください",
+    }
+}
+
+pub fn tui_command_footer_value(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "footer must be full, compact, or hidden",
+        Lang::Ja => "footer には full，compact，hidden のいずれかを指定してください",
+    }
+}
+
+pub fn tui_command_unknown_setting(lang: Lang, name: &str) -> String {
+    match lang {
+        Lang::En => format!("unknown setting {name}"),
+        Lang::Ja => format!("不明な設定項目です: {name}"),
+    }
+}
+
+pub fn tui_command_unknown_issue_type(lang: Lang, name: &str) -> String {
+    match lang {
+        Lang::En => format!("unknown issue type {name}"),
+        Lang::Ja => format!("不明な課題の種類です: {name}"),
     }
 }
 

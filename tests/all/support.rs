@@ -8,9 +8,17 @@ use rs_tickets::jira::JiraClient;
 use rs_tickets::tui::app::{App, Key};
 
 pub fn show_full_footer(app: &mut App) {
-    app.handle_key(Key::Char('F')).unwrap();
-    app.handle_key(Key::Char('F')).unwrap();
-    app.handle_key(Key::Char('\0')).unwrap();
+    tui_command(app, "set footer");
+    app.handle_key(Key::Up).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+}
+
+pub fn tui_command(app: &mut App, command: &str) {
+    app.handle_key(Key::Char(':')).unwrap();
+    for character in command.chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    app.handle_key(Key::Enter).unwrap();
 }
 
 pub const NOW: &str = "2026-12-02T03:04:05.678Z";

@@ -31,8 +31,6 @@ The query language is described in [Query language](query.md).
 
 ## Global keys
 
-**Keys changed from earlier versions:** Calendar is now `5`, and Settings has moved from `5` to `6`. The other screens were previously renumbered (`3` Planning and `4` WBS; before that, `3` WBS, `4` Settings, and `5` Planning); the WBS period moves with `[` / `]` instead of `←` / `→`, which now fold and open like `h` / `l`; notes open with `O` on the detail view too (`o` no longer does); and the list saves a view with `V` instead of `S`.
-
 The TUI only uses keys every keyboard has: letters, arrows, `Enter`, `Esc`, `Tab`, `Shift+Tab`, `Backspace`, and `Ctrl`+letter. No function, `PageUp`/`PageDown`, or `Home`/`End` keys are needed.
 
 These work on every screen, the detail view included, when no dialog is open.
@@ -41,22 +39,20 @@ These work on every screen, the detail view included, when no dialog is open.
 |---|---|
 | `1` `2` `3` `4` `5` `6` | Show Issues, Sprint, Planning, WBS, Calendar, or Settings |
 | `Tab` / `Shift+Tab` | Next / previous screen (Issues → Sprint → Planning → WBS → Calendar → Settings → Issues) |
-| `L` | Choose a ledger, or the view of every ledger (see [Ledgers](#ledgers)) |
-| `A` | Show the issues of every ledger, or return to the current ledger |
 | `r` | Reload now |
 | `?` | Show the keys of the current screen; `Esc` or `q` closes it |
-| `F` | Cycle the key guide through full, one line, and hidden |
+| `:` | Open the command line |
 | `q` | Quit; on the detail view, go back |
 
 Leaving the detail view with a number or `Tab` does not come back to it. In every dialog, `Esc` cancels.
 
 **Tab row.** The top line always shows the six screens, with the current one in bold and underlined (Issues while the details are open). At its right are the issue count and, in a [ledger](#ledgers), the ledger shown (`All ledgers` in the view of every ledger); a single file shows no name. On a narrow terminal the `Tab switch` hint goes first, then the count, then the program name and some of the room between the tabs; the ledger name stays as long as anything on the right does.
 
-**Footer.** The key guide has three levels, cycled with `F` and saved as `[tui] footer`. The default, `compact`, uses one line for the main keys of the current screen followed by `Tab screen`, `? help`, and `F guide`. It drops trailing screen keys and adds `…` when space is short, keeping at least one, then uses keys without words on narrower terminals. `full` uses the grouped two-line screen guide and separate shared-key line from earlier versions, which adds `F` after `?` when it fits (on a narrow terminal `F` gives way before the words do); on a terminal under 20 lines, its screen keys take one line. `hidden` leaves only the status line, with a dim `? F` reminder at the right. The full `?` help is unchanged at every level.
+**Footer.** The key guide contains keys only. The default, `compact`, uses one line for the main keys of the current screen and the shared keys. `full` uses a grouped two-line screen guide and a separate shared-key line. `hidden` leaves only the status line, with a dim `? :` reminder. Change the level with `:set footer` or on the Settings screen; it is saved as `[tui] footer`. Commands are listed only in help.
 
 **Errors.** When a key fails, or the periodic refresh does, the error is shown in the status line and the TUI stays open. The next key clears it.
 
-**Help (`?`).** Shows only the current screen: every full key group, then the movement keys, then the shared keys, including `F toggle guide`.
+**Help (`?` or `:help`).** Has two sections: the keys of the current screen, followed by the commands available there. `:help <command>` opens the description of one command.
 
 ### Movement
 
@@ -70,6 +66,30 @@ The same keys move on every screen and in every dialog that lists choices.
 | `Enter` | Show the details of the selected issue |
 | `Esc` | Go back from the details; on Issues, leave a search, or else clear the filter; on Planning, clear the filter; otherwise nothing |
 | `←` `→`, `h` `l` | The arrows always mean the same as `h` / `l`: on Issues and WBS fold / open (or select the parent); on Planning switch tables; on Calendar move one day |
+
+## Command mode
+
+Press `:` to open the command line at the bottom. `Enter` executes, `Esc` cancels, and `Backspace` closes it when the line is empty. `↑` and `↓` walk command history for this TUI session. `Tab` completes command names, aliases, statuses, issue types, priorities, ledger names, sprint numbers, and issue keys. Candidates are shown above the line and narrow as you type. Quote values containing spaces, for example `:transition "In Progress"`.
+
+Without an argument, a command opens the existing dialog. With an argument, it applies immediately. An issue command targets the selected row; on Planning, marked rows take precedence and the command applies to all of them. Results, invalid commands with a nearby suggestion, and commands unavailable on the current screen appear in the status line.
+
+| Command | Alias | Action |
+|---|---|---|
+| `:create [type] [summary]` | `:new` | Open issue creation, optionally prefilling type and summary |
+| `:transition <status>` | `:st` | Change status |
+| `:priority <name\|none>` | `:pri` | Change or clear priority |
+| `:due <date\|none>` / `:start <date\|none>` / `:dates` | — | Change or open date fields |
+| `:prop` / `:points <number\|none>` | — | Open properties or change planning points |
+| `:edit` / `:comment` | — | Edit the description or add a comment |
+| `:sprint add [number]` / `:sprint move` / `:backlog` | — | Move issues between a sprint and the backlog |
+| `:sprint new` / `:sprint edit` / `:sprint start` / `:sprint complete` / `:sprint delete` | — | Operate on the selected sprint; delete still asks for confirmation |
+| `:store <name>` / `:store all` | — | Switch ledger or toggle the every-ledger view |
+| `:filter` / `:sort` / `:view [name]` / `:view save [name]` | — | Change or save display conditions |
+| `:goto <issue-key>` | `:g` | Open an issue's details |
+| `:set footer` / `:set <item> <value>` | — | Change footer or another Settings item |
+| `:open` / `:reload` | — | Open a note or reload data |
+| `:help [command]` | `:h` | Open help |
+| `:q` | `:quit` | Quit |
 
 ## Issues screen
 
@@ -88,13 +108,8 @@ The list shows the query result as a tree: epics, then their tasks, then subtask
 | `f` | Filter the list |
 | `o` | Choose the sort order |
 | `v` | Open saved views |
-| `V` | Save the current list state as a view (previously `S`) |
 | `x` | Show or hide completed issues |
 | `b` | Toggle the backlog view |
-| `s` | Change the status |
-| `d` | Edit start and due dates |
-| `n` | Create an issue |
-| `m` | Move the issue to a sprint or the backlog |
 | `O` | Open the selected issue's notes (see [Obsidian notes](#obsidian-notes)) |
 
 **Search (`/`).** Type a query and press `Enter`. Text that does not parse as a query becomes a case-insensitive summary search (`summary ~ "text"`). If the query cannot run, the list stays as it was and the error is shown. `Esc` returns to the list before the search.
@@ -125,21 +140,21 @@ Filters are kept separately from the query, so changing the query or toggling th
 
 **Sort (`o`).** Choose Due, Start, Priority, Status, Type, Updated, Created, Key, or Summary, or "Reset to default". `↑` `↓` select, `Tab` or `r` reverses the direction, and `Enter` applies; choosing the active field again reverses it. Priority order uses each issue's position in its project's list. Sorting applies separately among siblings at every level of the tree, with due date, priority, and creation time as tie-breakers. "Reset to default" returns to the `ORDER BY` of the query, or to key order when there is none.
 
-**Saved views (`v`, `V`).** `V` prompts for a name and saves the query, filter, sort key and direction, completed toggle, and backlog toggle in the database for the current project. If an active view exists, its name is prefilled; an existing name requires `y` before it is overwritten. `v` lists the project's views with short summaries. Select with `↑` `↓` (`g` / `G` for the first / last) and apply with `Enter`; `r` prompts for a new name, and `d` asks for `y`/`n` confirmation before deletion. `Esc` closes any view dialog.
+**Saved views (`v`, `:view`, `:view save`).** `:view save` prompts for a name and saves the query, filter, sort key and direction, completed toggle, and backlog toggle in the database for the current project. Supplying a name saves immediately. If an active view exists, its name is prefilled; an existing name requires `y` before it is overwritten. `v` or `:view` lists the project's views with short summaries; `:view <name>` applies one immediately. Select with `↑` `↓` (`g` / `G` for the first / last) and apply with `Enter`; `r` prompts for a new name, and `d` asks for `y`/`n` confirmation before deletion. `Esc` closes any view dialog.
 
 The header shows `View: <name>` beside the Query/Filter/Sort lines while the recalled or newly saved state is unchanged. It shows `View: <name>*` after changing the query, filter, sort, completed toggle, or backlog toggle. Saved filter values are names. A type renamed through `project type rename` resolves through its alias; a missing type or status is dropped and reported in the status line.
 
-**Status (`s`).** Lists the statuses the workflow allows. `↑` `↓` select and `Enter` applies. When you choose a status of category `done` for an issue that has unfinished descendants, a confirmation dialog shows how many there are and up to three of their keys. Press `y` to move the issue and every unfinished descendant to that status in one transaction, or `n` or `Esc` to change nothing.
+**Status (`:transition`).** Without an argument, lists the statuses the workflow allows. `↑` `↓` select and `Enter` applies. When you choose a status of category `done` for an issue that has unfinished descendants, a confirmation dialog shows how many there are and up to three of their keys. Press `y` to move the issue and every unfinished descendant to that status in one transaction, or `n` or `Esc` to change nothing.
 
-**Dates (`d`).** Edit the start and due dates as `YYYY-MM-DD`. `Tab` switches between them, `Backspace` deletes a character, an empty field clears the date, and `Enter` saves. An invalid date, or a start date after the due date, is rejected.
+**Dates (`:dates`, `:due`, `:start`).** The dialog edits the start and due dates as `YYYY-MM-DD`. `Tab` switches between them, `Backspace` deletes a character, an empty field clears the date, and `Enter` saves. An invalid date, or a start date after the due date, is rejected. `:due` and `:start` with a date, or `none`, apply directly.
 
-**Create (`n`).** The dialog has Summary, Type, Priority, Parent, Start, and Due fields. `Tab` moves between them. Type is a choice in the project's configured order; `←` / `→` cycle it and `Space` chooses the next value. The default is the type named `TASK` (case-insensitive), otherwise the first hierarchy-0 type, otherwise the first configured type. Priority uses the same keys and offers None followed by the project's configured priorities.
+**Create (`:create`).** The dialog has Summary, Type, Priority, Parent, Start, and Due fields. Optional type and summary arguments prefill those fields. `Tab` moves between them. Type is a choice in the project's configured order; `←` / `→` cycle it and `Space` chooses the next value. The default is the type named `TASK` (case-insensitive), otherwise the first hierarchy-0 type, otherwise the first configured type. Priority uses the same keys and offers None followed by the project's configured priorities.
 
 If the selected issue is a valid parent for the default type—one hierarchy level above it in the same project—its key is prefilled. The type is never changed to `SUBTASK` merely because a task is selected. In the Parent field, typing searches all unarchived, unfinished valid parents in the project, even when the Issues list is filtered. Matches in the key come before matches in the summary, newest keys first. Up to eight candidates are shown; `↑` / `↓` move the highlight and `Enter` picks the highlighted key without creating the issue. An empty parent is allowed where the hierarchy permits it, and a complete key can still be typed by hand. Changing Type reloads the candidates.
 
 `Enter` from any other field (or from Parent when there is no highlighted candidate) validates the form before writing: summary, configured type and priority, parent existence/project/hierarchy, date syntax and order, and the selected type's required fields. Problems are shown inside the dialog, all entered values remain, and focus moves to the first field with a problem. A valid form opens a confirmation view with the ledger/project and every value, including the parent summary. `y` or `Enter` writes exactly once; `n` or `Esc` returns to the form. `Esc` from the form cancels. A write rejected after confirmation also returns to the form with its message and the entered values intact.
 
-**Sprint (`m`).** Available for hierarchy-0 issues. Choose an active or future sprint of the project, or "Move to backlog" when the issue is already in a sprint. Epics cannot be put into sprints; for a subtask, move its parent.
+**Sprint (`:sprint add`, `:sprint move`).** Available for hierarchy-0 issues. Choose an active or future sprint of the project, or "Move to backlog" when the issue is already in a sprint. A number supplied to `:sprint add` applies immediately. Epics cannot be put into sprints; for a subtask, move its parent.
 
 ## Detail view
 
@@ -152,19 +167,13 @@ If the selected issue is a valid parent for the default type—one hierarchy lev
 | `Ctrl+d` / `Ctrl+u` | Scroll half a page down / up |
 | `←`, `h`, `Esc`, `q` | Return to the screen the view was opened from |
 | `1`–`6`, `Tab`, `Shift+Tab` | Go to another screen |
-| `e` | Edit the description in the editor |
-| `c` | Write a comment in the editor |
-| `p` | Open the properties window |
-| `s` | Change the status (with the same completion confirmation as on the Issues screen) |
-| `d` | Edit start and due dates |
-| `m` | Move the issue to a sprint or the backlog |
 | `O` | Open the issue's notes (previously `o`; `o` now does nothing here) |
 | `r` | Reload |
 | `?` | Key help |
 
-**Editor (`e`, `c`).** The TUI leaves the alternate screen, runs the editor on a temporary Markdown file, and restores the screen afterwards. Unchanged content, or an empty comment, is not written. How the editor command is chosen is described in [Configuration](configuration.md#editor).
+**Editor (`:edit`, `:comment`).** The TUI leaves the alternate screen, runs the editor on a temporary Markdown file, and restores the screen afterwards. Unchanged content, or an empty comment, is not written. How the editor command is chosen is described in [Configuration](configuration.md#editor).
 
-**Properties (`p`).** A window with six fields:
+**Properties (`:prop`).** A window with six fields:
 
 | Field | How it is edited |
 |---|---|
@@ -189,31 +198,24 @@ The Sprint screen shows one sprint of the project of the selected issue: its nam
 | `[` / `]` | Previous / next active or future sprint |
 | `/` | Search all sprints of the project, including closed ones |
 | `Enter` | Show the selected issue's details |
-| `s` | Change the selected issue's status |
-| `m` | Move the selected issue to the backlog or to an active or future sprint |
 | `x` | Show or hide completed issues of this sprint |
 | `o` | Cycle the sort: key, summary, due date, status |
-| `N` | Create a sprint |
-| `E` | Edit the sprint |
-| `S` | Start the sprint |
-| `C` | Complete the sprint |
-| `D` | Delete the sprint |
 | `O` | Open the selected issue's notes |
-| `3`, `P` | Plan the sprint on the Planning screen |
+| `3` | Plan the sprint on the Planning screen |
 
 Issues in a pinned status always come first.
 
 - **Search (`/`).** Type part of a name or a date, select with `↑` `↓`, and press `Enter` to show that sprint. A sprint opened this way is marked "Viewed from search".
-- **Create (`N`).** Fields: Name, Start, End, and Goal; `Tab` moves between them. They are prefilled with `Sprint-<ISO week of today>`, today, and six days after today (a seven-day sprint). `Enter` creates a future sprint and shows it.
-- **Edit (`E`).** The same fields for the shown sprint. Only future and active sprints can be edited. If a value is rejected, the dialog stays open and shows the error.
-- **Start (`S`).** Makes the shown future sprint active. A project can have only one active sprint.
-- **Complete (`C`).** Choose where the unfinished issues go:
+- **Create (`:sprint new`).** Fields: Name, Start, End, and Goal; `Tab` moves between them. They are prefilled with `Sprint-<ISO week of today>`, today, and six days after today (a seven-day sprint). `Enter` creates a future sprint and shows it.
+- **Edit (`:sprint edit`).** The same fields for the shown sprint. Only future and active sprints can be edited. If a value is rejected, the dialog stays open and shows the error.
+- **Start (`:sprint start`).** Makes the shown future sprint active. A project can have only one active sprint.
+- **Complete (`:sprint complete`).** Choose where the unfinished issues go:
   - a new sprint, created in the same transaction: named `Sprint-<ISO week of its start>`, starting the day after the completed sprint ends (today if it has no end) and lasting seven days;
   - the backlog;
   - any other future sprint of the project.
 
   Finished issues stay recorded in the closed sprint.
-- **Delete (`D`).** Asks for confirmation and shows how many issues will return to the backlog; `y` deletes, `n` or `Esc` cancels. Only future and active sprints can be deleted.
+- **Delete (`:sprint delete`).** Asks for confirmation and shows how many issues will return to the backlog; `y` deletes, `n` or `Esc` cancels. Only future and active sprints can be deleted.
 
 ## WBS screen
 
@@ -232,8 +234,6 @@ The WBS screen shows issues as a numbered work breakdown (1, 1.1, 1.1.1) next to
 | `t` | Center on today |
 | `v` | Switch the source between the issue query and the sprint selected on the Sprint screen |
 | `x` | With the sprint source, show or hide completed issues |
-| `s` | Change the selected issue's status |
-| `d` | Edit the selected issue's dates |
 | `Enter` | Show the selected issue's details |
 
 With the issue-query source, the WBS uses the query of the Issues screen without its filter and sort settings. With the sprint source, it shows the issues of the selected sprint and aligns the calendar window with the sprint's dates.
@@ -290,15 +290,15 @@ font = "/path/to/font.ttc"
 
 ## Ledgers
 
-When [ledgers](sync.md) are registered, the TUI opens the ledger chosen as for any other command and can switch between them. With a single file, `L` and `A` only report that there are no ledgers.
+When [ledgers](sync.md) are registered, the TUI opens the ledger chosen as for any other command and can switch between them. With a single file, `:store` and `:store all` report that there are no ledgers.
 
-**Switching (`L`).** A list of the registered ledgers, the default marked `(default)` and the shown one `*`, followed by "All ledgers". `↑` `↓` select and `Enter` opens. The ledger opens with its own `[tui] default_jql` or default query, and the filters, sort, and view of the previous ledger are reset.
+**Switching (`:store`).** Without an argument, shows the registered ledgers, the default marked `(default)` and the shown one `*`, followed by "All ledgers". `↑` `↓` select and `Enter` opens. `:store <name>` switches immediately. The ledger opens with its own `[tui] default_jql` or default query, and the filters, sort, and view of the previous ledger are reset.
 
-**Every ledger (`A`).** The Issues screen lists the unfinished issues of every ledger as a tree, and Calendar shows them as bands, with keys such as `work:TASK-12`. In this view:
+**Every ledger (`:store all`).** The Issues screen lists the unfinished issues of every ledger as a tree, and Calendar shows them as bands, with keys such as `work:TASK-12`. In this view:
 
 - `x` shows or hides completed issues, and `Z` opens every branch.
-- `Enter`, `s`, `d`, `m`, and `O` act on the selected issue in its own ledger, so changes are written there.
-- Query, filter, sort, saved views, backlog, creating issues, and `u` are not available; the status line says so. Press `A` again to leave the view.
+- `Enter`, issue commands, and `O` act on the selected issue in its own ledger, so changes are written there.
+- Query, filter, sort, saved views, backlog, and creating issues are not available; the status line says so. Run `:store all` again to leave the view.
 - Moving to the Sprint, Planning, WBS, or Settings screen leaves the view, since those screens show one ledger. Calendar remains available.
 
 **Sync.** Writes from the TUI are committed and start a background sync, as on the command line, and creating an issue or sprint fetches first. The TUI also starts a background sync of the ledgers it shows when it opens and then every `[sync] tui_fetch_minutes` (5 minutes by default; `0` turns the periodic sync off). When a sync imports something, the revision check below reloads the screen. See [Synchronization](sync.md#synchronization).
@@ -315,9 +315,9 @@ All writes use the same operations as the CLI, record the actor `tui`, and pass 
 
 ## Sprint planning
 
-Open Planning with `3` (previously `5`), or press `P` on the Sprint screen. Tab order is Issues → Sprint → Planning → WBS → Calendar → Settings. The left table contains incomplete, unarchived level-zero Backlog issues which are not in an active or future sprint. The right table contains every issue in the selected active or future sprint, including dimmed completed issues.
+Open Planning with `3`. Tab order is Issues → Sprint → Planning → WBS → Calendar → Settings. The left table contains incomplete, unarchived level-zero Backlog issues which are not in an active or future sprint. The right table contains every issue in the selected active or future sprint, including dimmed completed issues.
 
-Use `[`/`]` to select a sprint, `h`/`l` or the arrow keys to change tables, `j`/`k`, `g`/`G`, and `Ctrl+d`/`Ctrl+u` to move, and Space to mark multiple rows. `>` moves marked Backlog issues into the sprint and `<` returns marked incomplete sprint issues to the Backlog. Each batch is one operation. `p` edits points, `o` cycles Backlog ordering, `/` filters by key or summary (`Esc` clears the filter), `N` creates a sprint, and Enter opens details. The summary shows planned and completed points, the average velocity of the latest three closed sprints, load, and unestimated count. Up to six closed-sprint velocity rows are shown when space permits.
+Use `[`/`]` to select a sprint, `h`/`l` or the arrow keys to change tables, `j`/`k`, `g`/`G`, and `Ctrl+d`/`Ctrl+u` to move, and Space to mark multiple rows. `:sprint add` moves marked Backlog issues into the selected sprint and `:backlog` returns marked incomplete sprint issues to the Backlog. Each batch is one operation. `:points` edits points, `o` cycles Backlog ordering, `/` filters by key or summary (`Esc` clears the filter), `:sprint new` creates a sprint, and Enter opens details. The summary shows planned and completed points, the average velocity of the latest three closed sprints, load, and unestimated count. Up to six closed-sprint velocity rows are shown when space permits.
 
 ## Obsidian notes
 

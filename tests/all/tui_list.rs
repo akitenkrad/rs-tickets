@@ -296,7 +296,7 @@ fn completion_tree_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
 }
 
 fn choose_done(app: &mut App) {
-    app.handle_key(Key::Char('s')).unwrap();
+    super::support::tui_command(app, "transition");
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Enter).unwrap();
 }
@@ -1060,9 +1060,9 @@ fn empty_list_and_movement_boundaries_do_not_panic_and_help_closes_with_escape()
     }
     assert!(app.visible_keys().is_empty());
     app.handle_key(Key::Char('?')).unwrap();
-    assert!(render(&app, 70, 14).contains("Key help"));
+    assert!(render(&app, 70, 14).contains("Help"));
     app.handle_key(Key::Esc).unwrap();
-    assert!(!render(&app, 70, 14).contains("Key help"));
+    assert!(!render(&app, 70, 14).contains("Help"));
     app.handle_key(Key::Char('q')).unwrap();
     assert!(app.should_quit());
 }
@@ -1539,7 +1539,7 @@ fn completing_without_unfinished_descendants_transitions_immediately() {
 fn moving_to_a_non_done_status_never_asks_for_confirmation() {
     let (_temp, db, mut app) = completion_fixture(false, false);
 
-    app.handle_key(Key::Char('s')).unwrap();
+    super::support::tui_command(&mut app, "transition");
     app.handle_key(Key::Enter).unwrap();
 
     assert!(!render(&app, 80, 24).contains("Confirm completion"));

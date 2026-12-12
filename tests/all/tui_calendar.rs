@@ -606,7 +606,7 @@ fn ledger_switch_clears_view_and_all_ledgers_prefix_keys_and_reject_views() {
     app.switch_ledger("work").unwrap();
     let work = render(&app, 110, 30);
     assert!(app.is_calendar() && work.contains("WORK-1") && work.contains("All incomplete"), "{work}");
-    app.handle_key(Key::Char('A')).unwrap();
+    super::support::tui_command(&mut app, "store all");
     assert!(app.is_all_stores() && app.is_calendar());
     let all = render(&app, 110, 30);
     assert!(all.contains("personal:CAL-1") && all.contains("work:WORK-1"), "{all}");

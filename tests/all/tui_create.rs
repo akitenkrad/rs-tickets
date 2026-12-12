@@ -107,7 +107,7 @@ fn screen(app: &App, width: u16, height: u16) -> String {
 }
 
 fn open_create(app: &mut App) {
-    app.handle_key(Key::Char('n')).unwrap();
+    super::support::tui_command(app, "create");
 }
 
 #[test]

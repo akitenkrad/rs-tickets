@@ -218,7 +218,7 @@ fn empty_planning_sprint_shows_actionable_dim_message() {
     let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
     terminal.draw(|frame| ui::draw(frame, &app)).unwrap();
     let buffer = terminal.backend().buffer();
-    let message = "No issues. Press > in Backlog to add";
+    let message = "No issues. Use :sprint add in Backlog to add";
     let row = (0..24)
         .find(|&y| (0..120).map(|x| buffer[(x, y)].symbol()).collect::<String>().contains(message))
         .expect("empty sprint message");
@@ -237,7 +237,7 @@ fn empty_planning_sprint_shows_actionable_dim_message() {
     let mut terminal = Terminal::new(TestBackend::new(160, 24)).unwrap();
     terminal.draw(|frame| ui::draw(frame, &japanese)).unwrap();
     let buffer = terminal.backend().buffer();
-    let message = "課題がありません．Backlog で > を押して追加";
+    let message = "課題がありません．Backlog で :sprint add を実行して追加";
     assert!((0..24).any(|row| {
         (0..160).any(|start| {
             let mut column = start;
@@ -266,7 +266,7 @@ fn planning_screen_moves_marked_issues_as_one_operation() {
     app.handle_key(Key::Char(' ')).unwrap();
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Char(' ')).unwrap();
-    app.handle_key(Key::Char('>')).unwrap();
+    super::support::tui_command(&mut app, "sprint add");
     assert!(app.planning_backlog_keys().is_empty());
     assert_eq!(app.planning_sprint_keys(), vec![first.as_str(), second.as_str()]);
     assert_eq!(Store::open(&db).unwrap().sprint(sprint_id, true).unwrap().issues.unwrap().len(), 2);
@@ -283,7 +283,7 @@ fn planning_points_filter_and_cursor_identity_survive_edits() {
     drop(store);
     let mut app = app(&db);
     app.handle_key(Key::Char('3')).unwrap();
-    app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(&mut app, "points");
     app.handle_key(Key::Char('8')).unwrap();
     app.handle_key(Key::Enter).unwrap();
     assert_eq!(Store::open(&db).unwrap().issue(&alpha, false, false).unwrap().story_points, Some(8.0));
@@ -317,7 +317,7 @@ fn planning_does_not_remove_completed_issue_from_sprint() {
     let mut app = app(&db);
     app.handle_key(Key::Char('3')).unwrap();
     app.handle_key(Key::Right).unwrap();
-    app.handle_key(Key::Char('<')).unwrap();
+    super::support::tui_command(&mut app, "backlog");
     assert_eq!(app.planning_sprint_keys(), vec![key.as_str()]);
     assert!(app.status_message().unwrap().contains("Skipped 1"));
 }
@@ -331,13 +331,13 @@ fn planning_points_typing_replaces_the_current_value() {
     drop(store);
     let mut app = app(&db);
     app.handle_key(Key::Char('3')).unwrap();
-    app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(&mut app, "points");
     app.handle_key(Key::Char('8')).unwrap();
     app.handle_key(Key::Enter).unwrap();
     assert_eq!(Store::open(&db).unwrap().issue(&key, false, false).unwrap().story_points, Some(8.0));
 
     // Backspace edits the current value instead of replacing it.
-    app.handle_key(Key::Char('p')).unwrap();
+    super::support::tui_command(&mut app, "points");
     app.handle_key(Key::Backspace).unwrap();
     app.handle_key(Key::Char('5')).unwrap();
     app.handle_key(Key::Enter).unwrap();

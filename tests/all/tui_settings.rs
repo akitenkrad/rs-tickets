@@ -123,7 +123,7 @@ impl Editor for OutcomeEditor {
 
 #[test]
 fn description_and_comment_request_one_full_redraw_for_every_editor_outcome() {
-    for key in [Key::Char('e'), Key::Char('c')] {
+    for command in ["edit", "comment"] {
         for outcome in [EditOutcome::Changed, EditOutcome::Unchanged, EditOutcome::Failed] {
             let directory = tempfile::tempdir().unwrap();
             let db = create_database(&directory);
@@ -136,9 +136,9 @@ fn description_and_comment_request_one_full_redraw_for_every_editor_outcome() {
             )
             .unwrap();
             app.handle_key(Key::Enter).unwrap();
-            app.handle_key(key).unwrap();
-            assert!(app.take_full_redraw(), "missing redraw for {key:?}");
-            assert!(!app.take_full_redraw(), "redraw flag did not clear for {key:?}");
+            super::support::tui_command(&mut app, command);
+            assert!(app.take_full_redraw(), "missing redraw for {command}");
+            assert!(!app.take_full_redraw(), "redraw flag did not clear for {command}");
         }
     }
 }
@@ -277,7 +277,7 @@ fn editor_saved_in_settings_is_used_by_the_next_description_edit() {
     app.handle_key(Key::Enter).unwrap();
     app.handle_key(Key::Char('1')).unwrap();
     app.handle_key(Key::Enter).unwrap();
-    app.handle_key(Key::Char('e')).unwrap();
+    super::support::tui_command(&mut app, "edit");
 
     let issue = Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap();
     assert_eq!(issue.description, "new editor used");
