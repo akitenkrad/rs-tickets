@@ -36,6 +36,7 @@
 | `rs-tickets.projects/v1` | `schema`, `projects` | `project list` |
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
 | `rs-tickets.sprint-membership/v1` | `schema`, `removed` | `sprint remove` |
+| `rs-tickets.sprint-deleted/v1` | `schema`, `id`, `project`, `name`, `state`, `returned_to_backlog` | `sprint delete --yes` |
 | `rs-tickets.recur-rule/v1` | `schema`, `id`, `project`, `name`, `summary_template`, `type`, `parent`, `priority`, `labels`, `description_template`, `story_points`, `frequency`, `interval`, `weekday`, `month_day`, `duration_days`, `first_date`, `until_date`, `horizon_days`, `paused`, `created`, `updated` | `recur add`，`recur edit`，`recur pause`，`recur resume` |
 | `rs-tickets.recur-rules/v1` | `schema`, `rules` | `recur list` |
 | `rs-tickets.recur-show/v1` | `schema`, `rule`, `next` | `recur show` |
@@ -209,6 +210,7 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `projects/v1` | `projects: {key:string,name:string,next_seq:integer}[]` | 不可 | `{"schema":"rs-tickets.projects/v1","projects":[]}` |
 | `backup/v1` | `directory:string`，`database:string`，`export:string`，`skipped_mirrors:string[]` | 不可 | バックアップ成果物の名前 |
 | `sprint-membership/v1` | `removed:string[]` | 不可 | `{"schema":"rs-tickets.sprint-membership/v1","removed":[]}` |
+| `sprint-deleted/v1` | `id:integer`, `project:string`, `name:string`, `state:string`, `returned_to_backlog:string[]` | 不可 | `state` は削除前の状態（`future` か `active`）．`returned_to_backlog` はバックログに戻った階層 0 の課題キーを番号順に並べる |
 | `recur-rule/v1` | 契約表に示した定期課題ルールの項目 | `parent`，`priority`，`story_points`，`weekday`，`month_day`，`until_date` | add/edit/pause/resume の結果 |
 | `recur-rules/v1` | `rules:{project,name,schedule,next,paused}[]` | 各項目の `next` | プロジェクト・名前順 |
 | `recur-show/v1` | `rule: RecurRule`，`next:{date,seq,summary,start,due}[]` | ルール内の NULL 可項目 | 次の5回のプレビュー |

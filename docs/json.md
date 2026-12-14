@@ -36,6 +36,7 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.projects/v1` | `schema`, `projects` | `project list` |
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
 | `rs-tickets.sprint-membership/v1` | `schema`, `removed` | `sprint remove` |
+| `rs-tickets.sprint-deleted/v1` | `schema`, `id`, `project`, `name`, `state`, `returned_to_backlog` | `sprint delete --yes` |
 | `rs-tickets.recur-rule/v1` | `schema`, `id`, `project`, `name`, `summary_template`, `type`, `parent`, `priority`, `labels`, `description_template`, `story_points`, `frequency`, `interval`, `weekday`, `month_day`, `duration_days`, `first_date`, `until_date`, `horizon_days`, `paused`, `created`, `updated` | `recur add`, `recur edit`, `recur pause`, `recur resume` |
 | `rs-tickets.recur-rules/v1` | `schema`, `rules` | `recur list` |
 | `rs-tickets.recur-show/v1` | `schema`, `rule`, `next` | `recur show` |
@@ -209,6 +210,7 @@ Errors are one JSON line on standard error and leave standard output empty. Impo
 | `projects/v1` | `projects: {key:string,name:string,next_seq:integer}[]` | no | `{"schema":"rs-tickets.projects/v1","projects":[]}` |
 | `backup/v1` | `directory:string`, `database:string`, `export:string`, `skipped_mirrors:string[]` | no | backup artifact names |
 | `sprint-membership/v1` | `removed:string[]` | no | `{"schema":"rs-tickets.sprint-membership/v1","removed":[]}` |
+| `sprint-deleted/v1` | `id:integer`, `project:string`, `name:string`, `state:string`, `returned_to_backlog:string[]` | no | `state` is the state before deletion (`future` or `active`); `returned_to_backlog` lists the level-0 issue keys in key order |
 | `recur-rule/v1` | recurrence rule fields listed in the contract table | `parent`, `priority`, `story_points`, `weekday`, `month_day`, `until_date` | add/edit/pause/resume result |
 | `recur-rules/v1` | `rules:{project,name,schedule,next,paused}[]` | item `next` | project/name order |
 | `recur-show/v1` | `rule: RecurRule`, `next:{date,seq,summary,start,due}[]` | rule nullable fields | five-occurrence preview |
