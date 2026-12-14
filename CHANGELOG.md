@@ -1,0 +1,74 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-12-14
+
+### Breaking changes
+
+- The database schema moves from v2 to v7. An existing database is migrated
+  on first open; a migrated database cannot be opened by 0.1.x.
+- `rs-tickets undo` is removed, together with the TUI `u` key. Correct a
+  mistaken write with a write that reverses it; `rs-tickets log` shows what
+  was written.
+- Priorities are no longer the five fixed names `Highest`..`Lowest`. Each
+  project has its own ordered list. Projects that never change it keep the
+  five legacy names.
+- In the TUI, keys only move and show. Every action that writes
+  (transition, edit, create, sprint and ledger actions, and so on) is now a
+  command typed after `:`, named as in the CLI. The old write keys
+  (`s d n m p e c N E S C D > < V L A F P`) are gone.
+
+### Added
+
+- Ledgers: a ticket store kept as a git working tree with an append-only
+  operation log, so the same tickets can be used on several machines.
+  `store init`, `store clone`, `sync`, `sync status`, `sync verify` and
+  `sync rebuild`. A database can be turned into a ledger with
+  `store init --from`.
+- Several ledgers side by side, chosen by `--store`, a ledger-qualified key
+  such as `work:TASK-12`, `RS_TICKETS_STORE`, a `.rs-tickets.toml` file or
+  the default in `stores.toml`. The TUI lists ledgers and a snapshot is
+  written per ledger.
+- `rs-tickets log`, a read-only list of recent operations.
+- Saved views: named filters and sorts per project (`rs-tickets view`,
+  `list --view`, `v` and `S` in the TUI).
+- Recurring issues with daily, weekly or monthly rules (`rs-tickets recur`).
+- `rs-tickets priority list/add/move/remove` and `rs-tickets status remove`.
+- `sprint velocity`.
+- TUI: a sprint planning screen, a calendar screen (month or week), a
+  vim-like command line with completion and history, a create dialog that
+  checks required fields and asks for confirmation, a foldable key guide,
+  and links to Obsidian notes of an issue.
+
+### Changed
+
+- TUI errors are shown in the status line instead of closing the TUI.
+- Opening a database that stays locked past the busy timeout is retried
+  with backoff for up to 60 seconds.
+- Migrations run each step under the write lock, so two processes opening
+  an old database at the same time no longer collide.
+
+### Fixed
+
+- On Windows, note URIs were opened through `cmd /C start`, which treated
+  `&` and `|` in a description link as command separators. They are now
+  opened without a shell, and anything that is not a plain `obsidian://`
+  URI is refused.
+
+## [0.1.1] - 2026-12-06
+
+### Changed
+
+- The README install steps point at crates.io.
+- `--version` shows only the version when the commit hash is unknown.
+
+## [0.1.0] - 2026-12-06
+
+- First release.
+
+[0.2.0]: https://github.com/akitenkrad/rs-tickets/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/akitenkrad/rs-tickets/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/akitenkrad/rs-tickets/releases/tag/v0.1.0
