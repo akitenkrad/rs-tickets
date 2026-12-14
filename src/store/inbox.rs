@@ -43,19 +43,19 @@ impl Store {
         if !crate::git::available() || !Repo::new(&root).is_repository() {
             return Err(AppError::Invalid(format!(
                 "ledger {} is not a git repository: import inbox is unavailable",
-                ledger.name
+                crate::output::sanitize_terminal(&ledger.name)
             )));
         }
         if git_sync::remote_of(&root).is_none() {
             return Err(AppError::Invalid(format!(
                 "ledger {} has no origin remote: import inbox requires a remote",
-                ledger.name
+                crate::output::sanitize_terminal(&ledger.name)
             )));
         }
         let Some(_lock) = SyncLock::acquire(&root)? else {
             return Err(AppError::Invalid(format!(
                 "ledger {} is busy: another sync or inbox import holds its lock",
-                ledger.name
+                crate::output::sanitize_terminal(&ledger.name)
             )));
         };
         let skip_fetch = std::env::var_os(TEST_SKIP_FETCH).is_some_and(|value| !value.is_empty() && value != "0");

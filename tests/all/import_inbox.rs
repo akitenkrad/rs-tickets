@@ -600,3 +600,22 @@ fn initial_fetch_discovers_a_file_pushed_after_this_machine_cloned() {
     assert_eq!(report["files"][0]["created"][0]["summary"], "Fetched inbox");
     assert!(!remote_has(&b, "personal", "inbox/new.json"));
 }
+
+#[test]
+fn human_output_sanitizes_control_characters_in_the_ledger_name() {
+    let remote = Remote::new();
+    let machine = setup(&remote, "personal");
+    commit_inbox(&machine, "personal", &[("named.json", br#"[{"summary":"Named","project":"MYTASK"}]"#)]);
+    // ledger.toml is committed to the ledger repository, so anyone who can push can rename it.
+    let ledger_toml = machine.ledger("personal").join("ledger.toml");
+    let text = fs::read_to_string(&ledger_toml).unwrap();
+    let renamed = text.replace("name = \"personal\"", r#"name = "per\u001b[31msonal""#);
+    assert_ne!(text, renamed, "ledger.toml should name the ledger: {text}");
+    fs::write(&ledger_toml, renamed).unwrap();
+
+    let output = human(&machine, &["--store", "personal", "--lang", "en", "import", "inbox", "--dry-run"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!stdout.contains('\u{1b}'), "{stdout:?}");
+    assert!(stdout.contains(r"per\u{1b}[31msonal: 1 would be imported"), "{stdout:?}");
+}

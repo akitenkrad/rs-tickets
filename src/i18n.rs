@@ -1528,22 +1528,22 @@ pub fn import_inbox_completed(lang: Lang, report: &crate::import::record::Import
     lines.push(match (lang, report.dry_run) {
         (Lang::En, true) => format!(
             "{}: {imported} would be imported, {invalid} invalid, {claimed} claimed elsewhere, {failed} failed, {} ignored",
-            report.store,
+            crate::output::sanitize_terminal(&report.store),
             report.ignored.len()
         ),
         (Lang::Ja, true) => format!(
             "{}: {imported} 件を取り込み予定，不合格 {invalid} 件，他端末で処理済み {claimed} 件，失敗 {failed} 件，無視 {} 件",
-            report.store,
+            crate::output::sanitize_terminal(&report.store),
             report.ignored.len()
         ),
         (Lang::En, false) => format!(
             "{}: {imported} imported, {invalid} invalid, {claimed} claimed elsewhere, {failed} failed, {} ignored",
-            report.store,
+            crate::output::sanitize_terminal(&report.store),
             report.ignored.len()
         ),
         (Lang::Ja, false) => format!(
             "{}: 取り込み {imported} 件，不合格 {invalid} 件，他端末で処理済み {claimed} 件，失敗 {failed} 件，無視 {} 件",
-            report.store,
+            crate::output::sanitize_terminal(&report.store),
             report.ignored.len()
         ),
     });
