@@ -44,6 +44,8 @@ Integration tests always point the application at a temporary database. They nev
 
 CI (`.github/workflows/ci.yml`) runs format and clippy on Linux, and the tests on Linux, macOS and Windows. Linux runs every test target, the performance tests and doctests included, with the default features and with all features. macOS runs the library, binary and integration tests (`--lib --bins --test all`) with both feature sets. Windows, where one run of the integration tests takes about ten minutes, runs the same targets once, with all features.
 
+CI does not run on pushes or pull requests. It runs as the first stage of the release workflow (`.github/workflows/release.yml`), which starts when a `v*` tag is pushed, and it can be started by hand from the Actions tab. The release workflow then checks that the tag matches the version in `Cargo.toml`, builds the binaries for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and Windows (x86_64), and publishes them with SHA-256 sums and the version's CHANGELOG section as a GitHub release. Run `cargo fmt --all -- --check`, clippy and the tests locally before pushing.
+
 ## Requirement coverage: issues and the CLI
 
 All listed tests invoke the CLI with `--json`, a temporary database, and a fixed `RS_TICKETS_NOW` value.

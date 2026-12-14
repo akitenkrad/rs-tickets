@@ -44,6 +44,8 @@ cargo test --locked --offline
 
 CI（`.github/workflows/ci.yml`）は，整形と clippy を Linux で，テストを Linux・macOS・Windows で走らせます．Linux はテストのすべての対象（性能テストと doctest を含む）を，既定の機能と全機能の両方で走らせます．macOS はライブラリ・バイナリ・結合テスト（`--lib --bins --test all`）を両方の機能で走らせます．Windows は結合テスト 1 回に約 10 分かかるため，同じ対象を全機能で 1 回だけ走らせます．
 
+CI は push や pull request では動きません．`v*` タグの push で始まるリリースのワークフロー（`.github/workflows/release.yml`）の最初の段として走るほか，Actions タブから手で起動できます．リリースのワークフローは続いて，タグが `Cargo.toml` の版と一致するかを確かめ，Linux（x86_64，aarch64）・macOS（Apple シリコン，Intel）・Windows（x86_64）向けのバイナリをビルドし，SHA-256 の一覧とその版の CHANGELOG の節を添えて GitHub リリースとして公開します．push の前に，`cargo fmt --all -- --check`・clippy・テストを手元で走らせてください．
+
 ## 要件の対応: 課題と CLI
 
 次のテストはすべて，一時 DB と固定した `RS_TICKETS_NOW` を使い，CLI を `--json` で起動します．

@@ -1,9 +1,10 @@
 name: CI
 
+# CI runs only as the first stage of a release (see release.yml), or by hand
+# from the Actions tab. Pushes to main and pull requests do not start it.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always

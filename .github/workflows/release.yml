@@ -1,7 +1,7 @@
 name: Release
 
-# Pushing a tag such as v0.2.0 builds the binaries for each platform and
-# publishes them, with the matching CHANGELOG section, as a GitHub release.
+# Pushing a tag such as v0.2.0 runs CI, builds the binaries for each platform
+# and publishes them, with the matching CHANGELOG section, as a GitHub release.
 on:
   push:
     tags: ["v*"]
@@ -13,6 +13,10 @@ permissions:
   contents: read
 
 jobs:
+  # Format, clippy and the tests on Linux, macOS and Windows must pass before anything is built.
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   check-version:
     runs-on: ubuntu-latest
     steps:
@@ -27,7 +31,7 @@ jobs:
           fi
 
   build:
-    needs: check-version
+    needs: [ci, check-version]
     strategy:
       fail-fast: false
       matrix:
