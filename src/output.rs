@@ -17,16 +17,30 @@ pub fn json_line<T: Serialize>(value: &T) -> AppResult<String> {
 
 /// Makes terminal control characters visible without changing ordinary Unicode text.
 pub fn sanitize_terminal(value: &str) -> String {
+    sanitize_terminal_with(value, false)
+}
+
+/// Makes terminal control characters visible while preserving human-readable line layout.
+pub fn sanitize_terminal_text(value: &str) -> String {
+    sanitize_terminal_with(value, true)
+}
+
+fn sanitize_terminal_with(value: &str, preserve_layout: bool) -> String {
     value
         .chars()
         .flat_map(|character| {
-            if matches!(character, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}') {
+            if matches!(character, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}') && !(preserve_layout && matches!(character, '\n' | '\t')) {
                 character.escape_unicode().collect::<Vec<_>>()
             } else {
                 vec![character]
             }
         })
         .collect()
+}
+
+/// Writes one human-readable line to stderr after making terminal controls visible.
+pub fn human_stderr(value: &str) {
+    eprintln!("{}", sanitize_terminal_text(value));
 }
 
 pub fn issue(issue: &IssueView, lang: Lang) -> AppResult<String> {

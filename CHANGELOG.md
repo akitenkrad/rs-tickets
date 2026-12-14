@@ -29,9 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Human-readable output of the import commands escapes control characters in
-  field names, problem messages, file names, and the ledger's name, so that a
-  file placed in a shared inbox cannot rewrite the terminal.
+- Human-readable output escapes control characters (other than line breaks and
+  tabs) in every command and in the TUI. Summaries, descriptions, comments,
+  labels, sprint names, ledger names, and files placed in a shared inbox come
+  from other machines through sync, and could otherwise rewrite the terminal.
+  `--json` output, exported and rendered files, and stored values are
+  unchanged.
 
 ## [0.2.0] - 2026-12-14
 

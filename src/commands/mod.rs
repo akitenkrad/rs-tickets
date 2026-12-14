@@ -223,7 +223,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
             let before = store.issue(&key, false, false)?;
             let (issue, completed_descendants) = store.transition_issue_with_descendants(&key, &status, if_version, actor)?;
             if !completed_descendants.is_empty() {
-                eprintln!("{}", i18n::completed_descendants_info(lang, &issue.key, &completed_descendants));
+                output::human_stderr(&i18n::completed_descendants_info(lang, &issue.key, &completed_descendants));
             }
             if json {
                 output::json_line(&issue)
@@ -512,7 +512,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
             let report = crate::backup::run(store, arguments.dir.as_deref())?;
             if !json {
                 for mirror in &report.skipped_mirrors {
-                    eprintln!("{}", i18n::skipped_mirror(lang, mirror));
+                    output::human_stderr(&i18n::skipped_mirror(lang, mirror));
                 }
             }
             if json {
@@ -999,7 +999,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 RenderCommand::Burndown { id, out, width } => crate::viz::png::render_sprint_burndown(store, id, &out, width, lang)?,
             };
             if let Some(warning) = outcome.warning {
-                eprintln!("{warning}");
+                output::human_stderr(&warning);
             }
             Ok(outcome.message)
         }
@@ -1240,6 +1240,11 @@ pub fn writes_database(command: &Command) -> bool {
     }
 }
 
+/// Whether successful stdout is intended to be consumed verbatim instead of read by a person.
+pub fn stdout_is_machine_readable(command: &Command) -> bool {
+    matches!(command, Command::Open { print: true, .. })
+}
+
 fn view_output(store: &Store, view: crate::store::views::StoredView) -> AppResult<ViewOutput> {
     let resolved = view_jql(store, &view.project, &view.definition, None, crate::clock::today()?)?;
     Ok(ViewOutput {
@@ -1257,8 +1262,8 @@ fn view_output(store: &Store, view: crate::store::views::StoredView) -> AppResul
 fn print_view_warnings(warnings: &[String], lang: Lang) {
     for warning in warnings {
         match lang {
-            Lang::En => eprintln!("warning: {warning}"),
-            Lang::Ja => eprintln!("警告：{warning}"),
+            Lang::En => output::human_stderr(&format!("warning: {warning}")),
+            Lang::Ja => output::human_stderr(&format!("警告：{warning}")),
         }
     }
 }

@@ -251,7 +251,7 @@ fn open_all(lang: Lang) -> AppResult<Vec<(Option<String>, Store)>> {
         };
         match result {
             Ok(store) => opened.push((Some(entry.name), store)),
-            Err(error) => eprintln!("{}", i18n::all_stores_skipped(lang, &entry.name, &error.to_string())),
+            Err(error) => output::human_stderr(&i18n::all_stores_skipped(lang, &entry.name, &error.to_string())),
         }
     }
     Ok(opened)

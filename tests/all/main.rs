@@ -65,6 +65,7 @@ mod sync_r2_determinism;
 mod sync_r3_review;
 mod sync_sqlite_equivalence;
 mod sync_test_env;
+mod terminal_sanitize;
 mod transition;
 mod tree;
 #[cfg(unix)]

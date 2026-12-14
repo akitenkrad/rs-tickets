@@ -8,6 +8,7 @@ use rs_tickets::cli::{Cli, Command, ImportCommand, StoreCommand, SyncCommand};
 use rs_tickets::commands;
 use rs_tickets::error::{AppError, AppResult};
 use rs_tickets::i18n::Lang;
+use rs_tickets::output;
 use rs_tickets::store::{LedgerNames, Store, git_sync, ledger, selection};
 
 fn main() -> ExitCode {
@@ -20,7 +21,7 @@ fn main() -> ExitCode {
     match execute(cli) {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("{}", error.render(json, lang));
+            print_error(&error.render(json, lang), json);
             ExitCode::from(error.exit_code())
         }
     }
@@ -31,7 +32,7 @@ fn handle_parse_error(error: clap::Error) -> ExitCode {
         return match error.print() {
             Ok(()) => ExitCode::SUCCESS,
             Err(io_error) => {
-                eprintln!("{}", AppError::Io(io_error).render(false, Lang::En));
+                output::human_stderr(&AppError::Io(io_error).render(false, Lang::En));
                 ExitCode::from(3)
             }
         };
@@ -45,8 +46,16 @@ fn handle_parse_error(error: clap::Error) -> ExitCode {
         .unwrap_or("invalid command-line arguments")
         .trim_start_matches("error: ")
         .to_owned();
-    eprintln!("{}", AppError::Invalid(detail).render(json, lang));
+    print_error(&AppError::Invalid(detail).render(json, lang), json);
     ExitCode::from(1)
+}
+
+fn print_error(rendered: &str, json: bool) {
+    if json {
+        eprintln!("{rendered}");
+    } else {
+        output::human_stderr(rendered);
+    }
 }
 
 fn requested_output() -> (bool, Lang) {
@@ -63,7 +72,7 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
     if let Command::Import(arguments) = &cli.command
         && let ImportCommand::Formats { format } = &arguments.command
     {
-        return print(&commands::import_formats(format.as_deref(), cli.json, cli.lang)?);
+        return print(&commands::import_formats(format.as_deref(), cli.json, cli.lang)?, cli.json);
     }
     if let Command::Store(arguments) = &cli.command {
         let output = match &arguments.command {
@@ -79,7 +88,7 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
                 commands::store_which(&chosen, cli.json, cli.lang)?
             }
         };
-        return print(&output);
+        return print(&output, cli.json);
     }
     if commands::wants_all_stores(&cli.command) {
         if cli.db.is_some() || cli.store.is_some() {
@@ -87,14 +96,14 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
                 "--all-stores reads every registered ledger and cannot be used with --db or --store".to_owned(),
             ));
         }
-        return print(&commands::all_stores(&cli.command, cli.json, cli.lang)?);
+        return print(&commands::all_stores(&cli.command, cli.json, cli.lang)?, cli.json);
     }
     // A key with a ledger name (`work:TASK-12`) chooses the ledger before the other stages (05 §9.3).
     let key_store = commands::take_ledger_names(&mut cli.command)?;
     let chosen = selection::select(cli.db.as_deref(), cli.store.as_deref(), key_store.as_deref())?;
     let path = chosen.database.clone();
     if let Command::Config(arguments) = &cli.command {
-        return print(&commands::config(&path, &arguments.command, cli.json, cli.lang)?);
+        return print(&commands::config(&path, &arguments.command, cli.json, cli.lang)?, cli.json);
     }
     // The ledger's name and the default one, for the snapshot and the notes (05 §9.5). The
     // registry was read to choose a ledger; a single file (`--db`, `RS_TICKETS_DB`, or no ledger at
@@ -116,12 +125,12 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
             None => {
                 let report = git_sync::sync(&path, &cli.actor, false, &names)?;
                 announce_rekeys(&report.rekeyed);
-                return print(&commands::sync_report(&report, cli.json, cli.lang)?);
+                return print(&commands::sync_report(&report, cli.json, cli.lang)?, cli.json);
             }
             Some(SyncCommand::Rebuild) => {
                 // The database being replaced is not opened through the store: it may be broken.
                 let output = commands::sync_rebuild(&path, cli.json, cli.lang)?;
-                return print(&output);
+                return print(&output, cli.json);
             }
             Some(SyncCommand::Verify | SyncCommand::Status) => {}
         }
@@ -129,14 +138,14 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
         && let Some(root) = ledger::root_of_database(&path)
         && let Some(failure) = git_sync::current_failure(&root)
     {
-        eprintln!("{}", rs_tickets::i18n::sync_failing_warning(cli.lang, &failure.at, &failure.message));
+        output::human_stderr(&rs_tickets::i18n::sync_failing_warning(cli.lang, &failure.at, &failure.message));
     }
     if !matches!(cli.command, Command::Tui(_) | Command::Sync(_))
         && let Some(root) = ledger::root_of_database(&path)
     {
         let renumbered = git_sync::take_unannounced_rekeys(&root);
         if renumbered > 0 {
-            eprintln!("{}", rs_tickets::i18n::rekeys_announcement(cli.lang, renumbered));
+            output::human_stderr(&rs_tickets::i18n::rekeys_announcement(cli.lang, renumbered));
         }
     }
     if let Command::Tui(arguments) = &cli.command {
@@ -152,10 +161,10 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
     if let Command::Sync(arguments) = &cli.command {
         if matches!(arguments.command, Some(SyncCommand::Status)) {
             let report = git_sync::status(&store)?;
-            return print(&commands::sync_status_report(&report, cli.json, cli.lang)?);
+            return print(&commands::sync_status_report(&report, cli.json, cli.lang)?, cli.json);
         }
         let (output, same) = commands::sync_verify(&store, cli.json, cli.lang)?;
-        writeln!(io::stdout().lock(), "{output}").map_err(AppError::from)?;
+        write_stdout(&output, cli.json)?;
         return Ok(if same { ExitCode::SUCCESS } else { ExitCode::from(1) });
     }
     // How a background sync finds this ledger again: by its name, whichever stage chose it.
@@ -182,14 +191,15 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
             Err(error) => git_sync::append_log(&root, "rekey-failed", &error.to_string()),
         }
     }
+    let verbatim_stdout = cli.json || commands::stdout_is_machine_readable(&cli.command);
     let result = commands::execute(&mut store, cli.command, &cli.actor, cli.json, cli.lang);
     // Whatever the command returned, what it wrote to the ledger's log is committed and synced.
     commit_and_sync(&mut store, &selector, cli.lang);
     let output = result?;
     if writes_database && let Err(error) = rs_tickets::snapshot::write_configured(&store) {
-        eprintln!("{}", rs_tickets::i18n::snapshot_warning(cli.lang, &error.to_string()));
+        output::human_stderr(&rs_tickets::i18n::snapshot_warning(cli.lang, &error.to_string()));
     }
-    print(&output)
+    print(&output, verbatim_stdout)
 }
 
 /// After a command in a ledger: commits the files its writes touched (05 §3.2, step 3) and starts
@@ -201,7 +211,7 @@ fn commit_and_sync(store: &mut Store, selector: &[OsString], lang: Lang) {
     let writes = store.take_ledger_writes();
     match git_sync::commit_writes(&root, &writes) {
         git_sync::CommitOutcome::Nothing => {}
-        git_sync::CommitOutcome::GitMissing => eprintln!("{}", rs_tickets::i18n::sync_disabled_no_git(lang)),
+        git_sync::CommitOutcome::GitMissing => output::human_stderr(&rs_tickets::i18n::sync_disabled_no_git(lang)),
         git_sync::CommitOutcome::Committed | git_sync::CommitOutcome::Failed(_) => {
             git_sync::spawn_background(&root, selector);
         }
@@ -211,11 +221,20 @@ fn commit_and_sync(store: &mut Store, selector: &[OsString], lang: Lang) {
 /// One line per renumbering on standard error (05 §6.2, step 5).
 fn announce_rekeys(rekeyed: &[rs_tickets::store::rekey::Rekeyed]) {
     for rekeyed in rekeyed {
-        eprintln!("{}", rekeyed.line());
+        output::human_stderr(&rekeyed.line());
     }
 }
 
-fn print(output: &str) -> AppResult<ExitCode> {
-    writeln!(io::stdout().lock(), "{output}").map_err(AppError::from)?;
+fn print(output: &str, verbatim: bool) -> AppResult<ExitCode> {
+    write_stdout(output, verbatim)?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn write_stdout(value: &str, verbatim: bool) -> AppResult<()> {
+    let value = if verbatim {
+        value.to_owned()
+    } else {
+        output::sanitize_terminal_text(value)
+    };
+    writeln!(io::stdout().lock(), "{value}").map_err(AppError::from)
 }

@@ -4,10 +4,11 @@ use crate::i18n::{self, Lang};
 use crate::text::{pad_to_width, truncate_to_width};
 use chrono::{Datelike as _, Days, NaiveDate, Weekday};
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph as RatatuiParagraph, Widget, Wrap};
 use term_graphics::image_cache::{ImageRegions, place_image};
 
 use super::app::{
@@ -38,6 +39,70 @@ fn priority_width(app: &App) -> usize {
 }
 const DUE_WIDTH: usize = 11;
 const PROGRESS_IMAGE_COLUMNS: u16 = 10;
+
+/// Builds every paragraph from terminal-safe text without changing the values held by `App`.
+struct Paragraph<'a>(RatatuiParagraph<'a>);
+
+impl<'a> Paragraph<'a> {
+    fn new<T>(text: T) -> Self
+    where
+        T: Into<Text<'a>>,
+    {
+        Self(RatatuiParagraph::new(terminal_text(text.into())))
+    }
+
+    fn block(self, block: Block<'a>) -> Self {
+        Self(self.0.block(block))
+    }
+
+    fn style(self, style: Style) -> Self {
+        Self(self.0.style(style))
+    }
+
+    fn alignment(self, alignment: Alignment) -> Self {
+        Self(self.0.alignment(alignment))
+    }
+
+    fn scroll(self, offset: (u16, u16)) -> Self {
+        Self(self.0.scroll(offset))
+    }
+
+    fn wrap(self, wrap: Wrap) -> Self {
+        Self(self.0.wrap(wrap))
+    }
+}
+
+impl Widget for Paragraph<'_> {
+    fn render(self, area: Rect, buffer: &mut Buffer) {
+        self.0.render(area, buffer);
+    }
+}
+
+fn terminal_text(mut text: Text<'_>) -> Text<'_> {
+    for line in &mut text.lines {
+        for span in &mut line.spans {
+            span.content = crate::output::sanitize_terminal_text(span.content.as_ref()).into();
+        }
+    }
+    text
+}
+
+fn terminal_title(value: impl AsRef<str>) -> String {
+    crate::output::sanitize_terminal_text(value.as_ref())
+}
+
+#[cfg(test)]
+mod terminal_sanitize_tests {
+    use super::*;
+
+    #[test]
+    fn display_helpers_escape_controls_before_building_tui_text() {
+        let hostile = "a\u{1b}[31m\rb\u{9b}c";
+        let text = terminal_text(Text::from(Line::from(vec![Span::styled(hostile, Style::default())])));
+        assert_eq!(text.lines[0].to_string(), r"a\u{1b}[31m\u{d}b\u{9b}c");
+        assert_eq!(terminal_title(hostile), r"a\u{1b}[31m\u{d}b\u{9b}c");
+    }
+}
 
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
     let footer_height = match app.command_line() {
@@ -419,7 +484,7 @@ fn draw_settings(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .collect::<Vec<_>>();
     app.set_page_rows(usize::from(area.height.saturating_sub(2)));
     frame.render_widget(
-        Paragraph::new(lines).block(Block::new().borders(Borders::ALL).title(format!(" {} ", labels.settings))),
+        Paragraph::new(lines).block(Block::new().borders(Borders::ALL).title(terminal_title(format!(" {} ", labels.settings)))),
         area,
     );
     if area.height > 2 {
@@ -568,7 +633,10 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
         chart.width.saturating_sub(2),
         chart.height.saturating_sub(2),
     );
-    frame.render_widget(Block::new().borders(Borders::ALL).title(format!(" {} ", labels.burndown)), chart);
+    frame.render_widget(
+        Block::new().borders(Borders::ALL).title(terminal_title(format!(" {} ", labels.burndown))),
+        chart,
+    );
     let versions = app
         .sprint_rows()
         .iter()
@@ -725,7 +793,7 @@ fn draw_planning(frame: &mut Frame<'_>, app: &App, area: Rect) {
             })
             .collect::<Vec<_>>();
         frame.render_widget(
-            Paragraph::new(lines).block(Block::new().borders(Borders::ALL).title(" velocity ")),
+            Paragraph::new(lines).block(Block::new().borders(Borders::ALL).title(terminal_title(" velocity "))),
             history,
         );
     }
@@ -807,7 +875,12 @@ fn draw_planning_table(frame: &mut Frame<'_>, app: &App, area: Rect, focus: Plan
         );
     }
     frame.render_widget(
-        Paragraph::new(lines).block(Block::new().borders(Borders::ALL).border_style(Style::new().fg(border)).title(title)),
+        Paragraph::new(lines).block(
+            Block::new()
+                .borders(Borders::ALL)
+                .border_style(Style::new().fg(border))
+                .title(terminal_title(title)),
+        ),
         area,
     );
 }
@@ -1294,7 +1367,7 @@ fn draw_detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
     app.set_detail_max_scroll(u16::try_from(rows.saturating_sub(inner_height)).unwrap_or(u16::MAX));
     frame.render_widget(
         Paragraph::new(lines)
-            .block(Block::new().borders(Borders::ALL).title(format!(" {} ", issue.key)))
+            .block(Block::new().borders(Borders::ALL).title(terminal_title(format!(" {} ", issue.key))))
             .scroll((app.detail_scroll, 0))
             .wrap(Wrap { trim: false }),
         area,
@@ -2495,7 +2568,7 @@ fn draw_modal_content(frame: &mut Frame<'_>, title: &str, lines: Vec<Line<'_>>, 
     }
     frame.render_widget(
         Paragraph::new(lines)
-            .block(Block::new().borders(Borders::ALL).title(format!(" {title} ")))
+            .block(Block::new().borders(Borders::ALL).title(terminal_title(format!(" {title} "))))
             .alignment(Alignment::Left),
         area,
     );
