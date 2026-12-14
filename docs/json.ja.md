@@ -27,9 +27,12 @@
 | `rs-tickets.view-deleted/v1` | `schema`, `project`, `name`, `definition`, `deleted` | `view delete` |
 | `rs-tickets.import-report/v1` | `schema`, `issue_types?`, `categories?`, `sprints?`, `comments?`, `links?`, `lossy_adf?`, `unmapped_priorities?`, `unmapped_link_types?`, `missing_parents?`, `browse_links?`, `local_conflicts?`, `deleted?`, `unchanged?`, `phase?`, `project?` | `import jira` |
 | `rs-tickets.import-verify/v1` | `schema`, `project`, `jira_total`, `database_total`, `jira_done`, `database_done`, `matches` | `import verify` |
+| `rs-tickets.import-file/v1` | `schema`, `source`, `format`, `dry_run`, `created` | `import file` |
+| `rs-tickets.import-inbox/v1` | `schema`, `store`, `dry_run`, `files`, `ignored` | `import inbox` |
+| `rs-tickets.import-formats/v1` | `schema`, `formats`（一覧）または `name`, `extensions`, `defaults`, `fields`, `default_keys`, `example`（1 つの形式） | `import formats` |
 | `rs-tickets.export/v1` | `schema`, `schema_version`, `tables` | `export`，`restore` |
 | `rs-tickets.doctor/v1` | `schema`, `db`, `schema_version`, `integrity`, `foreign_key_violations`, `quarantined_ops?`, `duplicates?` | `doctor` |
-| `rs-tickets.error/v1` | `schema`, `code`, `message`, `details` | reportable import differences 以外の失敗 |
+| `rs-tickets.error/v1` | `schema`, `code`, `message`, `details` | reportable import differences と `import inbox` のファイルの失敗以外の失敗 |
 | `rs-tickets.projects/v1` | `schema`, `projects` | `project list` |
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
 | `rs-tickets.sprint-membership/v1` | `schema`, `removed` | `sprint remove` |
@@ -168,10 +171,16 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `import-report/v1` | map: `issue_types`，`categories`，`sprints`．integer: `comments`，`links`，`browse_links`，`unchanged`．array: `lossy_adf`，`unmapped_priorities`，`unmapped_link_types`，`missing_parents`，`local_conflicts`，`deleted` | キーが条件つき | convert/all の報告 |
 | `import-report/v1` | `phase: string`，`project: string` | キーが条件つき | fetch だけの報告 |
 | `import-verify/v1` | `project: string`，`jira_total: integer`，`database_total: integer`，`jira_done: integer`，`database_done: integer`，`matches: boolean` | 不可 | 件数の照合 |
+| `import-file/v1` | `source: string`，`format: string`，`dry_run: boolean`，`created: {key,summary,type,parent,ref}[]` | 要素の `parent`，`ref` | `source` はパスか `-`．`created` は作った順で，`dry_run` では振られる予定のキーを並べる |
+| `import-inbox/v1` | `store: string`，`dry_run: boolean`，`files: {path,format,status,created,problems,archive}[]`，`ignored: {path,reason}[]` | 要素の `archive` | `status` は `imported`・`invalid`・`claimed_elsewhere`・`push_failed`・`failed_after_claim` のどれか．`created` は `import-file/v1` と同じ．`problems` は下の `details.problems` と同じ．`archive` は `local/inbox-archive/` の写し |
+| `import-formats/v1` | `formats: {name,extensions,defaults}[]` | 不可 | 形式を指定しないとき．`defaults` はファイルに既定値を書ける形式かどうか |
+| `import-formats/v1` | `name: string`，`extensions: string[]`，`defaults: boolean`，`fields: {name,type,required,description}[]`，`default_keys: string[]`，`example: string` | 不可 | 形式を指定したとき |
 | `export/v1` | `schema_version: integer`，`tables: object<string,integer>` | 不可 | 決定的なテーブル行数．現在の書き出しは版6，復元は版1から6に対応 |
 | `doctor/v1` | `db: string`，`schema_version: integer`，`integrity: string`，`foreign_key_violations: integer` | 不可 | DB の検査結果．現在の DB はスキーマ版6 |
 
 `doctor/v1` は，適用に失敗して隔離された操作ログの操作があるときだけ `quarantined_ops: integer` を，一意であるべき値が重複しているときだけ `duplicates: {kind,project,value,count}[]` を加えます（`kind` は `issue_seq`，`sprint_seq`，`active_sprint`，`view_name`，`recur_name` のいずれか）．
+
+`import file` は，入力の問題を code `invalid` の `rs-tickets.error/v1` で報告します．`details.problems` には，すべての問題を `{position,field,message}` で並べます．`position` は行番号（CSV・JSONL），0 から数えたレコードの添字（JSON・TOML・YAML），または文字列 `defaults` です．`import inbox` は，`invalid`・`push_failed`・`failed_after_claim` のファイルがあると終了コード 1 になり，報告を標準エラーに出します．このとき標準出力は空です．
 
 例: `{"schema":"rs-tickets.import-verify/v1","project":"DEMO","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`．
 

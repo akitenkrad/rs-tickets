@@ -197,7 +197,7 @@ schtasks /Create /SC DAILY /ST 06:00 /TN "rs-tickets recur" /TR "rs-tickets --db
 | `WINDIR` | Base of the Windows font candidates; defaults to `C:\Windows`. |
 | `VISUAL`, `EDITOR` | Editor fallbacks for the TUI (see [Editor](#editor)). |
 | `PATH` | Used to check the editor entered on the TUI settings screen. |
-| `RS_TICKETS_JIRA_EMAIL`, `RS_TICKETS_JIRA_TOKEN` | Jira credentials for `import`. See [Jira import, export, and backup](import.md). |
+| `RS_TICKETS_JIRA_EMAIL`, `RS_TICKETS_JIRA_TOKEN` | Jira credentials for `import`. See [Jira import](import.md#jira-import). |
 | `RS_TICKETS_NOW` | An RFC 3339 time that replaces the current time. Intended for tests and reproducible examples. |
 
 There is no environment variable for the language; pass `--lang ja` for Japanese output.

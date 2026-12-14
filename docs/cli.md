@@ -526,15 +526,22 @@ rs-tickets --json backup --dir backups
 
 ## import
 
-Fetch issues from Jira Cloud and convert them, or compare counts with Jira.
+Create issues from files or from a ledger's inbox, fetch issues from Jira Cloud and convert them, or compare counts with Jira.
 
 ```text
+rs-tickets import file <PATH|-> [--format <FORMAT>] [--project <KEY>] [--parent <KEY>] [--default-type <TYPE>]
+                       [--default-due <DATE>] [--default-start <DATE>] [--default-priority <NAME>]
+                       [--default-points <N>] [--default-description <TEXT>] [--default-label <LABEL>]... [--dry-run]
+rs-tickets import inbox [same defaults as import file] [--dry-run]
+rs-tickets import formats [<FORMAT>]
 rs-tickets import jira --site <SITE> --project <PROJECT> [--phase <fetch|convert|all>] [--since <RFC3339>]
                        [--start-field <ID>] [--sprint-field <ID>] [--points-field <ID>] [--dry-run]
 rs-tickets import verify --site <SITE> --project <PROJECT>
 ```
 
-Credentials, the fetch/convert phases, conflict handling, and verification are described in [Jira import, export, and backup](import.md). Jira network support is disabled by default; enable it with `cargo install rs-tickets --features jira-import`. Without the feature, the command remains available and `--phase convert` still converts already-fetched data, while fetch, `--phase all`, and verify print the installation instruction. `import jira` is refused in a ledger (except `--phase convert --dry-run`); import into a single file with `--db`.
+`import file` reads CSV, JSON, JSONL, TOML, or YAML, checks every record, and creates all the issues in one write or none of them. `import inbox` imports the files committed in the ledger's `inbox/` and removes them; it needs a ledger with a remote. `import formats` describes each format's fields and gives an example; it does not open a database. Both `import file` and `import inbox` work in a ledger. Records, defaults, formats, and the inbox are described in [Importing issue files](import.md#importing-issue-files).
+
+For Jira, credentials, the fetch/convert phases, conflict handling, and verification are described in [Jira import](import.md#jira-import). Jira network support is disabled by default; enable it with `cargo install rs-tickets --features jira-import`. Without the feature, the command remains available and `--phase convert` still converts already-fetched data, while fetch, `--phase all`, and verify print the installation instruction. `import jira` is refused in a ledger (except `--phase convert --dry-run`); import into a single file with `--db`.
 
 ## snapshot
 

@@ -37,6 +37,7 @@ rs-tickets/
         ├── ledger.toml         # ledger id, name, format version (committed)
         ├── .gitattributes      # "* -text": line endings are never converted
         ├── .gitignore          # "local/"
+        ├── inbox/              # files waiting for `import inbox` (optional)
         ├── ops/
         │   └── <replica-id>/   # one directory per machine; only that machine writes here
         │       ├── replica.toml          # replica id, host name, creation time
@@ -46,6 +47,7 @@ rs-tickets/
             ├── tickets.db      # the database built from the logs
             ├── config.toml     # snapshot, backup mirrors, and sync settings of this ledger
             ├── sync.log, sync-state.json, sync.lock
+            ├── inbox-archive/  # copies of the files `import inbox` removed
             └── backups/        # `backup` output, pre-migration and pre-rebuild copies
 ```
 
@@ -302,6 +304,6 @@ Jira の生データ（`import_raw`）と，移す前に記録された課題の
 
 - **課題の物理削除はありません．** 課題の削除はアーカイブで表します．
 - **台帳をまたぐリンクと親子関係はありません．** 1 つのコマンドで 2 つの台帳のキーは指定できません．
-- **`import jira` と `restore` は台帳では使えません．** 操作ログを通さずに書くためです．`--db` で単一ファイルに対して実行してください．
+- **`import jira` と `restore` は台帳では使えません．** 操作ログを通さずに書くためです．`--db` で単一ファイルに対して実行してください．`import file` と `import inbox` は操作ログを通して書くので，台帳で使えます（[課題ファイルの取り込み](import.ja.md#課題ファイルの取り込み)）．
 - **バックアップは台帳ごとです．** `--dir` を省いた `backup` は，台帳の `local/backups/` に書きます．ファイル名（`tickets-YYYYMMDD.db`，`jsonl-YYYYMMDD/`）に台帳の名前は入らないので，各台帳の `[backup] mirrors`（その `local/config.toml`）は，`/Volumes/backup/rs-tickets-backups/personal` のように台帳ごとに別のディレクトリを指すようにしてください．
 - **新しい形式に出会うと同期が止まります．** この版が知らない操作に出会うと，rs-tickets の更新を求めて同期を止めます．飛ばすことはしません．新しい形式の `ledger.toml` は拒否します．

@@ -4,6 +4,35 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `import file` creates issues from a CSV, JSON, JSONL, TOML, or YAML file, or
+  from standard input. All records are checked before anything is written, and
+  every problem is reported with its position; a file is created in one write
+  or not at all. Defaults for the project, parent, type, dates, priority,
+  points, description, and labels come from the file's `defaults` or from
+  `--project`, `--parent`, and the `--default-*` arguments. `--dry-run` shows
+  the keys that would be given.
+- `import inbox` imports the files committed in the `inbox/` directory of a
+  ledger with a remote, and removes them. Only the machine whose removal is
+  pushed first creates the issues, so two machines never import the same file
+  twice. Files that fail the checks stay in the inbox.
+- `import formats` describes the fields, defaults, and an example of each
+  format, without opening a database.
+
+### Changed
+
+- The `toml` dependency moves to 1.x and becomes a runtime dependency; `csv`
+  and `saphyr` are added.
+
+### Security
+
+- Human-readable output of the import commands escapes control characters in
+  field names, problem messages, file names, and the ledger's name, so that a
+  file placed in a shared inbox cannot rewrite the terminal.
+
 ## [0.2.0] - 2026-12-14
 
 ### Breaking changes
@@ -71,6 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - First release.
 
+[Unreleased]: https://github.com/akitenkrad/rs-tickets/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/akitenkrad/rs-tickets/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/akitenkrad/rs-tickets/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/akitenkrad/rs-tickets/releases/tag/v0.1.0

@@ -37,6 +37,7 @@ rs-tickets/
         ├── ledger.toml         # ledger id, name, format version (committed)
         ├── .gitattributes      # "* -text": line endings are never converted
         ├── .gitignore          # "local/"
+        ├── inbox/              # files waiting for `import inbox` (optional)
         ├── ops/
         │   └── <replica-id>/   # one directory per machine; only that machine writes here
         │       ├── replica.toml          # replica id, host name, creation time
@@ -46,6 +47,7 @@ rs-tickets/
             ├── tickets.db      # the database built from the logs
             ├── config.toml     # snapshot, backup mirrors, and sync settings of this ledger
             ├── sync.log, sync-state.json, sync.lock
+            ├── inbox-archive/  # copies of the files `import inbox` removed
             └── backups/        # `backup` output, pre-migration and pre-rebuild copies
 ```
 
@@ -302,6 +304,6 @@ The Jira raw data (`import_raw`) and the issue history recorded before the move 
 
 - **No physical issue deletion.** Deleting an issue archives it.
 - **No links or parents across ledgers.** One command cannot name keys of two ledgers.
-- **`import jira` and `restore` are refused in a ledger**, because they write outside the operation log. Run them on a single file with `--db`.
+- **`import jira` and `restore` are refused in a ledger**, because they write outside the operation log. Run them on a single file with `--db`. `import file` and `import inbox` write through the log and work in a ledger; see [Importing issue files](import.md#importing-issue-files).
 - **Backups are per ledger.** `backup` without `--dir` writes to the ledger's `local/backups/`. The file names (`tickets-YYYYMMDD.db`, `jsonl-YYYYMMDD/`) do not include the ledger's name, so point each ledger's `[backup] mirrors` (in its `local/config.toml`) at a directory of its own, such as `/Volumes/backup/rs-tickets-backups/personal`.
 - **Newer formats stop the sync.** An operation this version does not know stops the sync with a request to update rs-tickets; it is never skipped. A `ledger.toml` with a newer format is refused.

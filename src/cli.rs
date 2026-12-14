@@ -90,7 +90,7 @@ pub enum Command {
     Restore { directory: PathBuf },
     /// Create and rotate an online database backup and JSON Lines export.
     Backup(BackupArgs),
-    /// Import and verify Jira Cloud data.
+    /// Import issues from files, a ledger's inbox, or Jira Cloud.
     Import(ImportArgs),
     /// Manage project sprints.
     Sprint(SprintArgs),
@@ -513,61 +513,85 @@ pub enum ImportCommand {
         /// Format to describe: csv, json, jsonl, toml, yaml, or yml.
         format: Option<String>,
     },
+    /// Create issues from a CSV, JSON, JSONL, TOML, or YAML file (`-` reads standard input).
     File(FileImportArgs),
     /// Import tracked files from the selected ledger's inbox directory.
     Inbox(InboxImportArgs),
+    /// Fetch and convert Jira Cloud issues.
     Jira(JiraImportArgs),
+    /// Compare issue counts with Jira Cloud.
     Verify(JiraVerifyArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct InboxImportArgs {
+    /// Project for records that name none.
     #[arg(long)]
     pub project: Option<String>,
+    /// Existing parent issue for records without parent or parent_ref.
     #[arg(long)]
     pub parent: Option<String>,
+    /// Issue type for records that name none.
     #[arg(long = "default-type")]
     pub default_type: Option<String>,
+    /// Due date (YYYY-MM-DD) for records without one.
     #[arg(long = "default-due")]
     pub default_due: Option<String>,
+    /// Start date (YYYY-MM-DD) for records without one.
     #[arg(long = "default-start")]
     pub default_start: Option<String>,
+    /// Priority for records without one.
     #[arg(long = "default-priority")]
     pub default_priority: Option<String>,
+    /// Story points for records without them.
     #[arg(long = "default-points")]
     pub default_points: Option<f64>,
+    /// Description for records without one.
     #[arg(long = "default-description")]
     pub default_description: Option<String>,
+    /// Label for records without labels; repeat for several.
     #[arg(long = "default-label")]
     pub default_labels: Vec<String>,
+    /// Check every file and show the keys that would be created, without removing or creating anything.
     #[arg(long)]
     pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct FileImportArgs {
+    /// File to import, or `-` for standard input (then --format is required).
     pub path: PathBuf,
     /// Input format: csv, json, jsonl, toml, yaml, or yml.
     #[arg(long)]
     pub format: Option<String>,
+    /// Project for records that name none.
     #[arg(long)]
     pub project: Option<String>,
+    /// Existing parent issue for records without parent or parent_ref.
     #[arg(long)]
     pub parent: Option<String>,
+    /// Issue type for records that name none.
     #[arg(long = "default-type")]
     pub default_type: Option<String>,
+    /// Due date (YYYY-MM-DD) for records without one.
     #[arg(long = "default-due")]
     pub default_due: Option<String>,
+    /// Start date (YYYY-MM-DD) for records without one.
     #[arg(long = "default-start")]
     pub default_start: Option<String>,
+    /// Priority for records without one.
     #[arg(long = "default-priority")]
     pub default_priority: Option<String>,
+    /// Story points for records without them.
     #[arg(long = "default-points")]
     pub default_points: Option<f64>,
+    /// Description for records without one.
     #[arg(long = "default-description")]
     pub default_description: Option<String>,
+    /// Label for records without labels; repeat for several.
     #[arg(long = "default-label")]
     pub default_labels: Vec<String>,
+    /// Check the file and show the keys that would be created, without creating anything.
     #[arg(long)]
     pub dry_run: bool,
 }

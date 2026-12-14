@@ -27,9 +27,12 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.view-deleted/v1` | `schema`, `project`, `name`, `definition`, `deleted` | `view delete` |
 | `rs-tickets.import-report/v1` | `schema`, `issue_types?`, `categories?`, `sprints?`, `comments?`, `links?`, `lossy_adf?`, `unmapped_priorities?`, `unmapped_link_types?`, `missing_parents?`, `browse_links?`, `local_conflicts?`, `deleted?`, `unchanged?`, `phase?`, `project?` | `import jira` |
 | `rs-tickets.import-verify/v1` | `schema`, `project`, `jira_total`, `database_total`, `jira_done`, `database_done`, `matches` | `import verify` |
+| `rs-tickets.import-file/v1` | `schema`, `source`, `format`, `dry_run`, `created` | `import file` |
+| `rs-tickets.import-inbox/v1` | `schema`, `store`, `dry_run`, `files`, `ignored` | `import inbox` |
+| `rs-tickets.import-formats/v1` | `schema`, `formats` (list) or `name`, `extensions`, `defaults`, `fields`, `default_keys`, `example` (one format) | `import formats` |
 | `rs-tickets.export/v1` | `schema`, `schema_version`, `tables` | `export`, `restore` |
 | `rs-tickets.doctor/v1` | `schema`, `db`, `schema_version`, `integrity`, `foreign_key_violations`, `quarantined_ops?`, `duplicates?` | `doctor` |
-| `rs-tickets.error/v1` | `schema`, `code`, `message`, `details` | any failed command except reportable import differences |
+| `rs-tickets.error/v1` | `schema`, `code`, `message`, `details` | any failed command except reportable import differences and `import inbox` file failures |
 | `rs-tickets.projects/v1` | `schema`, `projects` | `project list` |
 | `rs-tickets.backup/v1` | `schema`, `directory`, `database`, `export`, `skipped_mirrors` | `backup` |
 | `rs-tickets.sprint-membership/v1` | `schema`, `removed` | `sprint remove` |
@@ -168,10 +171,16 @@ A view definition is `{"version":1,"query":string|null,"filter":{"types":string[
 | `import-report/v1` | map fields `issue_types`, `categories`, `sprints`; integer fields `comments`, `links`, `browse_links`, `unchanged`; array fields `lossy_adf`, `unmapped_priorities`, `unmapped_link_types`, `missing_parents`, `local_conflicts`, `deleted` | keys conditional | convert/all report |
 | `import-report/v1` | `phase: string`, `project: string` | keys conditional | fetch-only report |
 | `import-verify/v1` | `project: string`, `jira_total: integer`, `database_total: integer`, `jira_done: integer`, `database_done: integer`, `matches: boolean` | no | count comparison |
+| `import-file/v1` | `source: string`, `format: string`, `dry_run: boolean`, `created: {key,summary,type,parent,ref}[]` | item `parent`, `ref` | `source` is the path or `-`; `created` is in creation order, and with `dry_run` lists the keys that would be given |
+| `import-inbox/v1` | `store: string`, `dry_run: boolean`, `files: {path,format,status,created,problems,archive}[]`, `ignored: {path,reason}[]` | item `archive` | `status` is `imported`, `invalid`, `claimed_elsewhere`, `push_failed`, or `failed_after_claim`; `created` as in `import-file/v1`; `problems` as in `details.problems` below; `archive` is the copy in `local/inbox-archive/` |
+| `import-formats/v1` | `formats: {name,extensions,defaults}[]` | no | without a format argument; `defaults` tells whether the format can hold file defaults |
+| `import-formats/v1` | `name: string`, `extensions: string[]`, `defaults: boolean`, `fields: {name,type,required,description}[]`, `default_keys: string[]`, `example: string` | no | with a format argument |
 | `export/v1` | `schema_version: integer`, `tables: object<string,integer>` | no | deterministic table row counts; current exports use version 6, and restore accepts versions 1 through 6 |
 | `doctor/v1` | `db: string`, `schema_version: integer`, `integrity: string`, `foreign_key_violations: integer` | no | database health; a current database reports schema version 6 |
 
 `doctor/v1` adds `quarantined_ops: integer` only when operations of the log were set aside after failing to apply, and `duplicates: {kind,project,value,count}[]` only when values that should be unique are shared (`kind` is `issue_seq`, `sprint_seq`, `active_sprint`, `view_name`, or `recur_name`).
+
+`import file` reports problems in its input as `rs-tickets.error/v1` with code `invalid`; `details.problems` lists every problem as `{position,field,message}`, where `position` is a line number (CSV, JSONL), a record index from 0 (JSON, TOML, YAML), or the string `defaults`. `import inbox` exits with status 1 when a file is `invalid`, `push_failed`, or `failed_after_claim`; its report then goes to standard error and standard output is empty.
 
 Example: `{"schema":"rs-tickets.import-verify/v1","project":"DEMO","jira_total":1,"database_total":1,"jira_done":0,"database_done":0,"matches":true}`.
 

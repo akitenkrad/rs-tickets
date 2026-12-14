@@ -21,6 +21,7 @@
 - Stable JSON output (`--json`) and exit statuses for scripts
 - Online backups with retention and mirrors, deterministic JSON Lines export and restore, and dashboard snapshots
 - Optional ledgers that sync through git across macOS, Linux, and Windows, without merge conflicts and usable offline, with several independent ledgers side by side
+- Issue import from CSV, JSON, JSONL, TOML, and YAML files, or from files left in a ledger's `inbox/`
 - English and Japanese output (`--lang ja`) and optional Jira Cloud import through the `jira-import` feature
 
 ## Install
@@ -61,7 +62,7 @@ rs-tickets tui
 - [Configuration](docs/configuration.md)
 - [Ledgers and git sync](docs/sync.md)
 - [Projects, keys, and issue types](docs/projects.md)
-- [Jira import, export, and backup](docs/import.md)
+- [Importing issues, export, and backup](docs/import.md)
 - [JSON output contract](docs/json.md)
 - [Development](docs/development.md)
 

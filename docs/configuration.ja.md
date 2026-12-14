@@ -197,7 +197,7 @@ schtasks /Create /SC DAILY /ST 06:00 /TN "rs-tickets recur" /TR "rs-tickets --db
 | `WINDIR` | Windows のフォント候補の基点．無い場合は `C:\Windows`． |
 | `VISUAL`，`EDITOR` | TUI のエディタの代替（[エディタ](#エディタ)を参照）． |
 | `PATH` | TUI の設定画面で入力したエディタの確認に使う． |
-| `RS_TICKETS_JIRA_EMAIL`，`RS_TICKETS_JIRA_TOKEN` | `import` で使う Jira の認証情報．[Jira の取り込み・書き出し・バックアップ](import.ja.md)を参照． |
+| `RS_TICKETS_JIRA_EMAIL`，`RS_TICKETS_JIRA_TOKEN` | `import` で使う Jira の認証情報．[Jira の取り込み](import.ja.md#jira-の取り込み)を参照． |
 | `RS_TICKETS_NOW` | 現在時刻の代わりに使う RFC 3339 の時刻．テストや再現可能な例のためのもの． |
 
 言語を指定する環境変数はありません．日本語で表示するには `--lang ja` を付けます．

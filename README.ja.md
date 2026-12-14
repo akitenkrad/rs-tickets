@@ -21,6 +21,7 @@
 - スクリプト向けの安定した JSON 出力（`--json`）と終了コード
 - 世代管理とミラーを備えたオンラインバックアップ，決定的な JSON Lines の書き出しと復元，ダッシュボード用スナップショット
 - git で同期する台帳（任意）．macOS・Linux・Windows で使え，マージの衝突が起きず，オフラインでも書ける．互いに独立した台帳を複数並べて持てる
+- CSV・JSON・JSONL・TOML・YAML のファイルや，台帳の `inbox/` に置いたファイルからの課題の取り込み
 - 英語と日本語の表示（`--lang ja`），`jira-import` フィーチャーで任意に有効化できる Jira Cloud からの取り込み
 
 ## インストール
@@ -61,7 +62,7 @@ rs-tickets tui
 - [設定](docs/configuration.ja.md)
 - [台帳と git 同期](docs/sync.ja.md)
 - [プロジェクト，キー，課題の種類](docs/projects.ja.md)
-- [Jira の取り込み・書き出し・バックアップ](docs/import.ja.md)
+- [課題の取り込み・書き出し・バックアップ](docs/import.ja.md)
 - [JSON 出力契約](docs/json.ja.md)
 - [開発](docs/development.ja.md)
 

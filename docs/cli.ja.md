@@ -526,15 +526,22 @@ rs-tickets --json backup --dir backups
 
 ## import
 
-Jira Cloud から課題を取得して変換する，または Jira と件数を比べます．
+ファイルや台帳の inbox から課題を作る，Jira Cloud から課題を取得して変換する，または Jira と件数を比べます．
 
 ```text
+rs-tickets import file <PATH|-> [--format <FORMAT>] [--project <KEY>] [--parent <KEY>] [--default-type <TYPE>]
+                       [--default-due <DATE>] [--default-start <DATE>] [--default-priority <NAME>]
+                       [--default-points <N>] [--default-description <TEXT>] [--default-label <LABEL>]... [--dry-run]
+rs-tickets import inbox [import file と同じ既定値の引数] [--dry-run]
+rs-tickets import formats [<FORMAT>]
 rs-tickets import jira --site <SITE> --project <PROJECT> [--phase <fetch|convert|all>] [--since <RFC3339>]
                        [--start-field <ID>] [--sprint-field <ID>] [--points-field <ID>] [--dry-run]
 rs-tickets import verify --site <SITE> --project <PROJECT>
 ```
 
-認証情報，取得と変換の段階，競合の扱い，検証は [Jira の取り込み・書き出し・バックアップ](import.ja.md)で説明します．Jira のネットワーク機能は既定では無効です．`cargo install rs-tickets --features jira-import` で有効にしてください．フィーチャーが無くてもコマンドは存在し，`--phase convert` は取得済みデータを変換できます．fetch，`--phase all`，verify はインストール方法を表示します．`import jira` は台帳では使えません（`--phase convert --dry-run` を除く）．`--db` で単一ファイルへ取り込んでください．
+`import file` は CSV・JSON・JSONL・TOML・YAML を読み，すべてのレコードを検査して，すべての課題を 1 回の書き込みで作るか，1 件も作らないかのどちらかになります．`import inbox` は，台帳の `inbox/` にコミットされたファイルを取り込んで削除します．remote のある台帳が必要です．`import formats` は，形式ごとの欄と例を表示します．DB は開きません．`import file` と `import inbox` は台帳でも使えます．レコード・既定値・形式・inbox は [課題ファイルの取り込み](import.ja.md#課題ファイルの取り込み)で説明します．
+
+Jira については，認証情報，取得と変換の段階，競合の扱い，検証を [Jira の取り込み](import.ja.md#jira-の取り込み)で説明します．Jira のネットワーク機能は既定では無効です．`cargo install rs-tickets --features jira-import` で有効にしてください．フィーチャーが無くてもコマンドは存在し，`--phase convert` は取得済みデータを変換できます．fetch，`--phase all`，verify はインストール方法を表示します．`import jira` は台帳では使えません（`--phase convert --dry-run` を除く）．`--db` で単一ファイルへ取り込んでください．
 
 ## snapshot
 
