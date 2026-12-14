@@ -38,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Recurring issues with daily, weekly or monthly rules (`rs-tickets recur`).
 - `rs-tickets priority list/add/move/remove` and `rs-tickets status remove`.
 - `sprint velocity`.
+- Prebuilt binaries for Linux, macOS and Windows, built by GitHub Actions
+  and attached to each GitHub release.
 - TUI: a sprint planning screen, a calendar screen (month or week), a
   vim-like command line with completion and history, a create dialog that
   checks required fields and asks for confirmation, a foldable key guide,

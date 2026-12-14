@@ -33,6 +33,8 @@ cargo install rs-tickets --locked
 
 From a clone of this repository, use `cargo install --locked --path .` instead.
 
+Prebuilt binaries for Linux (x86_64, aarch64), macOS (Apple silicon, Intel), and Windows (x86_64) are attached to each [GitHub release](https://github.com/akitenkrad/rs-tickets/releases); they need no Rust toolchain.
+
 To include Jira Cloud fetching and verification, enable the optional feature:
 
 ```sh

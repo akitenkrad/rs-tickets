@@ -33,6 +33,8 @@ cargo install rs-tickets --locked
 
 このリポジトリを clone した場所から入れるときは，`cargo install --locked --path .` を使います．
 
+Linux（x86_64，aarch64），macOS（Apple シリコン，Intel），Windows（x86_64）向けのビルド済みバイナリを，各 [GitHub リリース](https://github.com/akitenkrad/rs-tickets/releases) に添付しています．こちらは Rust ツールチェーンなしで使えます．
+
 Jira Cloud からの取得と照合を含める場合は，任意のフィーチャーを有効にします．
 
 ```sh
