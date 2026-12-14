@@ -53,12 +53,12 @@ impl Store {
         actor: &str,
     ) -> AppResult<ImportFileReport> {
         if dry_run {
-            let planned = plan(&self.connection, parsed, arguments)?;
-            return Ok(report(source, format, true, &planned));
+            let mut offsets = BTreeMap::new();
+            return self.import_file_dry_run_with_offsets(parsed, arguments, source, format, &mut offsets);
         }
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let planned = plan(&transaction, parsed, arguments)?;
+        let planned = plan(&transaction, parsed, arguments, &BTreeMap::new())?;
         let mut group = OpGroup::new(&transaction, actor, now)?;
         let mut file_uids = BTreeMap::<usize, EntityUid>::new();
         for issue in &planned {
@@ -106,9 +106,29 @@ impl Store {
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         Ok(report(source, format, false, &planned))
     }
+
+    pub(crate) fn import_file_dry_run_with_offsets(
+        &self,
+        parsed: &ParsedFile,
+        arguments: &CommandDefaults,
+        source: String,
+        format: &'static str,
+        offsets: &mut BTreeMap<String, i64>,
+    ) -> AppResult<ImportFileReport> {
+        let planned = plan(&self.connection, parsed, arguments, offsets)?;
+        for issue in &planned {
+            *offsets.entry(issue.project.clone()).or_default() += 1;
+        }
+        Ok(report(source, format, true, &planned))
+    }
 }
 
-fn plan(connection: &Connection, parsed: &ParsedFile, arguments: &CommandDefaults) -> AppResult<Vec<PlannedIssue>> {
+fn plan(
+    connection: &Connection,
+    parsed: &ParsedFile,
+    arguments: &CommandDefaults,
+    starting_offsets: &BTreeMap<String, i64>,
+) -> AppResult<Vec<PlannedIssue>> {
     let mut problems = parsed.problems.clone();
     let order = reference_order(parsed, &mut problems);
     let mut planned_by_index = BTreeMap::<usize, PlannedIssue>::new();
@@ -267,7 +287,10 @@ fn plan(connection: &Connection, parsed: &ParsedFile, arguments: &CommandDefault
         };
         let next = match next_by_project.get(&project) {
             Some(next) => *next,
-            None => connection.query_row("SELECT next_seq FROM projects WHERE key=?1", [&project], |row| row.get::<_, i64>(0))?,
+            None => {
+                let next = connection.query_row("SELECT next_seq FROM projects WHERE key=?1", [&project], |row| row.get::<_, i64>(0))?;
+                next + starting_offsets.get(&project).copied().unwrap_or_default()
+            }
         };
         next_by_project.insert(project.clone(), next + 1);
         let key = format!("{project}-{next}");

@@ -45,6 +45,8 @@ pub enum AppError {
     Json(#[from] serde_json::Error),
     #[error("operation completed with reportable differences")]
     Report(serde_json::Value),
+    #[error("operation completed with reportable differences")]
+    HumanReport { report: serde_json::Value, human: String },
     #[error("invalid import data")]
     ImportProblems(Vec<ImportProblem>),
 }
@@ -52,7 +54,7 @@ pub enum AppError {
 impl AppError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Invalid(_) | Self::InvalidNow(_) | Self::Report(_) | Self::ImportProblems(_) => "invalid",
+            Self::Invalid(_) | Self::InvalidNow(_) | Self::Report(_) | Self::HumanReport { .. } | Self::ImportProblems(_) => "invalid",
             Self::NotFound(_) => "not_found",
             Self::MissingFields(_) => "missing_fields",
             Self::Hierarchy(_) => "hierarchy",
@@ -77,6 +79,7 @@ impl AppError {
             | Self::Workflow(_)
             | Self::Query { .. }
             | Self::Report(_)
+            | Self::HumanReport { .. }
             | Self::ImportProblems(_) => 1,
         }
     }
@@ -84,6 +87,9 @@ impl AppError {
     pub fn render(&self, json_output: bool, lang: Lang) -> String {
         if json_output && let Self::Report(report) = self {
             return report.to_string();
+        }
+        if let Self::HumanReport { report, human } = self {
+            return if json_output { report.to_string() } else { human.clone() };
         }
         if !json_output && let Self::ImportProblems(problems) = self {
             return i18n::import_problems(lang, problems);
@@ -132,6 +138,7 @@ impl AppError {
             Self::Database(error) => i18n::internal(lang, &format!("database: {error}")),
             Self::Json(error) => i18n::internal(lang, &format!("JSON: {error}")),
             Self::Report(report) => report.to_string(),
+            Self::HumanReport { human, .. } => human.clone(),
             Self::ImportProblems(problems) => i18n::import_invalid(lang, problems.len()),
         }
     }

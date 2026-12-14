@@ -291,7 +291,7 @@ fn remote_url(repo: &Repo) -> AppResult<Option<String>> {
     Ok(repo.run(&["remote", "get-url", "origin"])?.ok().map(|url| url.trim().to_owned()))
 }
 
-fn own_replica(store: &Store) -> AppResult<Option<String>> {
+pub(crate) fn own_replica(store: &Store) -> AppResult<Option<String>> {
     Ok(store
         .connection()
         .query_row("SELECT replica_id FROM local_replica WHERE id=1", [], |row| row.get(0))
@@ -585,12 +585,8 @@ fn round(store: &mut Store, root: &Path, report: &mut SyncReport, actor: &str) -
     }
     report.remote = true;
     for attempt in 1..=MAX_PUSH_ATTEMPTS {
-        repo.check(&["fetch", "-q", "origin"])?;
-        let tracked = repo.succeeds(&["rev-parse", "-q", "--verify", REMOTE_BRANCH])?;
-        if tracked {
-            merge(&repo)?;
-        }
-        report.imported_groups += store.catch_up_ledger()?;
+        let (tracked, imported) = fetch_merge_catch_up(store, &repo)?;
+        report.imported_groups += imported;
         rekey_and_commit(store, root, report, actor)?;
         let ahead = unpushed(&repo, tracked)?;
         if ahead == 0 {
@@ -613,6 +609,32 @@ fn round(store: &mut Store, root: &Path, report: &mut SyncReport, actor: &str) -
         }
     }
     Ok(())
+}
+
+/// Fetches and merges origin/main while the caller holds [`SyncLock`], then applies received
+/// operation groups. `sync` and `import inbox` share this exact ordering.
+pub(crate) fn fetch_merge_catch_up(store: &mut Store, repo: &Repo) -> AppResult<(bool, usize)> {
+    repo.check(&["fetch", "-q", "origin"])?;
+    let tracked = repo.succeeds(&["rev-parse", "-q", "--verify", REMOTE_BRANCH])?;
+    if tracked {
+        merge(repo)?;
+    }
+    Ok((tracked, store.catch_up_ledger()?))
+}
+
+/// Performs the pre-import part of a sync round while an inbox caller holds [`SyncLock`].
+pub(crate) fn prepare_inbox_locked(store: &mut Store, root: &Path, skip_fetch: bool) -> AppResult<Repo> {
+    let replica = own_replica(store)?;
+    let repo = Repo::new(root).with_identity(replica.as_deref().unwrap_or("local"));
+    if let Some(replica) = &replica {
+        commit_leftovers(&repo, root, replica)?;
+    }
+    if skip_fetch {
+        store.catch_up_ledger()?;
+    } else {
+        fetch_merge_catch_up(store, &repo)?;
+    }
+    Ok(repo)
 }
 
 /// Merges the fetched `main`. Every machine writes only its own directory, so a conflict means
@@ -641,7 +663,7 @@ fn merge(repo: &Repo) -> AppResult<()> {
 
 /// A push that another machine's push got ahead of: rejected as not a fast-forward, or refused by
 /// the remote because the branch moved while the push was under way.
-fn lost_race(failure: &GitFailure) -> bool {
+pub(crate) fn lost_race(failure: &GitFailure) -> bool {
     let text = &failure.stderr;
     text.contains("[rejected]")
         || (text.contains("[remote rejected]")

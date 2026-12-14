@@ -185,3 +185,36 @@ pub struct ImportedIssue {
     #[serde(rename = "ref")]
     pub reference: Option<String>,
 }
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ImportInboxReport {
+    pub schema: &'static str,
+    pub store: String,
+    pub dry_run: bool,
+    pub files: Vec<InboxFileReport>,
+    pub ignored: Vec<IgnoredInboxFile>,
+}
+
+impl ImportInboxReport {
+    pub fn failed(&self) -> bool {
+        self.files
+            .iter()
+            .any(|file| matches!(file.status.as_str(), "invalid" | "failed_after_claim" | "push_failed"))
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct InboxFileReport {
+    pub path: String,
+    pub format: &'static str,
+    pub status: String,
+    pub created: Vec<ImportedIssue>,
+    pub problems: Vec<ImportProblem>,
+    pub archive: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct IgnoredInboxFile {
+    pub path: String,
+    pub reason: String,
+}

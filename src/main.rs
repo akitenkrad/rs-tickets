@@ -165,7 +165,11 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
     };
     let writes_database = commands::writes_database(&cli.command);
     if writes_database && let Some(root) = store.ledger_root().map(std::path::Path::to_owned) {
-        if commands::creates_numbered_entity(&cli.command) {
+        let inbox_manages_fetch = matches!(
+            &cli.command,
+            Command::Import(arguments) if matches!(arguments.command, ImportCommand::Inbox(_))
+        );
+        if commands::creates_numbered_entity(&cli.command) && !inbox_manages_fetch {
             git_sync::fetch_before_create(&mut store);
         }
         // Renumbering is a write: only writing commands (and sync) make it, after the import of

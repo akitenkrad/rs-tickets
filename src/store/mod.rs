@@ -10,6 +10,7 @@ use crate::error::{AppError, AppResult};
 mod genesis;
 pub mod git_sync;
 mod import_file;
+mod inbox;
 pub mod issues;
 pub mod ledger;
 pub mod migrate;

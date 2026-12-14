@@ -13,7 +13,7 @@ use std::path::Path;
 use crate::error::{AppError, AppResult};
 
 use record::ParsedFile;
-pub use record::{CommandDefaults, ImportFileReport};
+pub use record::{CommandDefaults, ImportFileReport, ImportInboxReport};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
@@ -73,7 +73,12 @@ pub fn read(path: &Path, format: Format) -> AppResult<ParsedFile> {
     } else {
         bytes = std::fs::read(path)?;
     }
-    let text = match std::str::from_utf8(&bytes) {
+    read_bytes(&bytes, format)
+}
+
+/// Parses bytes already obtained from a trusted source such as a git blob.
+pub fn read_bytes(bytes: &[u8], format: Format) -> AppResult<ParsedFile> {
+    let text = match std::str::from_utf8(bytes) {
         Ok(text) => text.strip_prefix('\u{feff}').unwrap_or(text),
         Err(error) => {
             return Ok(ParsedFile {

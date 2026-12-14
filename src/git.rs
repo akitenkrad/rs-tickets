@@ -109,6 +109,21 @@ impl Repo {
             .map_err(|error| AppError::Invalid(format!("git could not be started: {error}")))
     }
 
+    /// Runs git and preserves stdout as bytes, for NUL-delimited names and blob contents.
+    pub fn check_output(&self, args: &[&str]) -> AppResult<Output> {
+        let output = self.output(args)?;
+        if output.status.success() {
+            Ok(output)
+        } else {
+            Err(GitFailure {
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                code: output.status.code(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            }
+            .into())
+        }
+    }
+
     /// Runs git; a non-zero exit is a [`GitFailure`].
     pub fn run(&self, args: &[&str]) -> AppResult<Result<String, GitFailure>> {
         let output = self.output(args)?;

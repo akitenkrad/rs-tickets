@@ -1449,29 +1449,31 @@ pub fn import_invalid(lang: Lang, count: usize) -> String {
 }
 
 pub fn import_problems(lang: Lang, problems: &[crate::import::record::ImportProblem]) -> String {
+    let mut lines = vec![import_invalid(lang, problems.len())];
+    lines.extend(problems.iter().map(|problem| import_problem(lang, problem)));
+    lines.join("\n")
+}
+
+pub fn import_problem(lang: Lang, problem: &crate::import::record::ImportProblem) -> String {
     use crate::import::record::Position;
 
-    let mut lines = vec![import_invalid(lang, problems.len())];
-    lines.extend(problems.iter().map(|problem| {
-        let position = match (&problem.position, lang) {
-            (Position::Line(line), Lang::En) => format!("line {line}"),
-            (Position::Line(line), Lang::Ja) => format!("{line} 行目"),
-            (Position::Index(index), _) => format!("issue #{}", index + 1),
-            (Position::Named(name), _) => name.clone(),
-        };
-        let position = crate::output::sanitize_terminal(&position);
-        let field = crate::output::sanitize_terminal(&problem.field);
-        let message = crate::output::sanitize_terminal(&problem.message);
-        if problem.field.is_empty() {
-            format!("{position}: {message}")
-        } else {
-            match lang {
-                Lang::En => format!("{position}, field {field}: {message}"),
-                Lang::Ja => format!("{position}，フィールド {field}: {message}"),
-            }
+    let position = match (&problem.position, lang) {
+        (Position::Line(line), Lang::En) => format!("line {line}"),
+        (Position::Line(line), Lang::Ja) => format!("{line} 行目"),
+        (Position::Index(index), _) => format!("issue #{}", index + 1),
+        (Position::Named(name), _) => name.clone(),
+    };
+    let position = crate::output::sanitize_terminal(&position);
+    let field = crate::output::sanitize_terminal(&problem.field);
+    let message = crate::output::sanitize_terminal(&problem.message);
+    if problem.field.is_empty() {
+        format!("{position}: {message}")
+    } else {
+        match lang {
+            Lang::En => format!("{position}, field {field}: {message}"),
+            Lang::Ja => format!("{position}，フィールド {field}: {message}"),
         }
-    }));
-    lines.join("\n")
+    }
 }
 
 pub fn import_file_completed(lang: Lang, created: &[crate::import::record::ImportedIssue], dry_run: bool) -> String {
@@ -1481,6 +1483,69 @@ pub fn import_file_completed(lang: Lang, created: &[crate::import::record::Impor
         (Lang::En, true) => format!("Would create {} issue(s)", created.len()),
         (Lang::Ja, false) => format!("{} 件の課題を作成しました", created.len()),
         (Lang::Ja, true) => format!("{} 件の課題を作成する予定です", created.len()),
+    });
+    lines.join("\n")
+}
+
+pub fn import_inbox_completed(lang: Lang, report: &crate::import::record::ImportInboxReport) -> String {
+    let mut lines = Vec::new();
+    for file in &report.files {
+        let path = crate::output::sanitize_terminal(&file.path);
+        let status = if report.dry_run && file.status == "imported" {
+            match lang {
+                Lang::En => "would import",
+                Lang::Ja => "取り込み予定",
+            }
+        } else {
+            file.status.as_str()
+        };
+        lines.push(format!("{path}: {status}"));
+        for created in &file.created {
+            lines.push(format!("  {}", created.key));
+        }
+        for problem in &file.problems {
+            lines.push(format!("  {}", import_problem(lang, problem)));
+        }
+        if let Some(archive) = &file.archive {
+            lines.push(format!("  archive: {}", crate::output::sanitize_terminal(archive)));
+        }
+    }
+    for ignored in &report.ignored {
+        lines.push(format!(
+            "{}: ignored ({})",
+            crate::output::sanitize_terminal(&ignored.path),
+            crate::output::sanitize_terminal(&ignored.reason)
+        ));
+    }
+    let imported = report.files.iter().filter(|file| file.status == "imported").count();
+    let invalid = report.files.iter().filter(|file| file.status == "invalid").count();
+    let claimed = report.files.iter().filter(|file| file.status == "claimed_elsewhere").count();
+    let failed = report
+        .files
+        .iter()
+        .filter(|file| matches!(file.status.as_str(), "failed_after_claim" | "push_failed"))
+        .count();
+    lines.push(match (lang, report.dry_run) {
+        (Lang::En, true) => format!(
+            "{}: {imported} would be imported, {invalid} invalid, {claimed} claimed elsewhere, {failed} failed, {} ignored",
+            report.store,
+            report.ignored.len()
+        ),
+        (Lang::Ja, true) => format!(
+            "{}: {imported} 件を取り込み予定，不合格 {invalid} 件，他端末で処理済み {claimed} 件，失敗 {failed} 件，無視 {} 件",
+            report.store,
+            report.ignored.len()
+        ),
+        (Lang::En, false) => format!(
+            "{}: {imported} imported, {invalid} invalid, {claimed} claimed elsewhere, {failed} failed, {} ignored",
+            report.store,
+            report.ignored.len()
+        ),
+        (Lang::Ja, false) => format!(
+            "{}: 取り込み {imported} 件，不合格 {invalid} 件，他端末で処理済み {claimed} 件，失敗 {failed} 件，無視 {} 件",
+            report.store,
+            report.ignored.len()
+        ),
     });
     lines.join("\n")
 }

@@ -545,6 +545,28 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                     Ok(i18n::import_file_completed(lang, &report.created, report.dry_run))
                 }
             }
+            ImportCommand::Inbox(arguments) => {
+                let defaults = crate::import::CommandDefaults {
+                    project: arguments.project,
+                    parent: arguments.parent,
+                    issue_type: arguments.default_type,
+                    due: arguments.default_due,
+                    start: arguments.default_start,
+                    priority: arguments.default_priority,
+                    points: arguments.default_points,
+                    description: arguments.default_description,
+                    labels: (!arguments.default_labels.is_empty()).then_some(arguments.default_labels),
+                };
+                let report = store.import_inbox(&defaults, arguments.dry_run, actor)?;
+                let human = i18n::import_inbox_completed(lang, &report);
+                if report.failed() {
+                    return Err(AppError::HumanReport {
+                        report: serde_json::to_value(report)?,
+                        human,
+                    });
+                }
+                if json { output::json_line(&report) } else { Ok(human) }
+            }
             ImportCommand::Jira(arguments) => {
                 if arguments.phase != "convert" || !arguments.dry_run {
                     reject_in_ledger(store, "import jira")?;
@@ -1162,7 +1184,7 @@ pub fn import_formats(format: Option<&str>, json: bool, lang: Lang) -> AppResult
 /// Whether the command creates an issue or a sprint: it then fetches first (05 §6.1).
 pub fn creates_numbered_entity(command: &Command) -> bool {
     matches!(command, Command::Create(_))
-        || matches!(command, Command::Import(arguments) if matches!(arguments.command, ImportCommand::File(_)))
+        || matches!(command, Command::Import(arguments) if matches!(arguments.command, ImportCommand::File(_) | ImportCommand::Inbox(_)))
         || matches!(command, Command::Sprint(arguments) if matches!(arguments.command, SprintCommand::Create { .. }))
 }
 
@@ -1189,6 +1211,7 @@ pub fn writes_database(command: &Command) -> bool {
         Command::Import(arguments) => match &arguments.command {
             ImportCommand::Formats { .. } => false,
             ImportCommand::File(arguments) => !arguments.dry_run,
+            ImportCommand::Inbox(arguments) => !arguments.dry_run,
             ImportCommand::Jira(arguments) => arguments.phase != "convert" || !arguments.dry_run,
             ImportCommand::Verify(_) => false,
         },
