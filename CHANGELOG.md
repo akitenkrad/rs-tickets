@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-14
 
 ### Added
 
@@ -28,8 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `saphyr` are added.
 - Dependencies are updated: rusqlite 0.44 (bundled SQLite 3.54), ureq 3,
   thiserror 2, toml_edit 0.25, ulid 3, base64 0.23, windows-sys 0.101,
-  term-graphics 0.2, and ratatui-image 12,
-  with compatible updates of the rest. Stored values and output do not change;
+  term-graphics 0.2, and ratatui-image 12, with compatible updates of the
+  rest. Stored values and output do not change;
   operation ids keep their format. The `jira-import` feature keeps using
   rustls with the ring provider.
 - Dates and times are handled with jiff instead of chrono, and fonts for PNG
@@ -116,7 +116,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - First release.
 
-[Unreleased]: https://github.com/akitenkrad/rs-tickets/compare/v0.2.0...HEAD
+[0.3.0]: https://github.com/akitenkrad/rs-tickets/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/akitenkrad/rs-tickets/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/akitenkrad/rs-tickets/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/akitenkrad/rs-tickets/releases/tag/v0.1.0
