@@ -1,7 +1,7 @@
 //! Hand-written parser and SQL compiler for the supported JQL subset.
 
 use jiff::civil::Date;
-use jiff::{SignedDuration, Timestamp, ToSpan as _};
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::types::Value as SqlValue;
 
 use crate::error::{AppError, AppResult};
@@ -1064,7 +1064,7 @@ fn resolve_date_value(value: &QueryValue, now: Timestamp, timestamp: bool) -> Ap
         QueryValue::Function { name, .. } if name.eq_ignore_ascii_case("startOfDay") => (local_now.date(), true, false),
         QueryValue::Function { name, .. } if name.eq_ignore_ascii_case("endOfDay") => (local_now.date(), true, true),
         QueryValue::Literal { text, .. } => {
-            if let Some(date) = relative_date(text, local_now.date()) {
+            if let Some(date) = relative_date(text, local_now.date())? {
                 (date, true, false)
             } else {
                 let date =
@@ -1083,31 +1083,47 @@ fn resolve_date_value(value: &QueryValue, now: Timestamp, timestamp: bool) -> Ap
     }
     let start = local_midnight(date)?;
     if end_of_day {
+        let next = crate::time::checked_add_days(date, 1).map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?;
+        let end = local_midnight(next)?
+            .checked_sub(SignedDuration::from_millis(1))
+            .map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?;
         return Ok(ResolvedDate {
-            value: crate::clock::format_timestamp(local_midnight(date + 1.days())? - SignedDuration::from_millis(1)),
+            value: crate::clock::format_timestamp(end),
             end: None,
             day_range: false,
         });
     }
+    let end = if exact {
+        let next = crate::time::checked_add_days(date, 1).map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?;
+        Some(crate::clock::format_timestamp(local_midnight(next)?))
+    } else {
+        None
+    };
     Ok(ResolvedDate {
         value: crate::clock::format_timestamp(start),
-        end: exact
-            .then(|| local_midnight(date + 1.days()))
-            .transpose()?
-            .map(crate::clock::format_timestamp),
+        end,
         day_range: exact,
     })
 }
 
-fn relative_date(value: &str, today: Date) -> Option<Date> {
-    let (number, multiplier) = value
+fn relative_date(value: &str, today: Date) -> AppResult<Option<Date>> {
+    let Some((number, multiplier)) = value
         .strip_suffix('d')
         .or_else(|| value.strip_suffix('D'))
         .map(|number| (number, 1))
-        .or_else(|| value.strip_suffix('w').or_else(|| value.strip_suffix('W')).map(|number| (number, 7)))?;
-    let amount = number.parse::<i64>().ok()?;
-    let days = amount.checked_mul(multiplier)?;
-    today.checked_add(days.days()).ok()
+        .or_else(|| value.strip_suffix('w').or_else(|| value.strip_suffix('W')).map(|number| (number, 7)))
+    else {
+        return Ok(None);
+    };
+    let Some(amount) = number.parse::<i64>().ok() else {
+        return Ok(None);
+    };
+    let days = amount
+        .checked_mul(multiplier)
+        .ok_or_else(|| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?;
+    crate::time::checked_add_days(today, days)
+        .map(Some)
+        .map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))
 }
 
 fn parse_strict_date(value: &str) -> Option<Date> {
@@ -1115,7 +1131,7 @@ fn parse_strict_date(value: &str) -> Option<Date> {
 }
 
 fn local_midnight(date: Date) -> AppResult<Timestamp> {
-    crate::time::local_midnight(date).map_err(|_| AppError::Internal(format!("local date has no midnight: {date}")))
+    crate::time::local_midnight(date).map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))
 }
 
 fn compile_order(orders: &[Order]) -> String {

@@ -118,3 +118,73 @@ fn date_input_acceptance_boundary_is_byte_stable() {
         assert_eq!(error_json(&output, 1)["code"], "invalid", "unexpectedly accepted {value:?}");
     }
 }
+
+#[test]
+fn supported_date_limits_remain_usable_across_reads_and_snapshot_generation() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    create_project(&db, "MYTASK");
+
+    json(&run(
+        &db,
+        &[
+            "create",
+            "--project",
+            "MYTASK",
+            "--type",
+            "Task",
+            "--summary",
+            "Maximum",
+            "--start",
+            "9999-12-31",
+            "--due",
+            "9999-12-31",
+        ],
+    ));
+
+    // The strict legacy YYYY-MM-DD parser does not accept a signed five-character year.
+    let minimum = run(
+        &db,
+        &[
+            "create",
+            "--project",
+            "MYTASK",
+            "--type",
+            "Task",
+            "--summary",
+            "Minimum",
+            "--start=-9999-01-01",
+            "--due=-9999-01-01",
+        ],
+    );
+    assert_eq!(error_json(&minimum, 1)["code"], "invalid");
+
+    for args in [
+        vec!["list"],
+        vec!["show", "MYTASK-1"],
+        vec!["stats"],
+        vec!["list", "--tree"],
+        vec!["list", "--jql", "due <= \"9999-12-31\""],
+    ] {
+        json(&run(&db, &args));
+    }
+
+    let snapshot = temp.path().join("snapshot.json");
+    json(&run(&db, &["snapshot", "--out", snapshot.to_str().unwrap()]));
+    assert!(snapshot.exists());
+}
+
+#[test]
+fn enormous_relative_dates_and_end_of_day_overflow_are_input_errors() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    create_project(&db, "MYTASK");
+
+    for query in ["due < -100000000d", "due > 100000000d", "created <= \"9999-12-31\""] {
+        let error = error_json(&run(&db, &["list", "--jql", query]), 1);
+        assert_eq!(error["code"], "invalid", "{query}: {error}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("-9999-01-01"), "{query}: {message}");
+        assert!(message.contains("9999-12-31"), "{query}: {message}");
+    }
+}

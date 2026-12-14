@@ -133,6 +133,44 @@ fn daily_interval_and_monthly_clamping_cover_date_boundaries() {
 }
 
 #[test]
+fn recurrence_horizon_overflow_is_an_input_error_instead_of_a_panic() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    create_project(&db, "DEMO");
+
+    for horizon in ["-1", "100000000"] {
+        let output = run(
+            &db,
+            &[
+                "recur",
+                "add",
+                "--project",
+                "DEMO",
+                "boundary",
+                "--summary",
+                "Boundary {n}",
+                "--type",
+                "Task",
+                "--every",
+                "daily",
+                "--from",
+                "2026-12-01",
+                "--horizon",
+                horizon,
+            ],
+        );
+        assert_eq!(error_json(&output, 1)["code"], "invalid", "horizon {horizon}");
+    }
+
+    add_rule(&db, "maximum", &["--every", "daily", "--from", "9999-12-31", "--horizon", "1"]);
+    let error = error_json(&run(&db, &["recur", "run", "--today", "9999-12-31"]), 1);
+    assert_eq!(error["code"], "invalid");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("-9999-01-01"), "{message}");
+    assert!(message.contains("9999-12-31"), "{message}");
+}
+
+#[test]
 fn until_pause_and_edit_only_change_future_occurrences() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");

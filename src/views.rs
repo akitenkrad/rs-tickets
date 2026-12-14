@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jiff::ToSpan as _;
 use jiff::civil::Date;
 use rusqlite::params_from_iter;
 use serde::{Deserialize, Serialize};
@@ -362,7 +361,7 @@ fn filter_jql(filter: &ListFilter, today: Date, matching_keys: &BTreeSet<String>
         DueFilter::All => {}
         DueFilter::Overdue => clauses.push(format!("due < \"{today}\" AND statusCategory != Done")),
         DueFilter::WithinSevenDays => {
-            let end = today.checked_add(7.days()).unwrap_or(today);
+            let end = crate::time::saturating_add_days(today, 7);
             clauses.push(format!("due >= \"{today}\" AND due <= \"{end}\""));
         }
         DueFilter::None => clauses.push("due is EMPTY".to_owned()),

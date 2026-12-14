@@ -64,6 +64,45 @@ fn sprint_complete_carries_incomplete_issues_and_keeps_done_issues_in_the_closed
 }
 
 #[test]
+fn completing_into_a_new_sprint_reports_the_maximum_date_boundary_without_writing() {
+    let directory = tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    create_project(&db, "MYTASK");
+    let sprint = json(&run(
+        &db,
+        &[
+            "sprint",
+            "create",
+            "--project",
+            "MYTASK",
+            "--name",
+            "Maximum",
+            "--start",
+            "9999-12-20",
+            "--end",
+            "9999-12-31",
+        ],
+    ));
+    let id = sprint["id"].as_i64().unwrap();
+    json(&run(&db, &["sprint", "start", &id.to_string()]));
+
+    let mut store = Store::open(&db).unwrap();
+    let error = store.complete_sprint_into_new(id, "test").unwrap_err();
+    assert!(matches!(error, AppError::Invalid(ref message) if message.contains("-9999-01-01") && message.contains("9999-12-31")));
+    drop(store);
+
+    let shown = json(&run(&db, &["sprint", "show", &id.to_string()]));
+    assert_eq!(shown["state"], "active");
+    assert_eq!(
+        json(&run(&db, &["sprint", "list", "--project", "MYTASK"]))["sprints"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn sprint_complete_rolls_back_everything_for_each_invalid_carry_over_target() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");

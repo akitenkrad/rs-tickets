@@ -2,7 +2,6 @@
 
 use std::cmp::Ordering;
 
-use jiff::ToSpan as _;
 use jiff::civil::Date;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,20 +72,19 @@ pub(crate) fn last_of_month(day: Date) -> Date {
 }
 
 pub(crate) fn week_start(day: Date) -> Date {
-    day.checked_sub(i64::from(day.weekday().to_monday_zero_offset()).days())
-        .expect("calendar week range")
+    crate::time::saturating_add_days(day, -i64::from(day.weekday().to_monday_zero_offset()))
 }
 
 pub(crate) fn month_range(day: Date) -> (Date, Date) {
     let from = week_start(first_of_month(day));
     let last = last_of_month(day);
-    let to = week_start(last).checked_add(6.days()).expect("calendar month range");
+    let to = crate::time::saturating_add_days(week_start(last), 6);
     (from, to)
 }
 
 pub(crate) fn shift_month(day: Date, months: i32) -> Date {
     let first = first_of_month(day);
-    let shifted = first.checked_add(i64::from(months).months()).expect("calendar month range");
+    let shifted = crate::time::saturating_add_months(first, i64::from(months));
     let wanted = day.day().min(last_of_month(shifted).day());
     shifted.with().day(wanted).build().expect("day was clamped to the shifted month")
 }
@@ -125,7 +123,7 @@ fn numeric_suffix(key: &str) -> Option<u64> {
 
 /// Assigns each issue that overlaps one week to the first lane whose previous band ends before it.
 pub(crate) fn place_week(issues: &[CalendarIssue], monday: Date) -> Vec<PlacedBand> {
-    let sunday = monday.checked_add(6.days()).expect("calendar week range");
+    let sunday = crate::time::saturating_add_days(monday, 6);
     let mut lane_ends = Vec::<Date>::new();
     let mut placed = Vec::new();
     for issue_index in sorted_issue_indices(issues, monday, sunday) {
@@ -148,4 +146,18 @@ pub(crate) fn place_week(issues: &[CalendarIssue], monday: Date) -> Vec<PlacedBa
         });
     }
     placed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_date_helpers_stop_at_jiff_boundaries() {
+        assert_eq!(week_start(Date::MIN), Date::MIN);
+        assert_eq!(month_range(Date::MAX).1, Date::MAX);
+        assert_eq!(shift_month(Date::MIN, -1), Date::MIN);
+        assert_eq!(shift_month(Date::MAX, 1), Date::MAX);
+        assert!(place_week(&[], Date::MAX).is_empty());
+    }
 }

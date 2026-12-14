@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use jiff::ToSpan as _;
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params, params_from_iter};
 use serde::Serialize;
@@ -181,9 +180,18 @@ impl Store {
             )?
             .map(|value| parse_date(&value))
             .transpose()?;
-        let default_start = latest_end.map_or(today, |end| std::cmp::max(today, end + 1.days()));
+        let default_start = match latest_end {
+            Some(end) => std::cmp::max(
+                today,
+                crate::time::checked_add_days(end, 1).map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?,
+            ),
+            None => today,
+        };
         let start = input.start.as_deref().map(parse_date).transpose()?.unwrap_or(default_start);
-        let end = input.end.as_deref().map(parse_date).transpose()?.unwrap_or(start + 6.days());
+        let end = match input.end.as_deref() {
+            Some(value) => parse_date(value)?,
+            None => crate::time::checked_add_days(start, 6).map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?,
+        };
         validate_date_order(Some(start), Some(end))?;
         let name = input.name.unwrap_or_else(|| format!("Sprint-{}", start.iso_week_date().week()));
         if name.trim().is_empty() {
@@ -319,7 +327,7 @@ impl Store {
         if sprint.state != "active" {
             return Err(AppError::Workflow("only active sprints can be completed".to_owned()));
         }
-        let (name, start, end) = next_sprint_fields(sprint.end.as_deref().map(parse_date).transpose()?, today);
+        let (name, start, end) = checked_next_sprint_fields(sprint.end.as_deref().map(parse_date).transpose()?, today)?;
         let new_seq = next_sprint_seq(&transaction)?;
         let project_uid = project_uid(&transaction, &sprint.project)?;
         let mut group = OpGroup::new(&transaction, actor, now_value)?;
@@ -651,7 +659,13 @@ impl Store {
                     })
                     .count(),
             });
-            day += 1.days();
+            if day == end {
+                break;
+            }
+            let Ok(next) = crate::time::checked_add_days(day, 1) else {
+                break;
+            };
+            day = next;
         }
         Ok(BurndownView {
             schema: "rs-tickets.burndown/v1",
@@ -1153,7 +1167,16 @@ fn push_close_sprint(
 
 /// Name and dates for the sprint that follows one ending on `previous_end`.
 pub fn next_sprint_fields(previous_end: Option<Date>, today: Date) -> (String, Date, Date) {
-    let start = previous_end.map_or(today, |end| end + 1.days());
-    let end = start + 6.days();
+    let start = previous_end.map_or(today, |end| crate::time::saturating_add_days(end, 1));
+    let end = crate::time::saturating_add_days(start, 6);
     (format!("Sprint-{}", start.iso_week_date().week()), start, end)
+}
+
+fn checked_next_sprint_fields(previous_end: Option<Date>, today: Date) -> AppResult<(String, Date, Date)> {
+    let start = match previous_end {
+        Some(end) => crate::time::checked_add_days(end, 1).map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?,
+        None => today,
+    };
+    let end = crate::time::checked_add_days(start, 6).map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?;
+    Ok((format!("Sprint-{}", start.iso_week_date().week()), start, end))
 }

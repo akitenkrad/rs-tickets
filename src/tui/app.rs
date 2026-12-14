@@ -10,7 +10,6 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jiff::ToSpan as _;
 use jiff::civil::Date;
 use term_graphics::graphics::{GraphicsDetection, GraphicsMode, GraphicsPreference, GraphicsReason};
 
@@ -1553,7 +1552,7 @@ impl App {
 
     pub(crate) fn calendar_week_indices(&self) -> Vec<usize> {
         let from = calendar::week_start(self.calendar_date);
-        let to = from.checked_add(6.days()).expect("calendar week range");
+        let to = crate::time::saturating_add_days(from, 6);
         calendar::sorted_issue_indices(&self.calendar_issues, from, to)
     }
 
@@ -1567,7 +1566,7 @@ impl App {
             CalendarMode::Month => format!("{:04}-{:02}", self.calendar_date.year(), self.calendar_date.month()),
             CalendarMode::Week => {
                 let from = calendar::week_start(self.calendar_date);
-                let to = from.checked_add(6.days()).expect("calendar week range");
+                let to = crate::time::saturating_add_days(from, 6);
                 format!("{from} – {to}")
             }
         };
@@ -4085,8 +4084,8 @@ impl App {
         let days = WBS_ZOOM_DAYS[self.wbs_zoom];
         let left = days / 2;
         self.wbs_window = Window {
-            from: center.checked_sub(left.days()).expect("calendar range"),
-            to: center.checked_add((days - left).days()).expect("calendar range"),
+            from: crate::time::saturating_add_days(center, -left),
+            to: crate::time::saturating_add_days(center, days - left),
         };
     }
 
@@ -5949,13 +5948,13 @@ fn update_properties_after_save(
 /// Defaults for a new sprint: `Sprint-<ISO week>`, seven days starting today (the same length as the CLI
 /// default and the sprint created when one is completed).
 pub fn default_sprint_fields(today: Date) -> (String, String, String) {
-    let end = today.checked_add(6.days()).unwrap_or(today);
+    let end = crate::time::saturating_add_days(today, 6);
     (format!("Sprint-{}", today.iso_week_date().week()), today.to_string(), end.to_string())
 }
 
 fn add_calendar_days(day: Date, days: isize) -> Date {
     let days = i64::try_from(days).unwrap_or(if days.is_negative() { i64::MIN } else { i64::MAX });
-    day.checked_add(days.days()).unwrap_or(day)
+    crate::time::saturating_add_days(day, days)
 }
 
 fn append_calendar_issues(output: &mut Vec<CalendarIssue>, undated: &mut usize, issues: Vec<ListIssue>, ledger: Option<&str>) {
@@ -6395,4 +6394,17 @@ fn add_done_filter(query: &str) -> String {
 
 fn escape_query_string(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_day_movement_stops_at_jiff_boundaries() {
+        assert_eq!(add_calendar_days(Date::MIN, -1), Date::MIN);
+        assert_eq!(add_calendar_days(Date::MAX, 1), Date::MAX);
+        assert_eq!(add_calendar_days(Date::MIN, isize::MIN), Date::MIN);
+        assert_eq!(add_calendar_days(Date::MAX, isize::MAX), Date::MAX);
+    }
 }

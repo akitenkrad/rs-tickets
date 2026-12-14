@@ -33,3 +33,37 @@ fn sprint_create_rejects_invalid_or_reversed_dates_without_writing() {
     let listed = json(&run(&db, &["sprint", "list", "--project", "MYTASK"]));
     assert_eq!(listed["sprints"].as_array().unwrap().len(), 0);
 }
+
+#[test]
+fn sprint_create_reports_date_range_errors_instead_of_panicking_at_the_maximum_date() {
+    let directory = tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    create_project(&db, "DEMO");
+
+    json(&run(
+        &db,
+        &[
+            "sprint",
+            "create",
+            "--project",
+            "DEMO",
+            "--name",
+            "S1",
+            "--start",
+            "9999-12-20",
+            "--end",
+            "9999-12-31",
+        ],
+    ));
+
+    for args in [
+        vec!["sprint", "create", "--project", "DEMO", "--name", "S2"],
+        vec!["sprint", "create", "--project", "DEMO", "--name", "S3", "--start", "9999-12-31"],
+    ] {
+        let error = error_json(&run(&db, &args), 1);
+        assert_eq!(error["code"], "invalid");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("-9999-01-01"), "{message}");
+        assert!(message.contains("9999-12-31"), "{message}");
+    }
+}

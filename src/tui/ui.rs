@@ -2,7 +2,6 @@
 
 use crate::i18n::{self, Lang};
 use crate::text::{pad_to_width, truncate_to_width};
-use jiff::ToSpan as _;
 use jiff::civil::{Date, Weekday};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -281,9 +280,7 @@ fn draw_calendar_month(frame: &mut Frame<'_>, app: &App, area: Rect) {
         if height == 0 {
             continue;
         }
-        let monday = from
-            .checked_add(i64::try_from(week * 7).expect("calendar week offset").days())
-            .expect("calendar month range");
+        let monday = crate::time::saturating_add_days(from, i64::try_from(week * 7).expect("calendar week offset"));
         let week_area = Rect::new(grid_area.x, y, grid_area.width, height);
         let lanes = usize::from(height.saturating_sub(1));
         max_lanes = max_lanes.max(lanes);
@@ -320,7 +317,7 @@ fn draw_calendar_week(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .min(indices.len().saturating_sub(visible));
     for (line, issue_index) in indices.iter().skip(offset).take(visible).enumerate() {
         let issue = &app.calendar_issues()[*issue_index];
-        let sunday = monday.checked_add(6.days()).expect("calendar week range");
+        let sunday = crate::time::saturating_add_days(monday, 6);
         let clipped_start = issue.start.max(monday);
         let clipped_due = issue.due.min(sunday);
         let band = PlacedBand {
@@ -346,9 +343,7 @@ fn draw_calendar_dates(
 ) {
     let labels = i18n::tui_labels(app.lang);
     for (day_index, weekday) in labels.calendar_weekdays.iter().enumerate() {
-        let day = monday
-            .checked_add(i64::try_from(day_index).expect("calendar day offset").days())
-            .expect("calendar week range");
+        let day = crate::time::saturating_add_days(monday, i64::try_from(day_index).expect("calendar day offset"));
         let overflow = placed.map_or(0, |bands| {
             bands
                 .iter()

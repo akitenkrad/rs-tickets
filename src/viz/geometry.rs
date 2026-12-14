@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 
-use jiff::ToSpan as _;
 use jiff::civil::{Date, Weekday};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -227,15 +226,15 @@ pub fn month_ticks(from: Date, to: Date) -> Vec<MonthTick> {
             partial: true,
         });
     }
-    let mut current = if partial { first_of_next_month(from) } else { from };
-    while current <= to {
+    let mut current = if partial { first_of_next_month(from) } else { Some(from) };
+    while let Some(date) = current.filter(|date| *date <= to) {
         output.push(MonthTick {
-            date: current,
-            left: crate::time::days_between(current, from) as f64,
-            label: format!("{}/{}", current.year(), current.month()),
+            date,
+            left: crate::time::days_between(date, from) as f64,
+            label: format!("{}/{}", date.year(), date.month()),
             partial: false,
         });
-        current = first_of_next_month(current);
+        current = first_of_next_month(date);
     }
     output
 }
@@ -248,16 +247,16 @@ pub fn week_ticks(from: Date, to: Date, max_labels: Option<usize>) -> Vec<WeekTi
         Weekday::Monday => 0,
         weekday => i64::from(7 - weekday.to_monday_zero_offset()),
     };
-    let mut current = add_days(from, days_to_monday);
+    let mut current = crate::time::checked_add_days(from, days_to_monday).ok();
     let mut output = Vec::new();
-    while current <= to {
+    while let Some(date) = current.filter(|date| *date <= to) {
         output.push(WeekTick {
-            date: current,
-            left: crate::time::days_between(current, from) as f64,
-            label: format!("{}/{}", current.month(), current.day()),
+            date,
+            left: crate::time::days_between(date, from) as f64,
+            label: format!("{}/{}", date.month(), date.day()),
             show_label: false,
         });
-        current = add_days(current, 7);
+        current = crate::time::checked_add_days(date, 7).ok();
     }
     let cap = max_labels.filter(|cap| *cap > 0).unwrap_or(26);
     let every = output.len().div_ceil(cap).max(1);
@@ -312,14 +311,9 @@ pub fn span_days(start: &str, due: &str) -> Option<i64> {
 }
 
 fn add_days(date: Date, days: i64) -> Date {
-    date.checked_add(days.days()).expect("calendar day range")
+    crate::time::saturating_add_days(date, days)
 }
 
-fn first_of_next_month(date: Date) -> Date {
-    let (year, month) = if date.month() == 12 {
-        (date.year() + 1, 1)
-    } else {
-        (date.year(), date.month() + 1)
-    };
-    Date::new(year, month, 1).expect("valid first day of month")
+fn first_of_next_month(date: Date) -> Option<Date> {
+    crate::time::checked_add_months(date.first_of_month(), 1).ok()
 }

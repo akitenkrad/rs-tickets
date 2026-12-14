@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jiff::ToSpan as _;
 use jiff::civil::Date;
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -173,7 +172,7 @@ impl Store {
         if duration < 1 {
             return Err(AppError::Invalid("duration must be at least 1".to_owned()));
         }
-        let sample_due = add_days(first, duration - 1, "recurrence due date")?;
+        let sample_due = add_days(first, duration_offset(duration)?, "recurrence due date")?;
         model::validate_summary(&render_template(&input.summary_template, first, sample_due, 1, &input.frequency)?)?;
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -328,7 +327,7 @@ impl Store {
         if duration < 1 {
             return Err(AppError::Invalid("duration must be at least 1".to_owned()));
         }
-        let sample_due = add_days(first, duration - 1, "recurrence due date")?;
+        let sample_due = add_days(first, duration_offset(duration)?, "recurrence due date")?;
         model::validate_summary(&render_template(&candidate.summary_template, first, sample_due, 1, &candidate.frequency)?)?;
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -572,6 +571,9 @@ fn validate_schedule(frequency: &str, interval: i64, weekday: Option<u32>, month
     if horizon < 0 {
         return Err(AppError::Invalid("horizon must not be negative".to_owned()));
     }
+    jiff::Span::new()
+        .try_days(horizon)
+        .map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?;
     match frequency {
         "daily" if weekday.is_some() || month_day.is_some() => Err(AppError::Invalid("daily rules do not accept weekday or month-day".to_owned())),
         "weekly" if month_day.is_some() => Err(AppError::Invalid("weekly rules do not accept month-day".to_owned())),
@@ -804,6 +806,9 @@ fn rule_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RecurRule> {
 }
 
 fn scheduled_dates(rule: &RecurRule, from: Date, through: Option<Date>, limit: Option<usize>) -> AppResult<Vec<ScheduledDate>> {
+    if rule.interval < 1 {
+        return Err(AppError::Invalid("recurrence interval must be at least 1".to_owned()));
+    }
     let first = parse_date(&rule.first_date, "from")?;
     let until = rule.until_date.as_deref().map(|value| parse_date(value, "until")).transpose()?;
     let hard_end = through.or(until).unwrap_or(Date::MAX);
@@ -817,7 +822,10 @@ fn scheduled_dates(rule: &RecurRule, from: Date, through: Option<Date>, limit: O
             let step = rule.interval;
             let total = crate::time::days_between(end, first);
             for index in 0..=(total / step) {
-                let date = add_days(first, index * step, "recurrence date")?;
+                let days = index
+                    .checked_mul(step)
+                    .ok_or_else(|| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?;
+                let date = add_days(first, days, "recurrence date")?;
                 if date >= from {
                     values.push(ScheduledDate { date, seq: index + 1 });
                     if limit.is_some_and(|limit| values.len() >= limit) {
@@ -828,18 +836,24 @@ fn scheduled_dates(rule: &RecurRule, from: Date, through: Option<Date>, limit: O
         }
         "weekly" => {
             let weekday = rule.weekday.ok_or_else(|| AppError::Internal("weekly rule has no weekday".to_owned()))?;
-            let week_start = first
-                .checked_sub(i64::from(first.weekday().to_monday_zero_offset()).days())
-                .map_err(|_| AppError::Invalid("recurrence week is outside the supported date range".to_owned()))?;
+            if !(1..=7).contains(&weekday) {
+                return Err(AppError::Invalid("recurrence weekday must be from 1 to 7".to_owned()));
+            }
+            let week_start = crate::time::checked_add_days(first, -i64::from(first.weekday().to_monday_zero_offset()))
+                .map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?;
             let mut ordinal = 0;
             let mut period = 0_i64;
             loop {
                 let weeks = period
                     .checked_mul(rule.interval)
                     .ok_or_else(|| AppError::Invalid("recurrence interval is too large".to_owned()))?;
+                let weekday_offset = weekday
+                    .checked_sub(1)
+                    .map(i64::from)
+                    .ok_or_else(|| AppError::Invalid("recurrence weekday must be from 1 to 7".to_owned()))?;
                 let days = weeks
                     .checked_mul(7)
-                    .and_then(|value| value.checked_add(i64::from(weekday - 1)))
+                    .and_then(|value| value.checked_add(weekday_offset))
                     .ok_or_else(|| AppError::Invalid("recurrence interval is too large".to_owned()))?;
                 let date = add_days(week_start, days, "recurrence date")?;
                 if date > end {
@@ -876,7 +890,7 @@ fn scheduled_dates(rule: &RecurRule, from: Date, through: Option<Date>, limit: O
                     month,
                     i8::try_from(day).map_err(|_| AppError::Internal("invalid computed monthly day".to_owned()))?,
                 )
-                .map_err(|_| AppError::Internal("invalid computed monthly date".to_owned()))?;
+                .map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?;
                 if date > end {
                     break;
                 }
@@ -900,10 +914,10 @@ fn scheduled_dates(rule: &RecurRule, from: Date, through: Option<Date>, limit: O
 }
 
 fn next_uncreated(connection: &rusqlite::Connection, rule: &RecurRule, today: Date) -> AppResult<Option<ScheduledDate>> {
-    let end = add_days(today, 3660, "recurrence preview")?;
+    let end = crate::time::saturating_add_days(today, 3660);
     let first = parse_date(&rule.first_date, "from")?;
     for value in scheduled_dates(rule, first, Some(end), None)? {
-        if add_days(value.date, rule.duration_days - 1, "recurrence due date")? < today {
+        if add_days(value.date, duration_offset(rule.duration_days)?, "recurrence due date")? < today {
             continue;
         }
         let exists: i64 = connection.query_row(
@@ -919,13 +933,12 @@ fn next_uncreated(connection: &rusqlite::Connection, rule: &RecurRule, today: Da
 }
 
 fn planned_occurrences(connection: &rusqlite::Connection, rule: &RecurRule, today: Date) -> AppResult<Vec<CreatedOccurrence>> {
-    let horizon = today
-        .checked_add(rule.horizon_days.days())
-        .map_err(|_| AppError::Invalid("recurrence horizon is outside the supported date range".to_owned()))?;
+    let horizon =
+        crate::time::checked_add_days(today, rule.horizon_days).map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?;
     let first = parse_date(&rule.first_date, "from")?;
     let mut planned = Vec::new();
     for scheduled in scheduled_dates(rule, first, Some(horizon), None)? {
-        let due = add_days(scheduled.date, rule.duration_days - 1, "recurrence due date")?;
+        let due = add_days(scheduled.date, duration_offset(rule.duration_days)?, "recurrence due date")?;
         if due < today {
             continue;
         }
@@ -953,7 +966,7 @@ fn planned_occurrences(connection: &rusqlite::Connection, rule: &RecurRule, toda
 }
 
 fn preview(rule: &RecurRule, scheduled: ScheduledDate) -> AppResult<RecurPreview> {
-    let due = add_days(scheduled.date, rule.duration_days - 1, "recurrence due date")?;
+    let due = add_days(scheduled.date, duration_offset(rule.duration_days)?, "recurrence due date")?;
     Ok(RecurPreview {
         date: scheduled.date.to_string(),
         seq: scheduled.seq,
@@ -1090,8 +1103,13 @@ fn days_in_month(year: i16, month: i8) -> u32 {
 }
 
 fn add_days(date: Date, days: i64, label: &str) -> AppResult<Date> {
-    date.checked_add(days.days())
-        .map_err(|_| AppError::Invalid(format!("{label} is outside the supported date range")))
+    crate::time::checked_add_days(date, days).map_err(|_| AppError::Invalid(format!("{label}: {}", crate::time::SUPPORTED_DATE_RANGE)))
+}
+
+fn duration_offset(duration: i64) -> AppResult<i64> {
+    duration
+        .checked_sub(1)
+        .ok_or_else(|| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))
 }
 
 fn add_months(year: i16, month: i8, offset: i64) -> AppResult<(i16, i8)> {

@@ -5,7 +5,9 @@ use std::ffi::OsStr;
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp, ZonedDateTime};
+use jiff::{SignedDuration, Span, Timestamp, ZonedDateTime};
+
+pub const SUPPORTED_DATE_RANGE: &str = "date is outside the supported range -9999-01-01 through 9999-12-31";
 
 /// Parses the exact ASCII `YYYY-MM-DD` form accepted by stored dates.
 pub fn parse_date(value: &str) -> Option<Date> {
@@ -154,6 +156,24 @@ pub fn format_local_second(time: Timestamp) -> String {
 
 pub fn days_between(later: Date, earlier: Date) -> i64 {
     later.duration_since(earlier).as_hours() / 24
+}
+
+/// Adds a caller-supplied number of calendar days without either span construction or date
+/// arithmetic panicking at Jiff's supported limits.
+pub fn checked_add_days(date: Date, days: i64) -> Result<Date, jiff::Error> {
+    date.checked_add(Span::new().try_days(days)?)
+}
+
+pub fn checked_add_months(date: Date, months: i64) -> Result<Date, jiff::Error> {
+    date.checked_add(Span::new().try_months(months)?)
+}
+
+pub fn saturating_add_days(date: Date, days: i64) -> Date {
+    checked_add_days(date, days).unwrap_or(if days < 0 { Date::MIN } else { Date::MAX })
+}
+
+pub fn saturating_add_months(date: Date, months: i64) -> Date {
+    checked_add_months(date, months).unwrap_or(if months < 0 { Date::MIN } else { Date::MAX })
 }
 
 #[cfg(test)]

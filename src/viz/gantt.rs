@@ -1,6 +1,5 @@
 //! Gantt rendering in pixels and terminal characters.
 
-use jiff::ToSpan as _;
 use jiff::civil::{Date, Weekday};
 use term_graphics::graphics::CellPixels;
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
@@ -38,7 +37,9 @@ pub fn render_gantt(items: &[GanttItem], window: Window, today: Date, width_pixe
     let draw_day_grid = timeline_day_width(window, f64::from(width_pixels)) >= 2.0 * f64::from(cell.width);
 
     for offset in 0..span as i64 {
-        let date = window.from + offset.days();
+        let Ok(date) = crate::time::checked_add_days(window.from, offset) else {
+            continue;
+        };
         if matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday) {
             fill(
                 &mut pixmap,

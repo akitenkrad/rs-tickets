@@ -1125,7 +1125,9 @@ fn local_date(value: Option<&str>, exclusive_end: bool) -> AppResult<Option<Stri
     let Some(value) = value else { return Ok(None) };
     let parsed = crate::time::parse_jira_timestamp(value).map_err(|error| AppError::Invalid(format!("invalid Jira sprint date {value}: {error}")))?;
     let adjusted = if exclusive_end {
-        parsed - SignedDuration::from_millis(1)
+        parsed
+            .checked_sub(SignedDuration::from_millis(1))
+            .map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?
     } else {
         parsed
     };
