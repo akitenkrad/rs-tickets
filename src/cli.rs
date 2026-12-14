@@ -508,8 +508,36 @@ pub struct ImportArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ImportCommand {
+    File(FileImportArgs),
     Jira(JiraImportArgs),
     Verify(JiraVerifyArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct FileImportArgs {
+    pub path: PathBuf,
+    #[arg(long)]
+    pub format: Option<String>,
+    #[arg(long)]
+    pub project: Option<String>,
+    #[arg(long)]
+    pub parent: Option<String>,
+    #[arg(long = "default-type")]
+    pub default_type: Option<String>,
+    #[arg(long = "default-due")]
+    pub default_due: Option<String>,
+    #[arg(long = "default-start")]
+    pub default_start: Option<String>,
+    #[arg(long = "default-priority")]
+    pub default_priority: Option<String>,
+    #[arg(long = "default-points")]
+    pub default_points: Option<f64>,
+    #[arg(long = "default-description")]
+    pub default_description: Option<String>,
+    #[arg(long = "default-label")]
+    pub default_labels: Vec<String>,
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]

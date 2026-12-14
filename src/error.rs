@@ -4,6 +4,7 @@ use serde_json::json;
 use thiserror::Error;
 
 use crate::i18n::{self, Lang};
+use crate::import::record::ImportProblem;
 
 pub type AppResult<T> = Result<T, AppError>;
 
@@ -44,12 +45,14 @@ pub enum AppError {
     Json(#[from] serde_json::Error),
     #[error("operation completed with reportable differences")]
     Report(serde_json::Value),
+    #[error("invalid import data")]
+    ImportProblems(Vec<ImportProblem>),
 }
 
 impl AppError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Invalid(_) | Self::InvalidNow(_) | Self::Report(_) => "invalid",
+            Self::Invalid(_) | Self::InvalidNow(_) | Self::Report(_) | Self::ImportProblems(_) => "invalid",
             Self::NotFound(_) => "not_found",
             Self::MissingFields(_) => "missing_fields",
             Self::Hierarchy(_) => "hierarchy",
@@ -73,7 +76,8 @@ impl AppError {
             | Self::Hierarchy(_)
             | Self::Workflow(_)
             | Self::Query { .. }
-            | Self::Report(_) => 1,
+            | Self::Report(_)
+            | Self::ImportProblems(_) => 1,
         }
     }
 
@@ -125,6 +129,7 @@ impl AppError {
             Self::Database(error) => i18n::internal(lang, &format!("database: {error}")),
             Self::Json(error) => i18n::internal(lang, &format!("JSON: {error}")),
             Self::Report(report) => report.to_string(),
+            Self::ImportProblems(problems) => i18n::import_invalid(lang, problems.len()),
         }
     }
 
@@ -137,6 +142,7 @@ impl AppError {
             Self::Query {
                 position, found, expected, ..
             } => json!({ "position": position, "found": found, "expected": expected }),
+            Self::ImportProblems(problems) => json!({ "problems": problems }),
             _ => json!({}),
         }
     }

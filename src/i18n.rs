@@ -1308,6 +1308,24 @@ pub fn jira_imported(lang: Lang, count: u64) -> String {
     }
 }
 
+pub fn import_invalid(lang: Lang, count: usize) -> String {
+    match lang {
+        Lang::En => format!("import data has {count} problem(s)"),
+        Lang::Ja => format!("取り込みデータに {count} 件の問題があります"),
+    }
+}
+
+pub fn import_file_completed(lang: Lang, created: &[crate::import::record::ImportedIssue], dry_run: bool) -> String {
+    let mut lines = created.iter().map(|issue| issue.key.clone()).collect::<Vec<_>>();
+    lines.push(match (lang, dry_run) {
+        (Lang::En, false) => format!("Created {} issue(s)", created.len()),
+        (Lang::En, true) => format!("Would create {} issue(s)", created.len()),
+        (Lang::Ja, false) => format!("{} 件の課題を作成しました", created.len()),
+        (Lang::Ja, true) => format!("{} 件の課題を作成する予定です", created.len()),
+    });
+    lines.join("\n")
+}
+
 pub fn jira_verified(lang: Lang, project: &str) -> String {
     match lang {
         Lang::En => format!("Verified Jira project {project}"),

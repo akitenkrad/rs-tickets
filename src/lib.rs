@@ -12,6 +12,7 @@ pub mod error;
 pub(crate) mod file;
 pub mod git;
 pub mod i18n;
+pub mod import;
 pub mod jira;
 pub mod markdown;
 pub mod model;
