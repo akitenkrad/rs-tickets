@@ -3,6 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::process::Command;
+#[cfg(feature = "jira-import")]
+use std::sync::Arc;
+#[cfg(feature = "jira-import")]
+use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Local, SecondsFormat, Utc};
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
@@ -122,6 +126,12 @@ pub struct HttpJiraClient {
 }
 
 #[cfg(feature = "jira-import")]
+#[allow(deprecated)]
+fn ring_crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+#[cfg(feature = "jira-import")]
 impl HttpJiraClient {
     pub fn new(site: &str, credentials: JiraCredentials) -> AppResult<Self> {
         if site.is_empty() || site.contains('/') || site.contains(':') {
@@ -135,7 +145,18 @@ impl HttpJiraClient {
         Ok(Self {
             site: site.to_owned(),
             authorization,
-            agent: ureq::AgentBuilder::new().build(),
+            agent: ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .max_redirects(5)
+                .timeout_connect(Some(StdDuration::from_secs(30)))
+                .tls_config(
+                    ureq::tls::TlsConfig::builder()
+                        .provider(ureq::tls::TlsProvider::Rustls)
+                        .unversioned_rustls_crypto_provider(Arc::new(ring_crypto_provider()))
+                        .build(),
+                )
+                .build()
+                .new_agent(),
         })
     }
 }
@@ -157,35 +178,46 @@ impl HttpJiraClient {
         let url = format!("https://{}{}", self.site, path);
         let mut delay = 2_u64;
         for attempt in 0..=5 {
-            let request = match body {
-                Some(_) => self.agent.post(&url),
-                None => self.agent.get(&url),
-            }
-            .set("Accept", "application/json")
-            .set("User-Agent", concat!("rs-tickets/", env!("CARGO_PKG_VERSION")))
-            .set("Authorization", &self.authorization);
             let result = match body {
-                Some(body) => request.send_json(body.clone()),
-                None => request.call(),
+                Some(body) => self
+                    .agent
+                    .post(&url)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", concat!("rs-tickets/", env!("CARGO_PKG_VERSION")))
+                    .header("Authorization", &self.authorization)
+                    .send_json(body),
+                None => self
+                    .agent
+                    .get(&url)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", concat!("rs-tickets/", env!("CARGO_PKG_VERSION")))
+                    .header("Authorization", &self.authorization)
+                    .call(),
             };
             match result {
-                Ok(response) => {
-                    return response
-                        .into_json()
-                        .map_err(|error| AppError::Internal(format!("Jira returned invalid JSON: {error}")));
-                }
-                Err(ureq::Error::Status(status, response)) if (status == 429 || status >= 500) && attempt < 5 => {
+                Ok(response) if (response.status().as_u16() == 429 || response.status().is_server_error()) && attempt < 5 => {
                     let seconds = response
-                        .header("Retry-After")
+                        .headers()
+                        .get("Retry-After")
+                        .and_then(|value| value.to_str().ok())
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(delay)
                         .min(60);
-                    std::thread::sleep(std::time::Duration::from_secs(seconds));
+                    std::thread::sleep(StdDuration::from_secs(seconds));
                     delay = (delay * 2).min(60);
                 }
-                Err(ureq::Error::Status(status, _)) => return Err(AppError::Internal(format!("Jira request failed with HTTP {status}"))),
+                Ok(response) if response.status().is_client_error() || response.status().is_server_error() => {
+                    return Err(AppError::Internal(format!(
+                        "Jira request failed with HTTP {}",
+                        response.status().as_u16()
+                    )));
+                }
+                Ok(mut response) => {
+                    return serde_json::from_reader(response.body_mut().with_config().reader())
+                        .map_err(|error| AppError::Internal(format!("Jira returned invalid JSON: Failed to read JSON: {error}")));
+                }
                 Err(error) if attempt < 5 => {
-                    std::thread::sleep(std::time::Duration::from_secs(delay));
+                    std::thread::sleep(StdDuration::from_secs(delay));
                     delay = (delay * 2).min(60);
                     let _ = error;
                 }

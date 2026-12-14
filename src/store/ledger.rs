@@ -714,7 +714,7 @@ fn init_in(
     if let Some(from) = from {
         // The source is only read: it is opened read-only and copied with SQLite's backup API.
         let source = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        source.backup(rusqlite::DatabaseName::Main, &database, None)?;
+        source.backup(rusqlite::MAIN_DB, &database, rusqlite::backup::NO_PROGRESS)?;
     }
     // Migrates a copy to v6 (the pre-migration backup goes to local/backups, as before).
     let mut connection = super::open_connection(&database)?;
@@ -1090,7 +1090,7 @@ pub fn rebuild(root: &Path) -> AppResult<RebuildReport> {
             let backups = local.join("backups");
             fs::create_dir_all(&backups)?;
             let path = backups.join(format!("pre-rebuild-{stamp}.db"));
-            old.backup(rusqlite::DatabaseName::Main, &path, None)?;
+            old.backup(rusqlite::MAIN_DB, &path, rusqlite::backup::NO_PROGRESS)?;
             drop(old);
             Some(path.display().to_string())
         }

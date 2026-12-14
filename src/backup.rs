@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::DatabaseName;
+use rusqlite::MAIN_DB;
+use rusqlite::backup::NO_PROGRESS;
 use serde::Serialize;
 
 use crate::archive;
@@ -65,7 +66,7 @@ pub fn run(store: &Store, requested: Option<&Path>) -> AppResult<BackupReport> {
 }
 
 fn write_one(store: &Store, directory: &Path, database_name: &str, export_name: &str) -> AppResult<()> {
-    store.connection().backup(DatabaseName::Main, directory.join(database_name), None)?;
+    store.connection().backup(MAIN_DB, directory.join(database_name), NO_PROGRESS)?;
     archive::export(store, &directory.join(export_name))?;
     Ok(())
 }

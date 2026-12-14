@@ -16,7 +16,7 @@ pub struct SystemUlidGenerator;
 
 impl UlidGenerator for SystemUlidGenerator {
     fn next_ulid(&mut self) -> Ulid {
-        Ulid::new()
+        Ulid::generate()
     }
 }
 
@@ -123,3 +123,17 @@ macro_rules! ulid_newtype {
 ulid_newtype!(ReplicaId);
 ulid_newtype!(OpId);
 ulid_newtype!(EntityUid);
+
+#[cfg(test)]
+mod tests {
+    use super::EntityUid;
+
+    #[test]
+    fn existing_ulid_string_round_trips() {
+        let existing = "01D39ZY06FGSCTVN4T2V9PKHFZ";
+
+        let parsed = existing.parse::<EntityUid>().expect("valid existing ULID");
+
+        assert_eq!(parsed.to_string(), existing);
+    }
+}

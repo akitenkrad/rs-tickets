@@ -26,9 +26,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The `toml` dependency moves to 1.x and becomes a runtime dependency; `csv`
   and `saphyr` are added.
+- Dependencies are updated: rusqlite 0.44 (bundled SQLite 3.54), ureq 3,
+  thiserror 2, toml_edit 0.25, ulid 3, base64 0.23, and windows-sys 0.101,
+  with compatible updates of the rest. Stored values and output do not change;
+  operation ids keep their format. The `jira-import` feature keeps using
+  rustls with the ring provider.
 
 ### Security
 
+- Update serde_json to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659) and the bundled SQLite through rusqlite 0.44
+  (RUSTSEC-2026-0459). serde 1.0.229, which was yanked, is replaced by 1.0.230.
 - Human-readable output escapes control characters (other than line breaks and
   tabs) in every command and in the TUI. Summaries, descriptions, comments,
   labels, sprint names, ledger names, and files placed in a shared inbox come

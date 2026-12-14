@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, DatabaseName, OptionalExtension as _};
+use rusqlite::backup::NO_PROGRESS;
+use rusqlite::{Connection, MAIN_DB, OptionalExtension as _};
 
 use crate::error::{AppError, AppResult};
 
@@ -112,11 +113,7 @@ fn open_connection_once(path: &Path, needs_pre_migrate_backup: bool) -> AppResul
         let directory = path.parent().unwrap_or_else(|| Path::new(".")).join("backups");
         std::fs::create_dir_all(&directory)?;
         let stamp = crate::clock::now()?.format("%Y%m%dT%H%M%S%.3fZ").to_string().replace('.', "");
-        connection.backup(
-            DatabaseName::Main,
-            directory.join(format!("pre-migrate-v{}-{stamp}.db", current + 1)),
-            None,
-        )?;
+        connection.backup(MAIN_DB, directory.join(format!("pre-migrate-v{}-{stamp}.db", current + 1)), NO_PROGRESS)?;
     }
     migrate::migrate(&mut connection)?;
     Ok(connection)
