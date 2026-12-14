@@ -482,8 +482,15 @@ fn cli_writes_every_supported_command_as_a_rebuildable_operation_log() {
     assert!(operations.iter().all(|operation| operation.hlc.wall_ms == operations[0].hlc.wall_ms));
     assert_eq!(
         operations[0].hlc.wall_ms,
-        NOW.parse::<chrono::DateTime<chrono::Utc>>().unwrap().timestamp_millis() as u64
+        u64::try_from(NOW.parse::<jiff::Timestamp>().unwrap().as_millisecond()).unwrap()
     );
+    assert!(operations.iter().any(|operation| {
+        matches!(
+            &operation.action,
+            Operation::IssueCreate { fields, .. }
+                if fields.get("$at") == Some(&serde_json::json!("2026-12-02T03:04:05.678Z"))
+        )
+    }));
     let expected = canonical(&db);
     assert_eq!(rebuild_by_group(&temp.path().join("grouped.db"), &read_groups(&oplog)), expected);
     assert_eq!(rebuild(&temp.path().join("ordered.db"), operations.clone()), expected);

@@ -947,8 +947,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 let today = today
                     .as_deref()
                     .map(|value| {
-                        chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
-                            .map_err(|_| AppError::Invalid("today must be a date in YYYY-MM-DD format".to_owned()))
+                        crate::time::parse_date(value).ok_or_else(|| AppError::Invalid("today must be a date in YYYY-MM-DD format".to_owned()))
                     })
                     .transpose()?
                     .unwrap_or(crate::clock::today()?);
@@ -1301,15 +1300,13 @@ fn format_view(view: &ViewOutput, lang: Lang) -> String {
 }
 
 fn format_operations(operations: &[crate::store::operations::OperationView], lang: Lang) -> String {
-    use chrono::{DateTime, Local};
-
     let mut lines = vec![match lang {
         Lang::En => "ID  Time  Actor  Kind  Summary".to_owned(),
         Lang::Ja => "ID  時刻  実行者  種別  概要".to_owned(),
     }];
     for operation in operations {
-        let at = DateTime::parse_from_rfc3339(&operation.at)
-            .map(|value| value.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string())
+        let at = crate::time::parse_timestamp(&operation.at)
+            .map(crate::time::format_local_second)
             .unwrap_or_else(|_| operation.at.clone());
         lines.push(format!(
             "{}  {}  {}  {}  {}",

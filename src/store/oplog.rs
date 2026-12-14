@@ -23,7 +23,7 @@ pub(crate) struct OpGroup {
 }
 
 impl OpGroup {
-    pub(crate) fn new(transaction: &Transaction<'_>, actor: &str, now: chrono::DateTime<chrono::Utc>) -> AppResult<Self> {
+    pub(crate) fn new(transaction: &Transaction<'_>, actor: &str, now: jiff::Timestamp) -> AppResult<Self> {
         let mut generator = MonotonicUlidGenerator::new();
         let local = transaction
             .query_row("SELECT replica_id,last_hlc FROM local_replica WHERE id=1", [], |row| {
@@ -54,7 +54,7 @@ impl OpGroup {
         for last in [own_last, received].into_iter().flatten() {
             clock.observe(parse_hlc(&last)?);
         }
-        let now_ms = u64::try_from(now.timestamp_millis()).map_err(|_| AppError::Internal("operation time precedes the Unix epoch".to_owned()))?;
+        let now_ms = u64::try_from(now.as_millisecond()).map_err(|_| AppError::Internal("operation time precedes the Unix epoch".to_owned()))?;
         Ok(Self {
             actor: actor.to_owned(),
             clock,

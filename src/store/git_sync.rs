@@ -47,7 +47,7 @@ fn local(root: &Path) -> PathBuf {
 }
 
 fn wall_clock() -> String {
-    crate::clock::format_timestamp(chrono::Utc::now())
+    crate::clock::format_timestamp(jiff::Timestamp::now())
 }
 
 // --- lock ------------------------------------------------------------------------------------

@@ -200,7 +200,7 @@ impl LedgerSink {
 
     /// The file a write by `replica` goes to now.
     pub fn current_file(&self, replica: super::ReplicaId) -> AppResult<PathBuf> {
-        let month = crate::clock::now()?.format("%Y-%m").to_string();
+        let month = crate::clock::now()?.strftime("%Y-%m").to_string();
         Ok(self.ops.join(replica.to_string()).join(format!("{month}.jsonl")))
     }
 }
@@ -417,8 +417,8 @@ fn invalid_log(path: &Path, offset: u64, reason: &str) -> AppError {
 
 fn save_torn(path: &Path, bytes: &[u8]) -> AppResult<()> {
     let stamp = crate::clock::now()
-        .unwrap_or_else(|_| chrono::Utc::now())
-        .format("%Y%m%dT%H%M%S%3fZ")
+        .unwrap_or_else(|_| jiff::Timestamp::now())
+        .strftime("%Y%m%dT%H%M%S%3fZ")
         .to_string();
     let mut attempt = 0_u32;
     loop {

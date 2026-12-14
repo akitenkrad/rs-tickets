@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use term_graphics::graphics::{CellPixels, GraphicsDetection, GraphicsMode, GraphicsReason};
 
 use rs_tickets::viz::burndown::{BurndownPoint, render_burndown};
@@ -8,8 +8,8 @@ use rs_tickets::viz::geometry::Window;
 use rs_tickets::viz::palette;
 use rs_tickets::viz::progress::ProgressCounts;
 
-fn day(value: &str) -> NaiveDate {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap()
+fn day(value: &str) -> Date {
+    rs_tickets::time::parse_date(value).unwrap()
 }
 
 fn rgba(pixmap: &tiny_skia::Pixmap, x: u32, y: u32) -> [u8; 4] {

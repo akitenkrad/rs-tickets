@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{Days, NaiveDate};
+use jiff::ToSpan as _;
+use jiff::civil::Date;
 use rusqlite::params_from_iter;
 use serde::{Deserialize, Serialize};
 
@@ -237,13 +238,7 @@ pub struct ResolvedView {
 }
 
 /// Resolves names in a view and produces the one JQL string used by both front ends.
-pub fn view_jql(
-    store: &Store,
-    project: &str,
-    definition: &ViewDefinition,
-    additional_jql: Option<&str>,
-    today: NaiveDate,
-) -> AppResult<ResolvedView> {
+pub fn view_jql(store: &Store, project: &str, definition: &ViewDefinition, additional_jql: Option<&str>, today: Date) -> AppResult<ResolvedView> {
     definition.validate()?;
     let project = store.resolve_project_key(project)?;
     let (filter, warnings) = resolve_filter(store, &project, &definition.filter)?;
@@ -342,7 +337,7 @@ fn resolve_filter(store: &Store, project: &str, filter: &ListFilter) -> AppResul
     Ok((resolved, warnings))
 }
 
-fn filter_jql(filter: &ListFilter, today: NaiveDate, matching_keys: &BTreeSet<String>, type_subtree_keys: &BTreeSet<String>) -> String {
+fn filter_jql(filter: &ListFilter, today: Date, matching_keys: &BTreeSet<String>, type_subtree_keys: &BTreeSet<String>) -> String {
     let mut clauses = Vec::new();
     if !filter.issue_types.is_empty() {
         clauses.push(if type_subtree_keys.is_empty() {
@@ -367,7 +362,7 @@ fn filter_jql(filter: &ListFilter, today: NaiveDate, matching_keys: &BTreeSet<St
         DueFilter::All => {}
         DueFilter::Overdue => clauses.push(format!("due < \"{today}\" AND statusCategory != Done")),
         DueFilter::WithinSevenDays => {
-            let end = today.checked_add_days(Days::new(7)).unwrap_or(today);
+            let end = today.checked_add(7.days()).unwrap_or(today);
             clauses.push(format!("due >= \"{today}\" AND due <= \"{end}\""));
         }
         DueFilter::None => clauses.push("due is EMPTY".to_owned()),

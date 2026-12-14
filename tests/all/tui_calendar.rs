@@ -3,7 +3,8 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chrono::{Datelike as _, Days, NaiveDate};
+use jiff::ToSpan as _;
+use jiff::civil::Date;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -19,7 +20,7 @@ use rs_tickets::tui::app::{App, EditorEnvironment, Key, LedgerEntry, SyncLaunche
 use rs_tickets::tui::{editor::NoopEditor, ui};
 use rs_tickets::views::{ListFilter, ViewDefinition};
 
-fn task(summary: &str, start: Option<NaiveDate>, due: Option<NaiveDate>) -> CreateIssueInput {
+fn task(summary: &str, start: Option<Date>, due: Option<Date>) -> CreateIssueInput {
     CreateIssueInput {
         project: "CAL".into(),
         issue_type: "Task".into(),
@@ -34,7 +35,7 @@ fn task(summary: &str, start: Option<NaiveDate>, due: Option<NaiveDate>) -> Crea
     }
 }
 
-fn create(store: &mut Store, summary: &str, start: Option<NaiveDate>, due: Option<NaiveDate>) -> String {
+fn create(store: &mut Store, summary: &str, start: Option<Date>, due: Option<Date>) -> String {
     store.create_issue(task(summary, start, due), "test").unwrap().key
 }
 
@@ -108,34 +109,34 @@ fn find_from(buffer: &Buffer, needle: &str, start_y: u16) -> Option<(u16, u16)> 
     None
 }
 
-fn first_of_month(day: NaiveDate) -> NaiveDate {
-    day.with_day(1).unwrap()
+fn first_of_month(day: Date) -> Date {
+    day.with().day(1).build().unwrap()
 }
 
-fn last_of_month(day: NaiveDate) -> NaiveDate {
+fn last_of_month(day: Date) -> Date {
     let first = first_of_month(day);
     let next = if first.month() == 12 {
-        NaiveDate::from_ymd_opt(first.year() + 1, 1, 1).unwrap()
+        Date::new(first.year() + 1, 1, 1).unwrap()
     } else {
-        NaiveDate::from_ymd_opt(first.year(), first.month() + 1, 1).unwrap()
+        Date::new(first.year(), first.month() + 1, 1).unwrap()
     };
-    next.checked_sub_days(Days::new(1)).unwrap()
+    next.checked_sub(1.day()).unwrap()
 }
 
-fn week_start(day: NaiveDate) -> NaiveDate {
-    day.checked_sub_days(Days::new(u64::from(day.weekday().num_days_from_monday()))).unwrap()
+fn week_start(day: Date) -> Date {
+    day.checked_sub(i64::from(day.weekday().to_monday_zero_offset()).days()).unwrap()
 }
 
-fn first_monday_in_month(today: NaiveDate) -> NaiveDate {
+fn first_monday_in_month(today: Date) -> Date {
     let first = first_of_month(today);
-    let offset = (7 - first.weekday().num_days_from_monday()) % 7;
-    first.checked_add_days(Days::new(u64::from(offset))).unwrap()
+    let offset = (7 - first.weekday().to_monday_zero_offset()) % 7;
+    first.checked_add(i64::from(offset).days()).unwrap()
 }
 
-fn month_week_count(day: NaiveDate) -> usize {
+fn month_week_count(day: Date) -> usize {
     let from = week_start(first_of_month(day));
-    let to = week_start(last_of_month(day)).checked_add_days(Days::new(6)).unwrap();
-    usize::try_from((to - from).num_days() / 7 + 1).unwrap()
+    let to = week_start(last_of_month(day)).checked_add(6.days()).unwrap();
+    usize::try_from(rs_tickets::time::days_between(to, from) / 7 + 1).unwrap()
 }
 
 #[test]
@@ -149,14 +150,14 @@ fn month_draws_single_and_cross_week_bands_at_both_sizes() {
     let single = create(
         &mut store,
         "single week",
-        Some(monday.checked_add_days(Days::new(1)).unwrap()),
-        Some(monday.checked_add_days(Days::new(2)).unwrap()),
+        Some(monday.checked_add(1.day()).unwrap()),
+        Some(monday.checked_add(2.days()).unwrap()),
     );
     let crossing = create(
         &mut store,
         "crosses week",
-        Some(monday.checked_add_days(Days::new(4)).unwrap()),
-        Some(monday.checked_add_days(Days::new(10)).unwrap()),
+        Some(monday.checked_add(4.days()).unwrap()),
+        Some(monday.checked_add(10.days()).unwrap()),
     );
     drop(store);
     let mut app = open(&db, Lang::En);
@@ -183,8 +184,8 @@ fn greedy_lanes_are_deterministic_and_overlaps_use_different_rows() {
     let today = rs_tickets::clock::today().unwrap();
     let monday = first_monday_in_month(today);
     let mut store = Store::open(&db).unwrap();
-    let long = create(&mut store, "long", Some(monday), Some(monday.checked_add_days(Days::new(4)).unwrap()));
-    let short = create(&mut store, "short", Some(monday), Some(monday.checked_add_days(Days::new(1)).unwrap()));
+    let long = create(&mut store, "long", Some(monday), Some(monday.checked_add(4.days()).unwrap()));
+    let short = create(&mut store, "short", Some(monday), Some(monday.checked_add(1.day()).unwrap()));
     drop(store);
     let mut app = open(&db, Lang::En);
     app.handle_key(Key::Char('5')).unwrap();
@@ -201,8 +202,8 @@ fn one_visible_lane_prefers_a_one_day_band_over_a_long_band() {
     let (_temp, db, _) = fixture();
     let today = rs_tickets::clock::today().unwrap();
     let monday = week_start(first_of_month(today));
-    let sunday = monday.checked_add_days(Days::new(6)).unwrap();
-    let short_day = monday.checked_add_days(Days::new(2)).unwrap();
+    let sunday = monday.checked_add(6.days()).unwrap();
+    let short_day = monday.checked_add(2.days()).unwrap();
     let mut store = Store::open(&db).unwrap();
     let long = create(&mut store, "year-long", Some(monday), Some(sunday));
     let short = create(&mut store, "one day", Some(short_day), Some(short_day));
@@ -311,12 +312,12 @@ fn one_sided_inverted_and_missing_dates_are_normalized() {
     let monday = first_monday_in_month(today);
     let mut store = Store::open(&db).unwrap();
     let start_only = create(&mut store, "start only", Some(monday), None);
-    let due_only = create(&mut store, "due only", None, Some(monday.checked_add_days(Days::new(1)).unwrap()));
+    let due_only = create(&mut store, "due only", None, Some(monday.checked_add(1.day()).unwrap()));
     let inverted = create(
         &mut store,
         "inverted",
-        Some(monday.checked_add_days(Days::new(2)).unwrap()),
-        Some(monday.checked_add_days(Days::new(3)).unwrap()),
+        Some(monday.checked_add(2.days()).unwrap()),
+        Some(monday.checked_add(3.days()).unwrap()),
     );
     let undated = create(&mut store, "undated", None, None);
     drop(store);
@@ -325,8 +326,8 @@ fn one_sided_inverted_and_missing_dates_are_normalized() {
         .execute(
             "UPDATE issues SET start_date = ?1, due_date = ?2 WHERE key = ?3",
             (
-                monday.checked_add_days(Days::new(5)).unwrap().to_string(),
-                monday.checked_add_days(Days::new(4)).unwrap().to_string(),
+                monday.checked_add(5.days()).unwrap().to_string(),
+                monday.checked_add(4.days()).unwrap().to_string(),
                 &inverted,
             ),
         )
@@ -491,18 +492,18 @@ fn calendar_navigation_moves_days_months_weeks_and_today() {
     let first = first_of_month(today);
     assert_eq!(app.calendar_date(), first);
     app.handle_key(Key::Char('l')).unwrap();
-    assert_eq!(app.calendar_date(), first.checked_add_days(Days::new(1)).unwrap());
+    assert_eq!(app.calendar_date(), first.checked_add(1.day()).unwrap());
     app.handle_key(Key::Char('h')).unwrap();
     assert_eq!(app.calendar_date(), first);
     app.handle_key(Key::Char('j')).unwrap();
-    assert_eq!(app.calendar_date(), first.checked_add_days(Days::new(7)).unwrap());
+    assert_eq!(app.calendar_date(), first.checked_add(7.days()).unwrap());
     app.handle_key(Key::Char('k')).unwrap();
     assert_eq!(app.calendar_date(), first);
     app.handle_key(Key::Char('G')).unwrap();
     let last = last_of_month(today);
     assert_eq!(app.calendar_date(), last);
     app.handle_key(Key::Char('l')).unwrap();
-    assert_eq!(app.calendar_date(), last.checked_add_days(Days::new(1)).unwrap());
+    assert_eq!(app.calendar_date(), last.checked_add(1.day()).unwrap());
     app.handle_key(Key::Char('[')).unwrap();
     assert_eq!(app.calendar_date().month(), today.month());
     app.handle_key(Key::Char(']')).unwrap();
@@ -511,7 +512,7 @@ fn calendar_navigation_moves_days_months_weeks_and_today() {
     assert_eq!(app.calendar_date(), today);
     app.handle_key(Key::Char('m')).unwrap();
     app.handle_key(Key::Char(']')).unwrap();
-    assert_eq!(app.calendar_date(), today.checked_add_days(Days::new(7)).unwrap());
+    assert_eq!(app.calendar_date(), today.checked_add(7.days()).unwrap());
     app.handle_key(Key::Char('[')).unwrap();
     assert_eq!(app.calendar_date(), today);
 }
@@ -619,7 +620,7 @@ fn ledger_switch_clears_view_and_all_ledgers_prefix_keys_and_reject_views() {
 fn calendar_styles_overdue_today_and_done_and_periodic_reload_updates_rows() {
     let (_temp, db, _) = fixture();
     let today = rs_tickets::clock::today().unwrap();
-    let yesterday = today.checked_sub_days(Days::new(1)).unwrap();
+    let yesterday = today.checked_sub(1.day()).unwrap();
     let mut store = Store::open(&db).unwrap();
     let overdue = store.create_issue(task("overdue", Some(yesterday), Some(yesterday)), "test").unwrap();
     let done = store.create_issue(task("done", Some(today), Some(today)), "test").unwrap();

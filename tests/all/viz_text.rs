@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::widgets::Paragraph;
@@ -8,8 +8,8 @@ use rs_tickets::viz::gantt::{GanttItem, render_gantt_text};
 use rs_tickets::viz::geometry::Window;
 use rs_tickets::viz::progress::{ProgressCounts, render_progress_text};
 
-fn day(value: &str) -> NaiveDate {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap()
+fn day(value: &str) -> Date {
+    rs_tickets::time::parse_date(value).unwrap()
 }
 
 fn test_backend_text(text: &str, width: u16, height: u16) -> String {

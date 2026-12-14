@@ -16,7 +16,7 @@ fn usable_test_font() -> Option<PathBuf> {
         .map(PathBuf::from)
         .into_iter()
         .chain(default_font_candidates())
-        .find(|path| fs::read(path).ok().is_some_and(|bytes| ttf_parser::Face::parse(&bytes, 0).is_ok()))
+        .find(|path| fs::read(path).ok().is_some_and(|bytes| skrifa::FontRef::from_index(&bytes, 0).is_ok()))
 }
 
 fn configure_font(database: &Path, font: &Path) {

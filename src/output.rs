@@ -1,6 +1,5 @@
 //! Shared JSON and human-readable output formatting.
 
-use chrono::{DateTime, Local};
 use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
@@ -520,8 +519,8 @@ fn display_due(issue: &ListIssue, lang: Lang) -> String {
 }
 
 pub(crate) fn local_time(value: &str) -> AppResult<String> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|time| time.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
+    crate::time::parse_timestamp(value)
+        .map(crate::time::format_local_minute)
         .map_err(|error| AppError::Internal(format!("invalid stored timestamp {value}: {error}")))
 }
 

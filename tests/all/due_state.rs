@@ -33,7 +33,7 @@ fn due_state_covers_none_overdue_today_seven_day_and_eight_day_boundaries() {
 
 #[test]
 #[cfg(unix)]
-// chrono::Local honors TZ on Unix, while Windows always uses the system time zone.
+// Unix honors TZ, while Windows always uses the system time zone.
 fn due_state_uses_local_calendar_date_when_utc_is_still_previous_day() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");

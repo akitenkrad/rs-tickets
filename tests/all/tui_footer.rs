@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::Days;
+use jiff::ToSpan as _;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -34,7 +34,7 @@ fn create_database(issue_count: usize) -> (TempDir, PathBuf) {
                     parent: None,
                     priority: None,
                     start: Some(today.to_string()),
-                    due: Some(today.checked_add_days(Days::new(2)).unwrap().to_string()),
+                    due: Some(today.checked_add(2.days()).unwrap().to_string()),
                     points: None,
                     labels: vec![],
                     description: String::new(),

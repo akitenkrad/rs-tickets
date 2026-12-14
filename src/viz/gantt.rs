@@ -1,6 +1,7 @@
 //! Gantt rendering in pixels and terminal characters.
 
-use chrono::{Datelike as _, NaiveDate, Weekday};
+use jiff::ToSpan as _;
+use jiff::civil::{Date, Weekday};
 use term_graphics::graphics::CellPixels;
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 
@@ -11,8 +12,8 @@ use super::palette;
 pub struct GanttItem {
     pub key: String,
     pub version: i64,
-    pub start: Option<NaiveDate>,
-    pub due: Option<NaiveDate>,
+    pub start: Option<Date>,
+    pub due: Option<Date>,
     pub category: String,
     pub is_epic: bool,
 }
@@ -23,13 +24,13 @@ pub fn bar_vertical_range(row: usize, cell: CellPixels) -> (f32, f32) {
     (row_top + inset, row_top + f32::from(cell.height) - inset)
 }
 
-pub fn render_gantt(items: &[GanttItem], window: Window, today: NaiveDate, width_pixels: u32, cell: CellPixels) -> Pixmap {
+pub fn render_gantt(items: &[GanttItem], window: Window, today: Date, width_pixels: u32, cell: CellPixels) -> Pixmap {
     let height = u32::from(cell.height)
         .saturating_mul(u32::try_from(items.len()).unwrap_or(u32::MAX))
         .max(1);
     let mut pixmap = Pixmap::new(width_pixels.max(1), height).expect("non-zero Gantt pixmap");
     pixmap.fill(color(palette::BACKGROUND));
-    let span = (window.to - window.from).num_days() as f32 + 1.0;
+    let span = crate::time::days_between(window.to, window.from) as f32 + 1.0;
     if span <= 0.0 {
         return pixmap;
     }
@@ -37,8 +38,8 @@ pub fn render_gantt(items: &[GanttItem], window: Window, today: NaiveDate, width
     let draw_day_grid = timeline_day_width(window, f64::from(width_pixels)) >= 2.0 * f64::from(cell.width);
 
     for offset in 0..span as i64 {
-        let date = window.from + chrono::Duration::days(offset);
-        if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+        let date = window.from + offset.days();
+        if matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday) {
             fill(
                 &mut pixmap,
                 offset as f32 * pixels_per_day,
@@ -52,7 +53,7 @@ pub fn render_gantt(items: &[GanttItem], window: Window, today: NaiveDate, width
             let x = timeline_position(date, window, f64::from(width_pixels)).unwrap_or_default() as f32;
             fill(&mut pixmap, x, 0.0, x + 1.0, height as f32, palette::GRID);
         }
-        if date.weekday() == Weekday::Mon {
+        if date.weekday() == Weekday::Monday {
             fill(
                 &mut pixmap,
                 offset as f32 * pixels_per_day,
@@ -109,11 +110,11 @@ pub fn render_gantt(items: &[GanttItem], window: Window, today: NaiveDate, width
     pixmap
 }
 
-pub fn render_gantt_text(items: &[GanttItem], window: Window, today: NaiveDate, width: usize) -> Vec<String> {
+pub fn render_gantt_text(items: &[GanttItem], window: Window, today: Date, width: usize) -> Vec<String> {
     if width == 0 || window.to < window.from {
         return vec![String::new(); items.len()];
     }
-    let span = (window.to - window.from).num_days() as f64 + 1.0;
+    let span = crate::time::days_between(window.to, window.from) as f64 + 1.0;
     let column = |days: f64| ((days / span) * width as f64).floor().clamp(0.0, width.saturating_sub(1) as f64) as usize;
     items
         .iter()

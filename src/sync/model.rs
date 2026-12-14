@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::DateTime;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -414,7 +413,7 @@ pub fn resolve_project_keys(claims: &[(EntityUid, String, String)]) -> BTreeMap<
 
 /// Parses an RFC 3339 timestamp to Unix milliseconds.
 pub fn timestamp_millis(value: &str) -> Option<u64> {
-    u64::try_from(DateTime::parse_from_rfc3339(value).ok()?.timestamp_millis()).ok()
+    u64::try_from(crate::time::parse_timestamp(value).ok()?.as_millisecond()).ok()
 }
 
 /// The `$at` an issue or sprint operation carries (the local wall clock of its writer).

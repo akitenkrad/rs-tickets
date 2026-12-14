@@ -581,7 +581,7 @@ fn changed_by_design(column: &super::sync_compare::ColumnDifference) -> bool {
 }
 
 fn stamp() -> AppResult<String> {
-    Ok(crate::clock::now()?.format("%Y%m%dT%H%M%S%3fZ").to_string())
+    Ok(crate::clock::now()?.strftime("%Y%m%dT%H%M%S%3fZ").to_string())
 }
 
 fn fail_on_unapplied(connection: &Connection, what: &str) -> AppResult<()> {
@@ -729,7 +729,7 @@ fn init_in(
 
     let replica = ReplicaId::generate(&mut generator);
     let now = crate::clock::now()?;
-    let now_ms = u64::try_from(now.timestamp_millis()).map_err(|_| AppError::Internal("the clock precedes the Unix epoch".to_owned()))?;
+    let now_ms = u64::try_from(now.as_millisecond()).map_err(|_| AppError::Internal("the clock precedes the Unix epoch".to_owned()))?;
     let groups = genesis::generate(&connection, replica, actor, now_ms)?;
     let directory = root.join("ops").join(replica.to_string());
     fs::create_dir_all(&directory)?;

@@ -1,6 +1,7 @@
 //! Hand-written parser and SQL compiler for the supported JQL subset.
 
-use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone as _, Utc};
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp, ToSpan as _};
 use rusqlite::types::Value as SqlValue;
 
 use crate::error::{AppError, AppResult};
@@ -698,7 +699,7 @@ pub(crate) struct CompiledQuery {
     pub order_sql: String,
 }
 
-pub(crate) fn compile(query: &Query, now: DateTime<Utc>) -> AppResult<CompiledQuery> {
+pub(crate) fn compile(query: &Query, now: Timestamp) -> AppResult<CompiledQuery> {
     let mut compiler = Compiler { params: Vec::new(), now };
     let where_sql = query
         .filter
@@ -716,7 +717,7 @@ pub(crate) fn compile(query: &Query, now: DateTime<Utc>) -> AppResult<CompiledQu
 
 struct Compiler {
     params: Vec<SqlValue>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 }
 
 impl Compiler {
@@ -1047,8 +1048,8 @@ struct ResolvedDate {
     day_range: bool,
 }
 
-fn resolve_date_value(value: &QueryValue, now: DateTime<Utc>, timestamp: bool) -> AppResult<ResolvedDate> {
-    let local_now = now.with_timezone(&Local);
+fn resolve_date_value(value: &QueryValue, now: Timestamp, timestamp: bool) -> AppResult<ResolvedDate> {
+    let local_now = crate::time::to_local(now);
     let (date, exact, end_of_day) = match value {
         QueryValue::Function { name, .. } if name.eq_ignore_ascii_case("now") => {
             if timestamp {
@@ -1058,12 +1059,12 @@ fn resolve_date_value(value: &QueryValue, now: DateTime<Utc>, timestamp: bool) -
                     day_range: false,
                 });
             }
-            (local_now.date_naive(), false, false)
+            (local_now.date(), false, false)
         }
-        QueryValue::Function { name, .. } if name.eq_ignore_ascii_case("startOfDay") => (local_now.date_naive(), true, false),
-        QueryValue::Function { name, .. } if name.eq_ignore_ascii_case("endOfDay") => (local_now.date_naive(), true, true),
+        QueryValue::Function { name, .. } if name.eq_ignore_ascii_case("startOfDay") => (local_now.date(), true, false),
+        QueryValue::Function { name, .. } if name.eq_ignore_ascii_case("endOfDay") => (local_now.date(), true, true),
         QueryValue::Literal { text, .. } => {
-            if let Some(date) = relative_date(text, local_now.date_naive()) {
+            if let Some(date) = relative_date(text, local_now.date()) {
                 (date, true, false)
             } else {
                 let date =
@@ -1075,7 +1076,7 @@ fn resolve_date_value(value: &QueryValue, now: DateTime<Utc>, timestamp: bool) -
     };
     if !timestamp {
         return Ok(ResolvedDate {
-            value: date.format("%Y-%m-%d").to_string(),
+            value: date.to_string(),
             end: None,
             day_range: false,
         });
@@ -1083,7 +1084,7 @@ fn resolve_date_value(value: &QueryValue, now: DateTime<Utc>, timestamp: bool) -
     let start = local_midnight(date)?;
     if end_of_day {
         return Ok(ResolvedDate {
-            value: crate::clock::format_timestamp(local_midnight(date + Duration::days(1))? - Duration::milliseconds(1)),
+            value: crate::clock::format_timestamp(local_midnight(date + 1.days())? - SignedDuration::from_millis(1)),
             end: None,
             day_range: false,
         });
@@ -1091,14 +1092,14 @@ fn resolve_date_value(value: &QueryValue, now: DateTime<Utc>, timestamp: bool) -
     Ok(ResolvedDate {
         value: crate::clock::format_timestamp(start),
         end: exact
-            .then(|| local_midnight(date + Duration::days(1)))
+            .then(|| local_midnight(date + 1.days()))
             .transpose()?
             .map(crate::clock::format_timestamp),
         day_range: exact,
     })
 }
 
-fn relative_date(value: &str, today: NaiveDate) -> Option<NaiveDate> {
+fn relative_date(value: &str, today: Date) -> Option<Date> {
     let (number, multiplier) = value
         .strip_suffix('d')
         .or_else(|| value.strip_suffix('D'))
@@ -1106,24 +1107,15 @@ fn relative_date(value: &str, today: NaiveDate) -> Option<NaiveDate> {
         .or_else(|| value.strip_suffix('w').or_else(|| value.strip_suffix('W')).map(|number| (number, 7)))?;
     let amount = number.parse::<i64>().ok()?;
     let days = amount.checked_mul(multiplier)?;
-    today.checked_add_signed(Duration::days(days))
+    today.checked_add(days.days()).ok()
 }
 
-fn parse_strict_date(value: &str) -> Option<NaiveDate> {
-    let bytes = value.as_bytes();
-    if !value.is_ascii() || bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
+fn parse_strict_date(value: &str) -> Option<Date> {
+    crate::time::parse_date(value)
 }
 
-fn local_midnight(date: NaiveDate) -> AppResult<DateTime<Utc>> {
-    let naive = date.and_hms_opt(0, 0, 0).expect("midnight is a valid time");
-    Local
-        .from_local_datetime(&naive)
-        .earliest()
-        .map(|time| time.with_timezone(&Utc))
-        .ok_or_else(|| AppError::Internal(format!("local date has no midnight: {date}")))
+fn local_midnight(date: Date) -> AppResult<Timestamp> {
+    crate::time::local_midnight(date).map_err(|_| AppError::Internal(format!("local date has no midnight: {date}")))
 }
 
 fn compile_order(orders: &[Order]) -> String {

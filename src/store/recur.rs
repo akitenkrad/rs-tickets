@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{Datelike as _, Days, Duration, NaiveDate};
+use jiff::ToSpan as _;
+use jiff::civil::Date;
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -152,7 +153,7 @@ pub struct RecurRunView {
 
 #[derive(Clone, Copy, Debug)]
 struct ScheduledDate {
-    date: NaiveDate,
+    date: Date,
     seq: i64,
 }
 
@@ -438,7 +439,7 @@ impl Store {
         })
     }
 
-    pub fn run_recur(&mut self, today: NaiveDate, dry_run: bool, project: Option<&str>, name: Option<&str>, actor: &str) -> AppResult<RecurRunView> {
+    pub fn run_recur(&mut self, today: Date, dry_run: bool, project: Option<&str>, name: Option<&str>, actor: &str) -> AppResult<RecurRunView> {
         let project = project.map(|value| self.resolve_project_key(value)).transpose()?;
         let selected = select_rules(&self.connection, project.as_deref(), name)?;
         if name.is_some() && selected.is_empty() {
@@ -582,7 +583,7 @@ fn validate_schedule(frequency: &str, interval: i64, weekday: Option<u32>, month
     }
 }
 
-fn normalize_weekday(frequency: &str, value: Option<&str>, first: NaiveDate) -> AppResult<Option<u32>> {
+fn normalize_weekday(frequency: &str, value: Option<&str>, first: Date) -> AppResult<Option<u32>> {
     if frequency != "weekly" {
         return match value {
             Some(_) => Err(AppError::Invalid("weekday is only valid for weekly rules".to_owned())),
@@ -591,7 +592,9 @@ fn normalize_weekday(frequency: &str, value: Option<&str>, first: NaiveDate) -> 
     }
     match value {
         Some(value) => parse_weekday(value).map(Some),
-        None => Ok(Some(first.weekday().number_from_monday())),
+        None => Ok(Some(
+            u32::try_from(first.weekday().to_monday_one_offset()).expect("weekday offset is positive"),
+        )),
     }
 }
 
@@ -612,11 +615,11 @@ fn weekday_name(value: u32) -> String {
     ["mon", "tue", "wed", "thu", "fri", "sat", "sun"][(value.saturating_sub(1).min(6)) as usize].to_owned()
 }
 
-fn parse_date(value: &str, field: &str) -> AppResult<NaiveDate> {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| AppError::Invalid(format!("{field} must be a date in YYYY-MM-DD format")))
+fn parse_date(value: &str, field: &str) -> AppResult<Date> {
+    crate::time::parse_date(value).ok_or_else(|| AppError::Invalid(format!("{field} must be a date in YYYY-MM-DD format")))
 }
 
-fn default_duration(frequency: &str, first: NaiveDate) -> i64 {
+fn default_duration(frequency: &str, first: Date) -> i64 {
     match frequency {
         "weekly" => 7,
         "monthly" => i64::from(days_in_month(first.year(), first.month())),
@@ -800,10 +803,10 @@ fn rule_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RecurRule> {
     })
 }
 
-fn scheduled_dates(rule: &RecurRule, from: NaiveDate, through: Option<NaiveDate>, limit: Option<usize>) -> AppResult<Vec<ScheduledDate>> {
+fn scheduled_dates(rule: &RecurRule, from: Date, through: Option<Date>, limit: Option<usize>) -> AppResult<Vec<ScheduledDate>> {
     let first = parse_date(&rule.first_date, "from")?;
     let until = rule.until_date.as_deref().map(|value| parse_date(value, "until")).transpose()?;
-    let hard_end = through.or(until).unwrap_or(NaiveDate::MAX);
+    let hard_end = through.or(until).unwrap_or(Date::MAX);
     let end = until.map_or(hard_end, |value| value.min(hard_end));
     if end < first {
         return Ok(Vec::new());
@@ -812,7 +815,7 @@ fn scheduled_dates(rule: &RecurRule, from: NaiveDate, through: Option<NaiveDate>
     match rule.frequency.as_str() {
         "daily" => {
             let step = rule.interval;
-            let total = (end - first).num_days();
+            let total = crate::time::days_between(end, first);
             for index in 0..=(total / step) {
                 let date = add_days(first, index * step, "recurrence date")?;
                 if date >= from {
@@ -826,8 +829,8 @@ fn scheduled_dates(rule: &RecurRule, from: NaiveDate, through: Option<NaiveDate>
         "weekly" => {
             let weekday = rule.weekday.ok_or_else(|| AppError::Internal("weekly rule has no weekday".to_owned()))?;
             let week_start = first
-                .checked_sub_signed(Duration::days(i64::from(first.weekday().num_days_from_monday())))
-                .ok_or_else(|| AppError::Invalid("recurrence week is outside the supported date range".to_owned()))?;
+                .checked_sub(i64::from(first.weekday().to_monday_zero_offset()).days())
+                .map_err(|_| AppError::Invalid("recurrence week is outside the supported date range".to_owned()))?;
             let mut ordinal = 0;
             let mut period = 0_i64;
             loop {
@@ -868,7 +871,12 @@ fn scheduled_dates(rule: &RecurRule, from: NaiveDate, through: Option<NaiveDate>
                     .ok_or_else(|| AppError::Invalid("recurrence interval is too large".to_owned()))?;
                 let (year, month) = add_months(first.year(), first.month(), offset)?;
                 let day = month_day.min(days_in_month(year, month));
-                let date = NaiveDate::from_ymd_opt(year, month, day).ok_or_else(|| AppError::Internal("invalid computed monthly date".to_owned()))?;
+                let date = Date::new(
+                    year,
+                    month,
+                    i8::try_from(day).map_err(|_| AppError::Internal("invalid computed monthly day".to_owned()))?,
+                )
+                .map_err(|_| AppError::Internal("invalid computed monthly date".to_owned()))?;
                 if date > end {
                     break;
                 }
@@ -891,7 +899,7 @@ fn scheduled_dates(rule: &RecurRule, from: NaiveDate, through: Option<NaiveDate>
     Ok(values)
 }
 
-fn next_uncreated(connection: &rusqlite::Connection, rule: &RecurRule, today: NaiveDate) -> AppResult<Option<ScheduledDate>> {
+fn next_uncreated(connection: &rusqlite::Connection, rule: &RecurRule, today: Date) -> AppResult<Option<ScheduledDate>> {
     let end = add_days(today, 3660, "recurrence preview")?;
     let first = parse_date(&rule.first_date, "from")?;
     for value in scheduled_dates(rule, first, Some(end), None)? {
@@ -910,12 +918,10 @@ fn next_uncreated(connection: &rusqlite::Connection, rule: &RecurRule, today: Na
     Ok(None)
 }
 
-fn planned_occurrences(connection: &rusqlite::Connection, rule: &RecurRule, today: NaiveDate) -> AppResult<Vec<CreatedOccurrence>> {
+fn planned_occurrences(connection: &rusqlite::Connection, rule: &RecurRule, today: Date) -> AppResult<Vec<CreatedOccurrence>> {
     let horizon = today
-        .checked_add_days(Days::new(
-            u64::try_from(rule.horizon_days).map_err(|_| AppError::Internal("negative stored horizon".to_owned()))?,
-        ))
-        .ok_or_else(|| AppError::Invalid("recurrence horizon is outside the supported date range".to_owned()))?;
+        .checked_add(rule.horizon_days.days())
+        .map_err(|_| AppError::Invalid("recurrence horizon is outside the supported date range".to_owned()))?;
     let first = parse_date(&rule.first_date, "from")?;
     let mut planned = Vec::new();
     for scheduled in scheduled_dates(rule, first, Some(horizon), None)? {
@@ -1000,11 +1006,11 @@ fn validate_template(template: &str) -> AppResult<()> {
     parse_template(template, None).map(|_| ())
 }
 
-fn render_template(template: &str, start: NaiveDate, due: NaiveDate, seq: i64, frequency: &str) -> AppResult<String> {
+fn render_template(template: &str, start: Date, due: Date, seq: i64, frequency: &str) -> AppResult<String> {
     parse_template(template, Some((start, due, seq, frequency)))
 }
 
-fn parse_template(template: &str, values: Option<(NaiveDate, NaiveDate, i64, &str)>) -> AppResult<String> {
+fn parse_template(template: &str, values: Option<(Date, Date, i64, &str)>) -> AppResult<String> {
     let chars = template.chars().collect::<Vec<_>>();
     let mut output = String::new();
     let mut index = 0;
@@ -1055,8 +1061,8 @@ fn validate_placeholder(value: &str) -> AppResult<()> {
     Err(AppError::Invalid(format!("unknown template placeholder {{{value}}}")))
 }
 
-fn placeholder_value(value: &str, start: NaiveDate, due: NaiveDate, seq: i64, frequency: &str) -> AppResult<String> {
-    let iso = start.iso_week();
+fn placeholder_value(value: &str, start: Date, due: Date, seq: i64, frequency: &str) -> AppResult<String> {
+    let iso = start.iso_week_date();
     let rendered = match value {
         "n" => seq.to_string(),
         "week" => format!("{:02}", iso.week()),
@@ -1076,26 +1082,25 @@ fn placeholder_value(value: &str, start: NaiveDate, due: NaiveDate, seq: i64, fr
     Ok(rendered)
 }
 
-fn days_in_month(year: i32, month: u32) -> u32 {
+fn days_in_month(year: i16, month: i8) -> u32 {
     (28..=31)
         .rev()
-        .find(|day| NaiveDate::from_ymd_opt(year, month, *day).is_some())
+        .find(|day| Date::new(year, month, i8::try_from(*day).expect("month day fits i8")).is_ok())
         .unwrap_or(28)
 }
 
-fn add_days(date: NaiveDate, days: i64, label: &str) -> AppResult<NaiveDate> {
-    let duration = Duration::try_days(days).ok_or_else(|| AppError::Invalid(format!("{label} is outside the supported date range")))?;
-    date.checked_add_signed(duration)
-        .ok_or_else(|| AppError::Invalid(format!("{label} is outside the supported date range")))
+fn add_days(date: Date, days: i64, label: &str) -> AppResult<Date> {
+    date.checked_add(days.days())
+        .map_err(|_| AppError::Invalid(format!("{label} is outside the supported date range")))
 }
 
-fn add_months(year: i32, month: u32, offset: i64) -> AppResult<(i32, u32)> {
+fn add_months(year: i16, month: i8, offset: i64) -> AppResult<(i16, i8)> {
     let base = i64::from(year) * 12 + i64::from(month - 1);
     let total = base
         .checked_add(offset)
         .ok_or_else(|| AppError::Invalid("recurrence date is outside the supported range".to_owned()))?;
-    let new_year = i32::try_from(total.div_euclid(12)).map_err(|_| AppError::Invalid("recurrence year is outside the supported range".to_owned()))?;
-    let new_month = u32::try_from(total.rem_euclid(12) + 1).map_err(|_| AppError::Internal("invalid computed month".to_owned()))?;
+    let new_year = i16::try_from(total.div_euclid(12)).map_err(|_| AppError::Invalid("recurrence year is outside the supported range".to_owned()))?;
+    let new_month = i8::try_from(total.rem_euclid(12) + 1).map_err(|_| AppError::Internal("invalid computed month".to_owned()))?;
     Ok((new_year, new_month))
 }
 

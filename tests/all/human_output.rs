@@ -76,7 +76,7 @@ fn human_show_renders_english_details_sections_and_local_times() {
     ] {
         assert!(output.contains(expected), "missing {expected:?}:\n{output}");
     }
-    // chrono::Local honors TZ on Unix, while Windows always uses the system time zone.
+    // Unix honors TZ, while Windows always uses the system time zone.
     #[cfg(unix)]
     for expected in [
         "Created: 2026-12-02 12:04",
@@ -115,7 +115,7 @@ fn human_show_renders_japanese_labels_and_values() {
     ] {
         assert!(output.contains(expected), "missing {expected:?}:\n{output}");
     }
-    // chrono::Local honors TZ on Unix, while Windows always uses the system time zone.
+    // Unix honors TZ, while Windows always uses the system time zone.
     #[cfg(unix)]
     for expected in ["作成: 2026-12-02 12:04", "更新: 2026-12-02 12:04", "解決: 2026-12-02 12:04"] {
         assert!(output.contains(expected), "missing {expected:?}:\n{output}");

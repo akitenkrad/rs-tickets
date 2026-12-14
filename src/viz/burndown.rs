@@ -1,18 +1,18 @@
 //! Burndown rendering in pixels and terminal characters.
 
-use chrono::{Datelike as _, NaiveDate};
+use jiff::civil::Date;
 use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 use super::palette;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BurndownPoint {
-    pub date: NaiveDate,
+    pub date: Date,
     pub remaining: f64,
 }
 
 impl BurndownPoint {
-    pub const fn new(date: NaiveDate, remaining: f64) -> Self {
+    pub const fn new(date: Date, remaining: f64) -> Self {
         Self { date, remaining }
     }
 }

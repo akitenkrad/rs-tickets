@@ -534,7 +534,7 @@ fn memberships(connection: &Connection, writer: &mut Writer) -> AppResult<()> {
                     .parse::<Hlc>()
                     .ok()
                     .and_then(|hlc| i64::try_from(hlc.wall_ms).ok())
-                    .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+                    .and_then(|value| jiff::Timestamp::from_millisecond(value).ok())
                     .map(crate::clock::format_timestamp)
                     .unwrap_or_else(|| tag_removed.clone())
             });

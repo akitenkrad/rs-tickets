@@ -236,7 +236,7 @@ fn aliases_for(connection: &rusqlite::Connection, table: &str, target_column: &s
     Ok(statement.query_map([target], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?)
 }
 
-fn snapshot_issue(issue: IssueView, aliases: Vec<String>, comment_count: i64, today: chrono::NaiveDate) -> AppResult<SnapshotIssue> {
+fn snapshot_issue(issue: IssueView, aliases: Vec<String>, comment_count: i64, today: jiff::civil::Date) -> AppResult<SnapshotIssue> {
     let due_state = query::due_state(issue.due.as_deref(), today);
     Ok(SnapshotIssue {
         schema: "rs-tickets.issue/v1",

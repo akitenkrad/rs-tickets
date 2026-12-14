@@ -109,7 +109,7 @@ fn command(db: &Path, args: &[&str]) -> Command {
 }
 
 pub fn set_test_time_zone(command: &mut Command) {
-    // chrono::Local honors TZ on Unix; Windows uses the system time zone instead.
+    // Unix honors TZ; Windows uses the system time zone instead.
     #[cfg(unix)]
     command.env("TZ", "Asia/Tokyo");
     #[cfg(not(unix))]

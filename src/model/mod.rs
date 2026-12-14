@@ -1,6 +1,6 @@
 //! Domain values and validation independent of SQLite.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use crate::error::{AppError, AppResult};
 
@@ -86,9 +86,9 @@ pub fn validate_dates(start: Option<&str>, due: Option<&str>) -> AppResult<()> {
     Ok(())
 }
 
-fn parse_date(value: &str) -> AppResult<NaiveDate> {
+fn parse_date(value: &str) -> AppResult<Date> {
     if value.len() != 10 || value.as_bytes().get(4) != Some(&b'-') || value.as_bytes().get(7) != Some(&b'-') {
         return Err(AppError::Invalid(format!("invalid date {value}")));
     }
-    NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| AppError::Invalid(format!("invalid date {value}")))
+    crate::time::parse_date(value).ok_or_else(|| AppError::Invalid(format!("invalid date {value}")))
 }

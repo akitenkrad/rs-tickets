@@ -771,7 +771,7 @@ fn plan_transition(connection: &Connection, key: &str, requested_status: &str, i
     })
 }
 
-fn push_transition(transaction: &Transaction<'_>, group: &mut OpGroup, plan: TransitionPlan, now: chrono::DateTime<chrono::Utc>) -> AppResult<()> {
+fn push_transition(transaction: &Transaction<'_>, group: &mut OpGroup, plan: TransitionPlan, now: jiff::Timestamp) -> AppResult<()> {
     let resolved = match (plan.old.category.as_str(), plan.new_category.as_str()) {
         (old_category, "done") if old_category != "done" => Some(clock::format_timestamp(now)),
         ("done", new_category) if new_category != "done" => None,

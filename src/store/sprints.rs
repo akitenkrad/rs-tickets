@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use chrono::{DateTime, Datelike as _, Duration, Local, NaiveDate};
+use jiff::ToSpan as _;
+use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params, params_from_iter};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -168,7 +169,7 @@ impl Store {
         let mut input = input;
         input.project = self.resolve_project_key(&input.project)?;
         let now_value = clock::now()?;
-        let today = now_value.with_timezone(&Local).date_naive();
+        let today = crate::time::local_date(now_value);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_project(&transaction, &input.project)?;
 
@@ -180,11 +181,11 @@ impl Store {
             )?
             .map(|value| parse_date(&value))
             .transpose()?;
-        let default_start = latest_end.map_or(today, |end| std::cmp::max(today, end + Duration::days(1)));
+        let default_start = latest_end.map_or(today, |end| std::cmp::max(today, end + 1.days()));
         let start = input.start.as_deref().map(parse_date).transpose()?.unwrap_or(default_start);
-        let end = input.end.as_deref().map(parse_date).transpose()?.unwrap_or(start + Duration::days(6));
+        let end = input.end.as_deref().map(parse_date).transpose()?.unwrap_or(start + 6.days());
         validate_date_order(Some(start), Some(end))?;
-        let name = input.name.unwrap_or_else(|| format!("Sprint-{}", start.iso_week().week()));
+        let name = input.name.unwrap_or_else(|| format!("Sprint-{}", start.iso_week_date().week()));
         if name.trim().is_empty() {
             return Err(AppError::Invalid("sprint name must not be empty".to_owned()));
         }
@@ -269,7 +270,7 @@ impl Store {
 
     pub fn start_sprint_at(&mut self, at: SprintAt, actor: &str) -> AppResult<SprintView> {
         let now_value = clock::now()?;
-        let today_date = now_value.with_timezone(&Local).date_naive();
+        let today_date = crate::time::local_date(now_value);
         let today = today_date.to_string();
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sprint = raw_sprint_at(&transaction, at)?;
@@ -312,7 +313,7 @@ impl Store {
 
     pub fn complete_sprint_into_new_at(&mut self, at: SprintAt, actor: &str) -> AppResult<(SprintView, SprintView)> {
         let now_value = clock::now()?;
-        let today = now_value.with_timezone(&Local).date_naive();
+        let today = crate::time::local_date(now_value);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sprint = raw_sprint_at(&transaction, at)?;
         if sprint.state != "active" {
@@ -650,7 +651,7 @@ impl Store {
                     })
                     .count(),
             });
-            day += Duration::days(1);
+            day += 1.days();
         }
         Ok(BurndownView {
             schema: "rs-tickets.burndown/v1",
@@ -823,10 +824,14 @@ fn provisional_label(connection: &Connection, seq: i64, uid: Option<&str>) -> Ap
     Ok((keeper.as_deref() != Some(uid)).then(|| format!("{seq}~{}", &uid[uid.len().saturating_sub(4)..])))
 }
 
-fn sprint_data_of(connection: &Connection, raw: RawSprint, today: NaiveDate) -> AppResult<SprintData> {
+fn sprint_data_of(connection: &Connection, raw: RawSprint, today: Date) -> AppResult<SprintData> {
     let provisional_id = provisional_id(connection, &raw)?;
     let days_left = if raw.state == "active" {
-        raw.end.as_deref().map(parse_date).transpose()?.map(|end| (end - today).num_days().max(0))
+        raw.end
+            .as_deref()
+            .map(parse_date)
+            .transpose()?
+            .map(|end| crate::time::days_between(end, today).max(0))
     } else {
         None
     };
@@ -939,14 +944,14 @@ fn active_sprint_tags(connection: &Connection, sprint: EntityUid, issue: EntityU
         .collect()
 }
 
-fn parse_date(value: &str) -> AppResult<NaiveDate> {
+fn parse_date(value: &str) -> AppResult<Date> {
     if value.len() != 10 || value.as_bytes().get(4) != Some(&b'-') || value.as_bytes().get(7) != Some(&b'-') {
         return Err(AppError::Invalid(format!("invalid date {value}")));
     }
-    NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| AppError::Invalid(format!("invalid date {value}")))
+    crate::time::parse_date(value).ok_or_else(|| AppError::Invalid(format!("invalid date {value}")))
 }
 
-fn validate_date_order(start: Option<NaiveDate>, end: Option<NaiveDate>) -> AppResult<()> {
+fn validate_date_order(start: Option<Date>, end: Option<Date>) -> AppResult<()> {
     if start.zip(end).is_some_and(|(start, end)| start > end) {
         Err(AppError::Invalid("sprint start date must not be after end date".to_owned()))
     } else {
@@ -967,7 +972,7 @@ fn sprint_memberships(connection: &Connection, id: i64) -> AppResult<Vec<Members
         .collect::<Result<Vec<_>, _>>()?)
 }
 
-fn membership_is_active(membership: &Membership, day: NaiveDate) -> bool {
+fn membership_is_active(membership: &Membership, day: Date) -> bool {
     timestamp_date(&membership.added_at).is_ok_and(|added| added <= day)
         && membership
             .removed_at
@@ -975,13 +980,13 @@ fn membership_is_active(membership: &Membership, day: NaiveDate) -> bool {
             .is_none_or(|removed| timestamp_date(removed).is_ok_and(|removed| removed > day))
 }
 
-fn timestamp_date(value: &str) -> AppResult<NaiveDate> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|time| time.with_timezone(&Local).date_naive())
+fn timestamp_date(value: &str) -> AppResult<Date> {
+    crate::time::parse_timestamp(value)
+        .map(crate::time::local_date)
         .map_err(|error| AppError::Internal(format!("invalid stored timestamp {value}: {error}")))
 }
 
-fn issue_category_at(connection: &Connection, key: &str, day: NaiveDate, status_categories: &HashMap<String, String>) -> AppResult<String> {
+fn issue_category_at(connection: &Connection, key: &str, day: Date, status_categories: &HashMap<String, String>) -> AppResult<String> {
     let current_status = connection
         .query_row("SELECT status FROM issues WHERE key = ?1", [key], |row| row.get::<_, String>(0))
         .optional()?
@@ -1102,7 +1107,7 @@ fn push_close_sprint(
     group: &mut OpGroup,
     sprint: &RawSprint,
     target: Option<EntityUid>,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
 ) -> AppResult<()> {
     let mut statement = transaction.prepare(
         "SELECT i.uid
@@ -1147,8 +1152,8 @@ fn push_close_sprint(
 }
 
 /// Name and dates for the sprint that follows one ending on `previous_end`.
-pub fn next_sprint_fields(previous_end: Option<NaiveDate>, today: NaiveDate) -> (String, NaiveDate, NaiveDate) {
-    let start = previous_end.map_or(today, |end| end + Duration::days(1));
-    let end = start + Duration::days(6);
-    (format!("Sprint-{}", start.iso_week().week()), start, end)
+pub fn next_sprint_fields(previous_end: Option<Date>, today: Date) -> (String, Date, Date) {
+    let start = previous_end.map_or(today, |end| end + 1.days());
+    let end = start + 6.days();
+    (format!("Sprint-{}", start.iso_week_date().week()), start, end)
 }

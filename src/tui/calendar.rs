@@ -2,7 +2,8 @@
 
 use std::cmp::Ordering;
 
-use chrono::{Datelike as _, Days, Months, NaiveDate};
+use jiff::ToSpan as _;
+use jiff::civil::Date;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CalendarMode {
@@ -17,8 +18,8 @@ pub(crate) struct CalendarIssue {
     pub summary: String,
     pub status: String,
     pub category: String,
-    pub start: NaiveDate,
-    pub due: NaiveDate,
+    pub start: Date,
+    pub due: Date,
 }
 
 impl CalendarIssue {
@@ -28,8 +29,8 @@ impl CalendarIssue {
         summary: String,
         status: String,
         category: String,
-        start: Option<NaiveDate>,
-        due: Option<NaiveDate>,
+        start: Option<Date>,
+        due: Option<Date>,
     ) -> Option<Self> {
         let (start, due) = match (start, due) {
             (None, None) => return None,
@@ -48,7 +49,7 @@ impl CalendarIssue {
         })
     }
 
-    pub(crate) fn overlaps(&self, from: NaiveDate, to: NaiveDate) -> bool {
+    pub(crate) fn overlaps(&self, from: Date, to: Date) -> bool {
         self.start <= to && self.due >= from
     }
 }
@@ -63,42 +64,34 @@ pub(crate) struct PlacedBand {
     pub continues_after: bool,
 }
 
-pub(crate) fn first_of_month(day: NaiveDate) -> NaiveDate {
-    day.with_day(1).expect("a month has a first day")
+pub(crate) fn first_of_month(day: Date) -> Date {
+    day.first_of_month()
 }
 
-pub(crate) fn last_of_month(day: NaiveDate) -> NaiveDate {
-    first_of_month(day)
-        .checked_add_months(Months::new(1))
-        .and_then(|next| next.checked_sub_days(Days::new(1)))
-        .expect("calendar month range")
+pub(crate) fn last_of_month(day: Date) -> Date {
+    day.last_of_month()
 }
 
-pub(crate) fn week_start(day: NaiveDate) -> NaiveDate {
-    day.checked_sub_days(Days::new(u64::from(day.weekday().num_days_from_monday())))
+pub(crate) fn week_start(day: Date) -> Date {
+    day.checked_sub(i64::from(day.weekday().to_monday_zero_offset()).days())
         .expect("calendar week range")
 }
 
-pub(crate) fn month_range(day: NaiveDate) -> (NaiveDate, NaiveDate) {
+pub(crate) fn month_range(day: Date) -> (Date, Date) {
     let from = week_start(first_of_month(day));
     let last = last_of_month(day);
-    let to = week_start(last).checked_add_days(Days::new(6)).expect("calendar month range");
+    let to = week_start(last).checked_add(6.days()).expect("calendar month range");
     (from, to)
 }
 
-pub(crate) fn shift_month(day: NaiveDate, months: i32) -> NaiveDate {
+pub(crate) fn shift_month(day: Date, months: i32) -> Date {
     let first = first_of_month(day);
-    let shifted = if months >= 0 {
-        first.checked_add_months(Months::new(months.unsigned_abs()))
-    } else {
-        first.checked_sub_months(Months::new(months.unsigned_abs()))
-    }
-    .expect("calendar month range");
+    let shifted = first.checked_add(i64::from(months).months()).expect("calendar month range");
     let wanted = day.day().min(last_of_month(shifted).day());
-    shifted.with_day(wanted).expect("day was clamped to the shifted month")
+    shifted.with().day(wanted).build().expect("day was clamped to the shifted month")
 }
 
-pub(crate) fn sorted_issue_indices(issues: &[CalendarIssue], from: NaiveDate, to: NaiveDate) -> Vec<usize> {
+pub(crate) fn sorted_issue_indices(issues: &[CalendarIssue], from: Date, to: Date) -> Vec<usize> {
     let mut indices = issues
         .iter()
         .enumerate()
@@ -107,9 +100,8 @@ pub(crate) fn sorted_issue_indices(issues: &[CalendarIssue], from: NaiveDate, to
     indices.sort_by(|&left, &right| {
         let left = &issues[left];
         let right = &issues[right];
-        (left.due - left.start)
-            .num_days()
-            .cmp(&(right.due - right.start).num_days())
+        crate::time::days_between(left.due, left.start)
+            .cmp(&crate::time::days_between(right.due, right.start))
             .then_with(|| left.due.cmp(&right.due))
             .then_with(|| left.start.cmp(&right.start))
             .then_with(|| natural_key_cmp(left, right))
@@ -132,9 +124,9 @@ fn numeric_suffix(key: &str) -> Option<u64> {
 }
 
 /// Assigns each issue that overlaps one week to the first lane whose previous band ends before it.
-pub(crate) fn place_week(issues: &[CalendarIssue], monday: NaiveDate) -> Vec<PlacedBand> {
-    let sunday = monday.checked_add_days(Days::new(6)).expect("calendar week range");
-    let mut lane_ends = Vec::<NaiveDate>::new();
+pub(crate) fn place_week(issues: &[CalendarIssue], monday: Date) -> Vec<PlacedBand> {
+    let sunday = monday.checked_add(6.days()).expect("calendar week range");
+    let mut lane_ends = Vec::<Date>::new();
     let mut placed = Vec::new();
     for issue_index in sorted_issue_indices(issues, monday, sunday) {
         let issue = &issues[issue_index];
@@ -149,8 +141,8 @@ pub(crate) fn place_week(issues: &[CalendarIssue], monday: NaiveDate) -> Vec<Pla
         placed.push(PlacedBand {
             issue: issue_index,
             lane,
-            first_day: usize::try_from((clipped_start - monday).num_days()).expect("day lies in week"),
-            last_day: usize::try_from((clipped_due - monday).num_days()).expect("day lies in week"),
+            first_day: usize::try_from(crate::time::days_between(clipped_start, monday)).expect("day lies in week"),
+            last_day: usize::try_from(crate::time::days_between(clipped_due, monday)).expect("day lies in week"),
             continues_before: issue.start < monday,
             continues_after: issue.due > sunday,
         });

@@ -39,14 +39,14 @@ toml_edit = "0.25"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 base64 = { version = "0.23", optional = true }
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1.1", features = ["serde"] }
 thiserror = "2.0"
 term-graphics = { version = "0.1", features = ["clap"] }
 ratatui = "0.30"
 ratatui-image = { version = "11.1.0", default-features = false, features = ["crossterm"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
-ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+skrifa = "0.50"
 unicode-width = "0.2"
 tempfile = "3"
 ulid = "3"

@@ -496,7 +496,7 @@ fn issue_from() -> &'static str {
      LEFT JOIN priorities pr ON pr.project_key = i.project_key AND pr.name = i.priority"
 }
 
-fn query_issue_rows(connection: &Connection, sql: &str, values: &[rusqlite::types::Value], today: chrono::NaiveDate) -> AppResult<Vec<ListIssue>> {
+fn query_issue_rows(connection: &Connection, sql: &str, values: &[rusqlite::types::Value], today: jiff::civil::Date) -> AppResult<Vec<ListIssue>> {
     let mut issues = query_issue_rows_basic(connection, sql, values, today)?;
     enrich_issues(connection, &mut issues)?;
     Ok(issues)
@@ -506,7 +506,7 @@ fn query_issue_rows_basic(
     connection: &Connection,
     sql: &str,
     values: &[rusqlite::types::Value],
-    today: chrono::NaiveDate,
+    today: jiff::civil::Date,
 ) -> AppResult<Vec<ListIssue>> {
     let mut statement = connection.prepare(sql)?;
     let issues = statement
@@ -545,7 +545,7 @@ fn query_issue_rows_basic(
     Ok(issues)
 }
 
-fn load_issue(connection: &Connection, key: &str, today: chrono::NaiveDate) -> AppResult<ListIssue> {
+fn load_issue(connection: &Connection, key: &str, today: jiff::civil::Date) -> AppResult<ListIssue> {
     let sql = format!("{} {} WHERE i.key = ?1", issue_select(), issue_from());
     let mut issues = query_issue_rows(connection, &sql, &[key.to_owned().into()], today)?;
     issues.pop().ok_or_else(|| AppError::NotFound(format!("issue {key}")))
@@ -606,14 +606,14 @@ fn enrich_issues(connection: &Connection, issues: &mut [ListIssue]) -> AppResult
     Ok(())
 }
 
-pub fn due_state(due: Option<&str>, today: chrono::NaiveDate) -> &'static str {
+pub fn due_state(due: Option<&str>, today: jiff::civil::Date) -> &'static str {
     let Some(due) = due else {
         return "none";
     };
-    let Ok(due) = chrono::NaiveDate::parse_from_str(due, "%Y-%m-%d") else {
+    let Some(due) = crate::time::parse_date(due) else {
         return "none";
     };
-    let days = due.signed_duration_since(today).num_days();
+    let days = crate::time::days_between(due, today);
     match days {
         ..=-1 => "overdue",
         0 => "today",

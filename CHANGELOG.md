@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with compatible updates of the rest. Stored values and output do not change;
   operation ids keep their format. The `jira-import` feature keeps using
   rustls with the ring provider.
+- Dates and times are handled with jiff instead of chrono, and fonts for PNG
+  figures are read with skrifa instead of ttf-parser; both former crates are
+  unmaintained (RUSTSEC-2026-0543, RUSTSEC-2026-0192). Accepted input, stored
+  timestamps, local-time display, and rendered images are unchanged.
 
 ### Security
 

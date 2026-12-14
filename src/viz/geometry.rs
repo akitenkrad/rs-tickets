@@ -5,16 +5,17 @@
 
 use std::collections::HashMap;
 
-use chrono::{Datelike as _, Days, NaiveDate, Weekday};
+use jiff::ToSpan as _;
+use jiff::civil::{Date, Weekday};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DateSpan {
-    pub start: Option<NaiveDate>,
-    pub due: Option<NaiveDate>,
+    pub start: Option<Date>,
+    pub due: Option<Date>,
 }
 
 impl DateSpan {
-    pub const fn new(start: Option<NaiveDate>, due: Option<NaiveDate>) -> Self {
+    pub const fn new(start: Option<Date>, due: Option<Date>) -> Self {
         Self { start, due }
     }
 }
@@ -55,8 +56,8 @@ impl WbsGroup {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Window {
-    pub from: NaiveDate,
-    pub to: NaiveDate,
+    pub from: Date,
+    pub to: Date,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,7 +77,7 @@ pub struct BarRect {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MonthTick {
-    pub date: NaiveDate,
+    pub date: Date,
     pub left: f64,
     pub label: String,
     pub partial: bool,
@@ -84,17 +85,14 @@ pub struct MonthTick {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeekTick {
-    pub date: NaiveDate,
+    pub date: Date,
     pub left: f64,
     pub label: String,
     pub show_label: bool,
 }
 
-pub fn parse_day(value: &str) -> Option<NaiveDate> {
-    if value.len() != 10 {
-        return None;
-    }
-    NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
+pub fn parse_day(value: &str) -> Option<Date> {
+    crate::time::parse_date(value)
 }
 
 pub fn assign_wbs(groups: &[WbsGroup]) -> HashMap<String, String> {
@@ -119,7 +117,7 @@ pub fn assign_wbs(groups: &[WbsGroup]) -> HashMap<String, String> {
     output
 }
 
-pub fn gantt_window(mode: &str, today: NaiveDate, items: &[DateSpan]) -> Window {
+pub fn gantt_window(mode: &str, today: Date, items: &[DateSpan]) -> Window {
     let fallback = Window {
         from: add_days(today, -90),
         to: add_days(today, 90),
@@ -140,7 +138,7 @@ pub fn gantt_window(mode: &str, today: NaiveDate, items: &[DateSpan]) -> Window 
     }
 }
 
-pub fn bar_rect(start: Option<NaiveDate>, due: Option<NaiveDate>, from: NaiveDate, to: NaiveDate) -> Option<BarRect> {
+pub fn bar_rect(start: Option<Date>, due: Option<Date>, from: Date, to: Date) -> Option<BarRect> {
     let (bar_from, mut bar_due) = match (start, due) {
         (None, None) => return None,
         (Some(start), None) => (start, start),
@@ -158,7 +156,7 @@ pub fn bar_rect(start: Option<NaiveDate>, due: Option<NaiveDate>, from: NaiveDat
     if to < from {
         return None;
     }
-    let window_days = (to - from).num_days() as f64 + 1.0;
+    let window_days = crate::time::days_between(to, from) as f64 + 1.0;
     let bar_end = add_days(bar_due, 1);
     let window_end = add_days(to, 1);
     if bar_end <= from || bar_from >= window_end {
@@ -166,8 +164,8 @@ pub fn bar_rect(start: Option<NaiveDate>, due: Option<NaiveDate>, from: NaiveDat
     }
     let clipped_from = bar_from.max(from);
     let clipped_end = bar_end.min(window_end);
-    let left = (clipped_from - from).num_days() as f64;
-    let width = (clipped_end - clipped_from).num_days() as f64;
+    let left = crate::time::days_between(clipped_from, from) as f64;
+    let width = crate::time::days_between(clipped_end, clipped_from) as f64;
     Some(BarRect {
         kind,
         left: left.min(window_days),
@@ -185,37 +183,37 @@ pub fn shift_window(window: Window, days: f64) -> Window {
     }
 }
 
-pub fn drag_days(dx: f64, width_pixels: f64, from: NaiveDate, to: NaiveDate) -> f64 {
+pub fn drag_days(dx: f64, width_pixels: f64, from: Date, to: Date) -> f64 {
     if !width_pixels.is_finite() || width_pixels <= 0.0 || to < from {
         return 0.0;
     }
-    let span = (to - from).num_days() as f64 + 1.0;
+    let span = crate::time::days_between(to, from) as f64 + 1.0;
     -(dx / width_pixels) * span
 }
 
-pub fn today_mark(today: NaiveDate, from: NaiveDate, to: NaiveDate) -> Option<f64> {
+pub fn today_mark(today: Date, from: Date, to: Date) -> Option<f64> {
     if to < from || today < from || today > to {
         return None;
     }
-    Some((today - from).num_days() as f64)
+    Some(crate::time::days_between(today, from) as f64)
 }
 
 pub fn timeline_day_width(window: Window, width: f64) -> f64 {
     if !width.is_finite() || width <= 0.0 || window.to < window.from {
         return 0.0;
     }
-    width / ((window.to - window.from).num_days() as f64 + 1.0)
+    width / (crate::time::days_between(window.to, window.from) as f64 + 1.0)
 }
 
-pub fn timeline_position(date: NaiveDate, window: Window, width: f64) -> Option<f64> {
+pub fn timeline_position(date: Date, window: Window, width: f64) -> Option<f64> {
     if date < window.from || date > window.to {
         return None;
     }
     let day_width = timeline_day_width(window, width);
-    (day_width > 0.0).then(|| (date - window.from).num_days() as f64 * day_width)
+    (day_width > 0.0).then(|| crate::time::days_between(date, window.from) as f64 * day_width)
 }
 
-pub fn month_ticks(from: NaiveDate, to: NaiveDate) -> Vec<MonthTick> {
+pub fn month_ticks(from: Date, to: Date) -> Vec<MonthTick> {
     if to < from {
         return Vec::new();
     }
@@ -233,7 +231,7 @@ pub fn month_ticks(from: NaiveDate, to: NaiveDate) -> Vec<MonthTick> {
     while current <= to {
         output.push(MonthTick {
             date: current,
-            left: (current - from).num_days() as f64,
+            left: crate::time::days_between(current, from) as f64,
             label: format!("{}/{}", current.year(), current.month()),
             partial: false,
         });
@@ -242,20 +240,20 @@ pub fn month_ticks(from: NaiveDate, to: NaiveDate) -> Vec<MonthTick> {
     output
 }
 
-pub fn week_ticks(from: NaiveDate, to: NaiveDate, max_labels: Option<usize>) -> Vec<WeekTick> {
+pub fn week_ticks(from: Date, to: Date, max_labels: Option<usize>) -> Vec<WeekTick> {
     if to < from {
         return Vec::new();
     }
     let days_to_monday = match from.weekday() {
-        Weekday::Mon => 0,
-        weekday => i64::from(7 - weekday.num_days_from_monday()),
+        Weekday::Monday => 0,
+        weekday => i64::from(7 - weekday.to_monday_zero_offset()),
     };
     let mut current = add_days(from, days_to_monday);
     let mut output = Vec::new();
     while current <= to {
         output.push(WeekTick {
             date: current,
-            left: (current - from).num_days() as f64,
+            left: crate::time::days_between(current, from) as f64,
             label: format!("{}/{}", current.month(), current.day()),
             show_label: false,
         });
@@ -275,7 +273,7 @@ pub fn epic_span(group: &WbsGroup) -> DateSpan {
     }
     let mut earliest = group.dates.start.or(group.dates.due);
     let mut latest = group.dates.due.or(group.dates.start);
-    fn visit(node: &WbsNode, earliest: &mut Option<NaiveDate>, latest: &mut Option<NaiveDate>) {
+    fn visit(node: &WbsNode, earliest: &mut Option<Date>, latest: &mut Option<Date>) {
         for date in [node.dates.start, node.dates.due].into_iter().flatten() {
             *earliest = Some(earliest.map_or(date, |value| value.min(date)));
             *latest = Some(latest.map_or(date, |value| value.max(date)));
@@ -310,22 +308,18 @@ pub fn validate_dates(start: &str, due: &str) -> Result<(), String> {
 }
 
 pub fn span_days(start: &str, due: &str) -> Option<i64> {
-    Some((parse_day(due)? - parse_day(start)?).num_days() + 1)
+    Some(crate::time::days_between(parse_day(due)?, parse_day(start)?) + 1)
 }
 
-fn add_days(date: NaiveDate, days: i64) -> NaiveDate {
-    if days >= 0 {
-        date.checked_add_days(Days::new(days.unsigned_abs())).expect("calendar day range")
-    } else {
-        date.checked_sub_days(Days::new(days.unsigned_abs())).expect("calendar day range")
-    }
+fn add_days(date: Date, days: i64) -> Date {
+    date.checked_add(days.days()).expect("calendar day range")
 }
 
-fn first_of_next_month(date: NaiveDate) -> NaiveDate {
+fn first_of_next_month(date: Date) -> Date {
     let (year, month) = if date.month() == 12 {
         (date.year() + 1, 1)
     } else {
         (date.year(), date.month() + 1)
     };
-    NaiveDate::from_ymd_opt(year, month, 1).expect("valid first day of month")
+    Date::new(year, month, 1).expect("valid first day of month")
 }

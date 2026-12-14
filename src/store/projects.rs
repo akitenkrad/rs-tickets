@@ -905,7 +905,7 @@ fn project_rename_counts(connection: &rusqlite::Connection, project: &str) -> Ap
 
 struct ProjectCommand<'a> {
     actor: &'a str,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
     kind: &'a str,
     summary: String,
 }

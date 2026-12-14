@@ -23,6 +23,7 @@ pub mod snapshot;
 pub mod store;
 pub mod sync;
 pub mod text;
+pub mod time;
 pub mod tui;
 pub mod views;
 pub mod viz;

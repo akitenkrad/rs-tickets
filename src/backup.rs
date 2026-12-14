@@ -36,8 +36,8 @@ pub fn run(store: &Store, requested: Option<&Path>) -> AppResult<BackupReport> {
         },
     };
     fs::create_dir_all(&directory)?;
-    let date = clock::now()?.with_timezone(&chrono::Local).date_naive();
-    let stamp = date.format("%Y%m%d").to_string();
+    let date = crate::time::local_date(clock::now()?);
+    let stamp = crate::time::format_compact_date(date);
     let database_name = format!("tickets-{stamp}.db");
     let export_name = format!("jsonl-{stamp}");
     write_one(store, &directory, &database_name, &export_name)?;
@@ -159,6 +159,6 @@ fn owned_date(name: &str, directory: bool) -> Option<String> {
     if date.len() != 8 || !date.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    chrono::NaiveDate::parse_from_str(date, "%Y%m%d").ok()?;
+    crate::time::parse_compact_date(date)?;
     Some(date.to_owned())
 }

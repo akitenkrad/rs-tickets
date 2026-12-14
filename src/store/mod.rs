@@ -112,7 +112,7 @@ fn open_connection_once(path: &Path, needs_pre_migrate_backup: bool) -> AppResul
     if needs_pre_migrate_backup && current < migrate::SCHEMA_VERSION {
         let directory = path.parent().unwrap_or_else(|| Path::new(".")).join("backups");
         std::fs::create_dir_all(&directory)?;
-        let stamp = crate::clock::now()?.format("%Y%m%dT%H%M%S%.3fZ").to_string().replace('.', "");
+        let stamp = crate::clock::now()?.strftime("%Y%m%dT%H%M%S%.3fZ").to_string().replace('.', "");
         connection.backup(MAIN_DB, directory.join(format!("pre-migrate-v{}-{stamp}.db", current + 1)), NO_PROGRESS)?;
     }
     migrate::migrate(&mut connection)?;

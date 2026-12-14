@@ -1,3 +1,4 @@
+use jiff::ToSpan as _;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -16,7 +17,7 @@ fn fixture() -> (TempDir, App) {
     let mut store = Store::open(&db).unwrap();
     store.create_project("MYTASK", "My tasks", "test").unwrap();
     let today = rs_tickets::clock::today().unwrap();
-    let yesterday = today.pred_opt().unwrap().to_string();
+    let yesterday = today.yesterday().unwrap().to_string();
     let today = today.to_string();
     let epic = store
         .create_issue(
@@ -307,9 +308,9 @@ fn filter_sort_fixture() -> (TempDir, App) {
     let mut store = Store::open(&db).unwrap();
     store.create_project("MYTASK", "Filter and sort", "test").unwrap();
     let today = rs_tickets::clock::today().unwrap();
-    let yesterday = today.checked_sub_days(chrono::Days::new(1)).unwrap().to_string();
-    let tomorrow = today.checked_add_days(chrono::Days::new(1)).unwrap().to_string();
-    let later = today.checked_add_days(chrono::Days::new(3)).unwrap().to_string();
+    let yesterday = today.checked_sub(1.day()).unwrap().to_string();
+    let tomorrow = today.checked_add(1.day()).unwrap().to_string();
+    let later = today.checked_add(3.days()).unwrap().to_string();
 
     let first_epic = store
         .create_issue(
@@ -1615,11 +1616,7 @@ fn in_progress_rows_are_light_blue_and_pinned_rows_light_magenta() {
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
     store.create_project("MYTASK", "Colors", "test").unwrap();
-    let later = rs_tickets::clock::today()
-        .unwrap()
-        .checked_add_days(chrono::Days::new(10))
-        .unwrap()
-        .to_string();
+    let later = rs_tickets::clock::today().unwrap().checked_add(10.days()).unwrap().to_string();
     let issue = store
         .create_issue(
             CreateIssueInput {
@@ -1649,13 +1646,7 @@ fn in_progress_rows_are_light_blue_and_pinned_rows_light_magenta() {
                 parent: None,
                 priority: None,
                 start: None,
-                due: Some(
-                    rs_tickets::clock::today()
-                        .unwrap()
-                        .checked_add_days(chrono::Days::new(10))
-                        .unwrap()
-                        .to_string(),
-                ),
+                due: Some(rs_tickets::clock::today().unwrap().checked_add(10.days()).unwrap().to_string()),
                 points: None,
                 labels: vec![],
                 description: String::new(),

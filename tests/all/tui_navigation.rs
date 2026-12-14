@@ -335,11 +335,11 @@ fn wbs_moves_the_period_with_brackets_and_folds_with_arrows_and_hl_alike() {
 
     let initial = app.wbs_window();
     press(&mut app, &[Key::Char(']')]);
-    assert_eq!((app.wbs_window().from - initial.from).num_days(), 7);
+    assert_eq!(rs_tickets::time::days_between(app.wbs_window().from, initial.from), 7);
     press(&mut app, &[Key::Char('[')]);
     assert_eq!(app.wbs_window(), initial);
     press(&mut app, &[Key::Char('['), Key::Char('[')]);
-    assert_eq!((app.wbs_window().from - initial.from).num_days(), -14);
+    assert_eq!(rs_tickets::time::days_between(app.wbs_window().from, initial.from), -14);
 
     let window = app.wbs_window();
     press(&mut app, &[Key::Left]);

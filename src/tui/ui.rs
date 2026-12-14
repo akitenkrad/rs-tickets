@@ -2,7 +2,8 @@
 
 use crate::i18n::{self, Lang};
 use crate::text::{pad_to_width, truncate_to_width};
-use chrono::{Datelike as _, Days, NaiveDate, Weekday};
+use jiff::ToSpan as _;
+use jiff::civil::{Date, Weekday};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -266,7 +267,7 @@ fn draw_calendar_month(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let [weekday_area, grid_area] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
     draw_calendar_weekdays(frame, app, weekday_area);
     let (from, to) = calendar::month_range(app.calendar_date());
-    let weeks = usize::try_from((to - from).num_days() / 7 + 1).expect("month has a finite number of weeks");
+    let weeks = usize::try_from(crate::time::days_between(to, from) / 7 + 1).expect("month has a finite number of weeks");
     if weeks == 0 || grid_area.height == 0 {
         return;
     }
@@ -281,7 +282,7 @@ fn draw_calendar_month(frame: &mut Frame<'_>, app: &App, area: Rect) {
             continue;
         }
         let monday = from
-            .checked_add_days(Days::new(u64::try_from(week * 7).expect("calendar week offset")))
+            .checked_add(i64::try_from(week * 7).expect("calendar week offset").days())
             .expect("calendar month range");
         let week_area = Rect::new(grid_area.x, y, grid_area.width, height);
         let lanes = usize::from(height.saturating_sub(1));
@@ -319,14 +320,14 @@ fn draw_calendar_week(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .min(indices.len().saturating_sub(visible));
     for (line, issue_index) in indices.iter().skip(offset).take(visible).enumerate() {
         let issue = &app.calendar_issues()[*issue_index];
-        let sunday = monday.checked_add_days(Days::new(6)).expect("calendar week range");
+        let sunday = monday.checked_add(6.days()).expect("calendar week range");
         let clipped_start = issue.start.max(monday);
         let clipped_due = issue.due.min(sunday);
         let band = PlacedBand {
             issue: *issue_index,
             lane: line,
-            first_day: usize::try_from((clipped_start - monday).num_days()).expect("day lies in week"),
-            last_day: usize::try_from((clipped_due - monday).num_days()).expect("day lies in week"),
+            first_day: usize::try_from(crate::time::days_between(clipped_start, monday)).expect("day lies in week"),
+            last_day: usize::try_from(crate::time::days_between(clipped_due, monday)).expect("day lies in week"),
             continues_before: issue.start < monday,
             continues_after: issue.due > sunday,
         };
@@ -338,7 +339,7 @@ fn draw_calendar_dates(
     frame: &mut Frame<'_>,
     app: &App,
     area: Rect,
-    monday: NaiveDate,
+    monday: Date,
     placed: Option<&[PlacedBand]>,
     visible_lanes: usize,
     show_weekday: bool,
@@ -346,7 +347,7 @@ fn draw_calendar_dates(
     let labels = i18n::tui_labels(app.lang);
     for (day_index, weekday) in labels.calendar_weekdays.iter().enumerate() {
         let day = monday
-            .checked_add_days(Days::new(u64::try_from(day_index).expect("calendar day offset")))
+            .checked_add(i64::try_from(day_index).expect("calendar day offset").days())
             .expect("calendar week range");
         let overflow = placed.map_or(0, |bands| {
             bands
@@ -428,7 +429,7 @@ fn calendar_band_text(issue: &CalendarIssue, band: &PlacedBand, width: usize) ->
     format!("{left}{label}{}{right}", "─".repeat(middle_width.saturating_sub(label_width)))
 }
 
-fn calendar_issue_style(issue: &CalendarIssue, today: NaiveDate) -> Style {
+fn calendar_issue_style(issue: &CalendarIssue, today: Date) -> Style {
     let mut style = if issue.category != "done" && issue.due < today {
         Style::new().fg(Color::Red)
     } else {
@@ -661,7 +662,7 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
             &app.graphics_detection,
             &points,
             &versions,
-            crate::clock::today().unwrap_or_else(|_| points.first().map_or_else(|| chrono::NaiveDate::MIN, |point| point.date)),
+            crate::clock::today().unwrap_or_else(|_| points.first().map_or_else(|| Date::MIN, |point| point.date)),
             plot.width,
             plot.height,
         )
@@ -912,7 +913,7 @@ fn burndown_date_axis(points: &[crate::viz::burndown::BurndownPoint], width: usi
     let mut dates = vec![' '; width];
     let mut previous_end = None;
     for (index, point) in points.iter().enumerate() {
-        let label = point.date.format("%m/%d").to_string();
+        let label = point.date.strftime("%m/%d").to_string();
         if label.len() > dates.len() {
             continue;
         }
@@ -1019,7 +1020,7 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
             continue;
         };
         let column = position.floor().clamp(0.0, chart_width.saturating_sub(1) as f64) as usize;
-        let week = tick.date.iso_week().week();
+        let week = tick.date.iso_week_date().week();
         let label = if full_week_labels {
             format!("W{week:02} {}/{}", tick.date.month(), tick.date.day())
         } else {
@@ -1040,7 +1041,7 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
             let label = date.day().to_string();
             let style = if date == today {
                 Style::new().fg(Color::Red)
-            } else if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+            } else if matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday) {
                 Style::new().fg(Color::DarkGray)
             } else {
                 Style::new()
@@ -1053,7 +1054,7 @@ fn draw_wbs(frame: &mut Frame<'_>, app: &App, area: Rect) {
             if date == window.to {
                 break;
             }
-            let Some(next) = date.succ_opt() else {
+            let Ok(next) = date.tomorrow() else {
                 break;
             };
             date = next;
@@ -1176,7 +1177,7 @@ fn draw_list(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .collect()
     };
     frame.render_widget(Paragraph::new(lines), rows_area);
-    let today = crate::clock::today().unwrap_or(chrono::NaiveDate::MIN);
+    let today = crate::clock::today().unwrap_or(Date::MIN);
     let mut cache = app.chart_images.borrow_mut();
     let mut regions = ImageRegions::new();
     for (line, row) in app.rows().iter().skip(offset).take(height).enumerate() {

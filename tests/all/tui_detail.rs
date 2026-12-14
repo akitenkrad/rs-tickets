@@ -112,7 +112,7 @@ fn detail_uses_japanese_labels_scrolls_and_q_returns_to_list() {
 
 #[test]
 #[cfg(unix)]
-// chrono::Local honors TZ on Unix, while Windows always uses the system time zone.
+// Unix honors TZ, while Windows always uses the system time zone.
 fn detail_formats_utc_timestamps_in_asia_tokyo() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");

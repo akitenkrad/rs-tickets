@@ -10,7 +10,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::{Datelike as _, Days, NaiveDate};
+use jiff::ToSpan as _;
+use jiff::civil::Date;
 use term_graphics::graphics::{GraphicsDetection, GraphicsMode, GraphicsPreference, GraphicsReason};
 
 use crate::config;
@@ -771,7 +772,7 @@ pub struct App {
     query: String,
     backlog_previous_query: Option<String>,
     show_done: bool,
-    today: NaiveDate,
+    today: Date,
     list_filter: ListFilter,
     list_sort: ListSort,
     active_view: Option<ActiveView>,
@@ -838,7 +839,7 @@ pub struct App {
     wbs_window: Window,
     wbs_zoom: usize,
     calendar_mode: CalendarMode,
-    calendar_date: NaiveDate,
+    calendar_date: Date,
     calendar_issues: Vec<CalendarIssue>,
     calendar_undated: usize,
     calendar_selected: usize,
@@ -1530,7 +1531,7 @@ impl App {
         self.calendar_mode
     }
 
-    pub fn calendar_date(&self) -> NaiveDate {
+    pub fn calendar_date(&self) -> Date {
         self.calendar_date
     }
 
@@ -1538,7 +1539,7 @@ impl App {
         self.calendar_mode == CalendarMode::Week
     }
 
-    pub(crate) fn today(&self) -> NaiveDate {
+    pub(crate) fn today(&self) -> Date {
         self.today
     }
 
@@ -1552,7 +1553,7 @@ impl App {
 
     pub(crate) fn calendar_week_indices(&self) -> Vec<usize> {
         let from = calendar::week_start(self.calendar_date);
-        let to = from.checked_add_days(Days::new(6)).expect("calendar week range");
+        let to = from.checked_add(6.days()).expect("calendar week range");
         calendar::sorted_issue_indices(&self.calendar_issues, from, to)
     }
 
@@ -1566,7 +1567,7 @@ impl App {
             CalendarMode::Month => format!("{:04}-{:02}", self.calendar_date.year(), self.calendar_date.month()),
             CalendarMode::Week => {
                 let from = calendar::week_start(self.calendar_date);
-                let to = from.checked_add_days(Days::new(6)).expect("calendar week range");
+                let to = from.checked_add(6.days()).expect("calendar week range");
                 format!("{from} – {to}")
             }
         };
@@ -3799,7 +3800,7 @@ impl App {
             .iter()
             .find(|sprint| sprint.row == id)
             .and_then(|sprint| sprint.end.as_deref())
-            .and_then(|end| NaiveDate::parse_from_str(end, "%Y-%m-%d").ok());
+            .and_then(crate::time::parse_date);
         let today = crate::clock::today().unwrap_or_default();
         let (name, start, end) = crate::store::sprints::next_sprint_fields(previous_end, today);
         let mut options = vec![
@@ -4080,12 +4081,12 @@ impl App {
         Ok(())
     }
 
-    fn center_wbs_window(&mut self, center: NaiveDate) {
+    fn center_wbs_window(&mut self, center: Date) {
         let days = WBS_ZOOM_DAYS[self.wbs_zoom];
         let left = days / 2;
         self.wbs_window = Window {
-            from: center.checked_sub_days(Days::new(left as u64)).expect("calendar range"),
-            to: center.checked_add_days(Days::new((days - left) as u64)).expect("calendar range"),
+            from: center.checked_sub(left.days()).expect("calendar range"),
+            to: center.checked_add((days - left).days()).expect("calendar range"),
         };
     }
 
@@ -5947,19 +5948,14 @@ fn update_properties_after_save(
 
 /// Defaults for a new sprint: `Sprint-<ISO week>`, seven days starting today (the same length as the CLI
 /// default and the sprint created when one is completed).
-pub fn default_sprint_fields(today: NaiveDate) -> (String, String, String) {
-    use chrono::Datelike as _;
-    let end = today.checked_add_days(Days::new(6)).unwrap_or(today);
-    (format!("Sprint-{}", today.iso_week().week()), today.to_string(), end.to_string())
+pub fn default_sprint_fields(today: Date) -> (String, String, String) {
+    let end = today.checked_add(6.days()).unwrap_or(today);
+    (format!("Sprint-{}", today.iso_week_date().week()), today.to_string(), end.to_string())
 }
 
-fn add_calendar_days(day: NaiveDate, days: isize) -> NaiveDate {
-    let magnitude = u64::try_from(days.unsigned_abs()).unwrap_or(u64::MAX);
-    if days >= 0 {
-        day.checked_add_days(Days::new(magnitude)).unwrap_or(day)
-    } else {
-        day.checked_sub_days(Days::new(magnitude)).unwrap_or(day)
-    }
+fn add_calendar_days(day: Date, days: isize) -> Date {
+    let days = i64::try_from(days).unwrap_or(if days.is_negative() { i64::MIN } else { i64::MAX });
+    day.checked_add(days.days()).unwrap_or(day)
 }
 
 fn append_calendar_issues(output: &mut Vec<CalendarIssue>, undated: &mut usize, issues: Vec<ListIssue>, ledger: Option<&str>) {
@@ -6239,7 +6235,7 @@ fn row_from_issue(issue: &ListIssue, depth: usize, expandable: bool, progress: O
     }
 }
 
-fn list_issue_from_view(issue: IssueView, today: NaiveDate) -> ListIssue {
+fn list_issue_from_view(issue: IssueView, today: Date) -> ListIssue {
     let due_state = crate::store::query::due_state(issue.due.as_deref(), today);
     ListIssue {
         schema: issue.schema,
@@ -6321,12 +6317,12 @@ fn push_create_warning(warnings: &mut Vec<CreateWarning>, field: CreateField, me
     }
 }
 
-fn validate_create_date(warnings: &mut Vec<CreateWarning>, field: CreateField, value: &str, invalid_message: &str) -> Option<NaiveDate> {
+fn validate_create_date(warnings: &mut Vec<CreateWarning>, field: CreateField, value: &str, invalid_message: &str) -> Option<Date> {
     if value.is_empty() {
         return None;
     }
-    match NaiveDate::parse_from_str(value, "%Y-%m-%d") {
-        Ok(date) if date.format("%Y-%m-%d").to_string() == value => Some(date),
+    match crate::time::parse_date(value) {
+        Some(date) if date.to_string() == value => Some(date),
         _ => {
             push_create_warning(warnings, field, invalid_message);
             None

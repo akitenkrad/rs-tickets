@@ -1,6 +1,7 @@
 use std::process::Command;
 use std::time::Instant;
 
+use jiff::ToSpan as _;
 use rs_tickets::i18n::Lang;
 use rs_tickets::store::Store;
 use rs_tickets::store::issues::CreateIssueInput;
@@ -184,24 +185,24 @@ fn list_four_thousand_issues_with_dashboard_query() {
 
 #[test]
 fn render_wbs_gantt_image_for_a_full_screen() {
-    use chrono::NaiveDate;
+    use jiff::civil::Date;
     use rs_tickets::viz::gantt::{GanttItem, render_gantt};
     use rs_tickets::viz::geometry::Window;
     use term_graphics::graphics::CellPixels;
 
     // A tall terminal (120 rows of 20 px) and a wide Gantt area (2,400 px) over the default 181-day window.
     let cell = CellPixels { width: 10, height: 20 };
-    let from = NaiveDate::from_ymd_opt(2026, 9, 3).unwrap();
-    let to = NaiveDate::from_ymd_opt(2027, 3, 2).unwrap();
-    let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+    let from = Date::new(2026, 9, 3).unwrap();
+    let to = Date::new(2027, 3, 2).unwrap();
+    let today = Date::new(2026, 12, 2).unwrap();
     let items: Vec<GanttItem> = (0..120)
         .map(|index| {
-            let start = from + chrono::Days::new((index * 7 % 170) as u64);
+            let start = from + i64::try_from(index * 7 % 170).unwrap().days();
             GanttItem {
                 key: format!("MYTASK-{index}"),
                 version: 1,
                 start: (index % 4 != 0).then_some(start),
-                due: Some(start + chrono::Days::new((index % 21) as u64)),
+                due: Some(start + i64::try_from(index % 21).unwrap().days()),
                 category: ["new", "indeterminate", "done"][index % 3].to_owned(),
                 is_epic: index % 10 == 0,
             }

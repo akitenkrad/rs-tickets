@@ -1,12 +1,12 @@
-use chrono::{Datelike as _, NaiveDate};
+use jiff::civil::{Date, Weekday};
 
 use rs_tickets::viz::geometry::{
     BarKind, DateSpan, WbsGroup, WbsNode, assign_wbs, bar_rect, drag_days, epic_span, gantt_window, month_ticks, parse_day, shift_window, span_days,
     today_mark, validate_dates, week_ticks,
 };
 
-fn day(value: &str) -> NaiveDate {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap()
+fn day(value: &str) -> Date {
+    rs_tickets::time::parse_date(value).unwrap()
 }
 
 fn span(start: &str, due: &str) -> DateSpan {
@@ -212,7 +212,10 @@ fn shift_window_rounds_to_whole_days_and_keeps_its_width() {
     let back = shift_window(window, -10.0);
     assert_eq!(back.from, day("2026-05-15"));
     assert_eq!(back.to, day("2026-11-11"));
-    assert_eq!((back.to - back.from).num_days(), (window.to - window.from).num_days());
+    assert_eq!(
+        rs_tickets::time::days_between(back.to, back.from),
+        rs_tickets::time::days_between(window.to, window.from)
+    );
     assert_eq!(shift_window(window, 2.4), shift_window(window, 2.0));
     assert_eq!(shift_window(window, 2.6), shift_window(window, 3.0));
     assert_eq!(shift_window(window, 0.0), window);
@@ -232,7 +235,7 @@ fn drag_days_returns_zero_for_unusable_dimensions() {
     close(drag_days(100.0, 0.0, from, to), 0.0);
     close(drag_days(100.0, f64::NAN, from, to), 0.0);
     close(drag_days(100.0, -5.0, from, to), 0.0);
-    close(drag_days(100.0, 310.0, from, from.pred_opt().unwrap()), 0.0);
+    close(drag_days(100.0, 310.0, from, from.yesterday().unwrap()), 0.0);
 }
 
 #[test]
@@ -242,7 +245,7 @@ fn week_ticks_are_mondays() {
         ticks.iter().map(|tick| tick.label.as_str()).collect::<Vec<_>>(),
         ["8/3", "8/10", "8/17", "8/24", "8/31"]
     );
-    assert!(ticks.iter().all(|tick| tick.date.weekday() == chrono::Weekday::Mon));
+    assert!(ticks.iter().all(|tick| tick.date.weekday() == Weekday::Monday));
     assert!(ticks[0].left > 0.0 && ticks.last().unwrap().left < 31.0);
 }
 

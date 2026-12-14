@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[cfg(feature = "jira-import")]
 use std::time::Duration as StdDuration;
 
-use chrono::{DateTime, Duration, Local, SecondsFormat, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -285,15 +285,13 @@ pub fn fetch(store: &mut Store, client: &impl JiraClient, options: &FetchOptions
         .since
         .as_deref()
         .map(|since| {
-            let since = DateTime::parse_from_rfc3339(since)
-                .map_err(|error| AppError::Invalid(format!("--since must be RFC 3339: {error}")))?
-                .with_timezone(&Utc);
+            let since = crate::time::parse_timestamp(since).map_err(|error| AppError::Invalid(format!("--since must be RFC 3339: {error}")))?;
             if since > now {
                 return Err(AppError::Invalid("--since must not be in the future".to_owned()));
             }
-            let elapsed = now.signed_duration_since(since);
-            let whole_minutes = elapsed.num_minutes();
-            let rounded_up = whole_minutes + i64::from(elapsed > Duration::minutes(whole_minutes));
+            let elapsed = now.duration_since(since);
+            let whole_minutes = elapsed.as_secs() / 60;
+            let rounded_up = whole_minutes + i64::from(elapsed > SignedDuration::from_mins(whole_minutes));
             Ok(rounded_up + 1)
         })
         .transpose()?;
@@ -1002,7 +1000,7 @@ fn import_sprints(transaction: &rusqlite::Transaction<'_>, options: &ConvertOpti
             .and_then(Value::as_str)
             .map(|value| timestamp(Some(value)))
             .transpose()?
-            .unwrap_or_else(|| clock::format_timestamp(clock::now().unwrap_or_else(|_| Utc::now())));
+            .unwrap_or_else(|| clock::format_timestamp(clock::now().unwrap_or_else(|_| Timestamp::now())));
         transaction.execute(
             "INSERT INTO sprints(project_key,name,state,start_date,end_date,goal,created_at,completed_at,external_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
              ON CONFLICT(external_id) DO UPDATE SET name=excluded.name,state=excluded.state,start_date=excluded.start_date,end_date=excluded.end_date,goal=excluded.goal,completed_at=excluded.completed_at",
@@ -1115,10 +1113,8 @@ fn issue_order(key: &str) -> (&str, i64) {
 
 fn timestamp(value: Option<&str>) -> AppResult<String> {
     let value = value.ok_or_else(|| AppError::Invalid("Jira timestamp is missing".to_owned()))?;
-    let parsed = DateTime::parse_from_rfc3339(value)
-        .or_else(|_| DateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f%z"))
-        .map_err(|error| AppError::Invalid(format!("invalid Jira timestamp {value}: {error}")))?;
-    Ok(parsed.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Millis, true))
+    let parsed = crate::time::parse_jira_timestamp(value).map_err(|error| AppError::Invalid(format!("invalid Jira timestamp {value}: {error}")))?;
+    Ok(crate::time::format_timestamp(parsed))
 }
 
 fn optional_timestamp(value: Option<&str>) -> AppResult<Option<String>> {
@@ -1127,9 +1123,11 @@ fn optional_timestamp(value: Option<&str>) -> AppResult<Option<String>> {
 
 fn local_date(value: Option<&str>, exclusive_end: bool) -> AppResult<Option<String>> {
     let Some(value) = value else { return Ok(None) };
-    let parsed = DateTime::parse_from_rfc3339(value)
-        .or_else(|_| DateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f%z"))
-        .map_err(|error| AppError::Invalid(format!("invalid Jira sprint date {value}: {error}")))?;
-    let adjusted = if exclusive_end { parsed - Duration::milliseconds(1) } else { parsed };
-    Ok(Some(adjusted.with_timezone(&Local).date_naive().to_string()))
+    let parsed = crate::time::parse_jira_timestamp(value).map_err(|error| AppError::Invalid(format!("invalid Jira sprint date {value}: {error}")))?;
+    let adjusted = if exclusive_end {
+        parsed - SignedDuration::from_millis(1)
+    } else {
+        parsed
+    };
+    Ok(Some(crate::time::local_date(adjusted).to_string()))
 }

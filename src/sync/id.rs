@@ -50,7 +50,10 @@ impl fmt::Debug for MonotonicUlidGenerator {
 
 impl UlidGenerator for MonotonicUlidGenerator {
     fn next_ulid(&mut self) -> Ulid {
-        let now = crate::clock::now().map_or_else(|_| std::time::SystemTime::now(), std::time::SystemTime::from);
+        let now = crate::clock::now()
+            .ok()
+            .and_then(|time| std::time::SystemTime::try_from(time).ok())
+            .unwrap_or_else(std::time::SystemTime::now);
         self.inner
             .generate_from_datetime(now)
             .expect("ULID random component exhausted within one millisecond")

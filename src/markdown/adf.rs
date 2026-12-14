@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{Local, TimeZone as _};
 use serde_json::Value;
 
 const LOSSY: &[(&str, &str, &str)] = &[
@@ -268,7 +267,8 @@ fn adf_inline(nodes: &[Value]) -> String {
             ),
             "date" => attr(node, "timestamp")
                 .and_then(|value| value.as_str().and_then(|value| value.parse::<i64>().ok()).or_else(|| value.as_i64()))
-                .and_then(|timestamp| Local.timestamp_millis_opt(timestamp).single())
+                .and_then(|timestamp| jiff::Timestamp::from_millisecond(timestamp).ok())
+                .map(crate::time::to_local)
                 .map(|date| format!("{}/{}/{}", date.year(), date.month(), date.day()))
                 .unwrap_or_default(),
             "status" => format!("[{}]", attr(node, "text").and_then(Value::as_str).unwrap_or("")),
@@ -306,5 +306,3 @@ fn marked_text(text: &str, marks: Option<&Vec<Value>>) -> String {
     }
     out
 }
-
-use chrono::Datelike as _;

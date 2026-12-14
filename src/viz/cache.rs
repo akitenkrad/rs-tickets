@@ -1,6 +1,6 @@
 //! Terminal protocol cache for chart images.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use ratatui::layout::Size;
 use ratatui_image::protocol::Protocol;
 use term_graphics::graphics::{CellPixels, GraphicsDetection};
@@ -21,13 +21,13 @@ enum ChartKind {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct ChartKey {
     kind: ChartKind,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     columns: u16,
     rows: u16,
     cell_pixels: CellPixels,
     issues: Vec<(String, i64)>,
-    today: NaiveDate,
+    today: Date,
     data_hash: u64,
 }
 
@@ -74,7 +74,7 @@ impl ChartImageCache {
         detection: &GraphicsDetection,
         items: &[GanttItem],
         window: Window,
-        today: NaiveDate,
+        today: Date,
         columns: u16,
         rows: u16,
     ) -> Option<&Protocol> {
@@ -106,7 +106,7 @@ impl ChartImageCache {
         detection: &GraphicsDetection,
         points: &[BurndownPoint],
         issues: &[(String, i64)],
-        today: NaiveDate,
+        today: Date,
         columns: u16,
         rows: u16,
     ) -> Option<&Protocol> {
@@ -139,7 +139,7 @@ impl ChartImageCache {
         detection: &GraphicsDetection,
         issue: (String, i64),
         counts: ProgressCounts,
-        today: NaiveDate,
+        today: Date,
         columns: u16,
     ) -> Option<&Protocol> {
         let cell_pixels = self.images.prepare(detection)?.cell_pixels;

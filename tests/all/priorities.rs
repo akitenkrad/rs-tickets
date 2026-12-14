@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use rs_tickets::store::Store;
@@ -49,7 +49,7 @@ fn saved_view_priority_filters_are_canonicalized_and_drop_unknown_names() {
         backlog: false,
     };
     let store = Store::open(&db).unwrap();
-    let resolved = view_jql(&store, "DEMO", &definition, None, NaiveDate::from_ymd_opt(2026, 12, 11).unwrap()).unwrap();
+    let resolved = view_jql(&store, "DEMO", &definition, None, Date::new(2026, 12, 11).unwrap()).unwrap();
 
     assert_eq!(resolved.filter.priorities, BTreeSet::from(["OPTIONAL".to_owned()]));
     assert_eq!(resolved.warnings, ["view dropped unknown priority missing"]);

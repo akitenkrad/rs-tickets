@@ -1,4 +1,3 @@
-use chrono::Datelike as _;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tempfile::TempDir;
@@ -656,14 +655,14 @@ fn wbs_moves_zooms_shows_all_and_returns_to_today() {
     app.handle_key(Key::Char('4')).unwrap();
     let initial = app.wbs_window();
     app.handle_key(Key::Char(']')).unwrap();
-    assert_eq!((app.wbs_window().from - initial.from).num_days(), 7);
+    assert_eq!(rs_tickets::time::days_between(app.wbs_window().from, initial.from), 7);
     app.handle_key(Key::Char('[')).unwrap();
     assert_eq!(app.wbs_window(), initial);
     app.handle_key(Key::Char('+')).unwrap();
-    assert!((app.wbs_window().to - app.wbs_window().from).num_days() < (initial.to - initial.from).num_days());
+    assert!(rs_tickets::time::days_between(app.wbs_window().to, app.wbs_window().from) < rs_tickets::time::days_between(initial.to, initial.from));
     app.handle_key(Key::Char('-')).unwrap();
     app.handle_key(Key::Char('a')).unwrap();
-    assert!(app.wbs_window().from <= chrono::NaiveDate::parse_from_str("2026-11-18", "%Y-%m-%d").unwrap());
+    assert!(app.wbs_window().from <= rs_tickets::time::parse_date("2026-11-18").unwrap());
     app.handle_key(Key::Char('t')).unwrap();
     assert!(app.wbs_window().from <= rs_tickets::clock::today().unwrap());
     assert!(app.wbs_window().to >= rs_tickets::clock::today().unwrap());
@@ -673,7 +672,7 @@ fn wbs_moves_zooms_shows_all_and_returns_to_today() {
 fn wbs_zoom_reaches_fourteen_days_and_only_then_draws_the_day_header() {
     let (_temp, _db, mut app) = fixture();
     app.handle_key(Key::Char('4')).unwrap();
-    assert_eq!((app.wbs_window().to - app.wbs_window().from).num_days(), 180);
+    assert_eq!(rs_tickets::time::days_between(app.wbs_window().to, app.wbs_window().from), 180);
     let distant = render(&app);
     assert!(
         distant.lines().nth(4).unwrap().trim().is_empty(),
@@ -683,7 +682,7 @@ fn wbs_zoom_reaches_fourteen_days_and_only_then_draws_the_day_header() {
     for _ in 0..4 {
         app.handle_key(Key::Char('+')).unwrap();
     }
-    assert_eq!((app.wbs_window().to - app.wbs_window().from).num_days(), 14);
+    assert_eq!(rs_tickets::time::days_between(app.wbs_window().to, app.wbs_window().from), 14);
     let close = render(&app);
     let days = close.lines().nth(4).unwrap();
     assert!(

@@ -340,7 +340,7 @@ fn find_entry(repo: &Repo, path: &str) -> AppResult<Option<Entry>> {
 
 fn archive_blob(root: &Path, source: &str, bytes: &[u8]) -> AppResult<String> {
     let name = source.strip_prefix("inbox/").unwrap_or(source);
-    let stamp = crate::clock::now()?.format("%Y%m%dT%H%M%SZ");
+    let stamp = crate::clock::now()?.strftime("%Y%m%dT%H%M%SZ");
     let relative = format!("local/inbox-archive/{stamp}-{name}");
     let path = root.join(&relative);
     if let Some(parent) = path.parent() {

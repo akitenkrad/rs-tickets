@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 
@@ -3059,9 +3058,9 @@ fn group_timestamp(operation: &Op, group: &[Op]) -> AppResult<String> {
 
 fn timestamp(wall_ms: u64) -> AppResult<String> {
     let value = i64::try_from(wall_ms).map_err(|_| AppError::Invalid("HLC wall time is outside timestamp range".to_owned()))?;
-    DateTime::<Utc>::from_timestamp_millis(value)
-        .map(|value| value.to_rfc3339_opts(SecondsFormat::Millis, true))
-        .ok_or_else(|| AppError::Invalid("HLC wall time is outside timestamp range".to_owned()))
+    jiff::Timestamp::from_millisecond(value)
+        .map(crate::time::format_timestamp)
+        .map_err(|_| AppError::Invalid("HLC wall time is outside timestamp range".to_owned()))
 }
 
 fn hlc_wall_timestamp(value: &str) -> AppResult<String> {

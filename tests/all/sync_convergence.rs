@@ -777,9 +777,7 @@ fn stamp_at(operation: &mut Op, replica_index: usize) {
     };
     let skew = [0_i64, 90_000, -45_000, 3_600_000, -600_000][replica_index % 5];
     let wall = i64::try_from(operation.hlc.wall_ms).unwrap() + skew;
-    let at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(wall)
-        .unwrap()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let at = rs_tickets::time::format_timestamp(jiff::Timestamp::from_millisecond(wall).unwrap());
     fields.insert("$at".to_owned(), json!(at));
 }
 

@@ -1,4 +1,4 @@
-use chrono::Days;
+use jiff::ToSpan as _;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -51,8 +51,8 @@ fn fixture_with_lang(lang: Lang) -> (TempDir, App) {
                 summary: "JIRA から全件を取り込んで照合する".into(),
                 parent: Some(epic.key.clone()),
                 priority: Some("High".into()),
-                start: Some(today.checked_sub_days(Days::new(3)).unwrap().to_string()),
-                due: Some(today.checked_add_days(Days::new(2)).unwrap().to_string()),
+                start: Some(today.checked_sub(3.days()).unwrap().to_string()),
+                due: Some(today.checked_add(2.days()).unwrap().to_string()),
                 points: None,
                 labels: vec![],
                 description: String::new(),
@@ -69,8 +69,8 @@ fn fixture_with_lang(lang: Lang) -> (TempDir, App) {
                 summary: "TUI の一覧と詳細を実装する".into(),
                 parent: Some(epic.key),
                 priority: Some("Medium".into()),
-                start: Some(today.checked_sub_days(Days::new(1)).unwrap().to_string()),
-                due: Some(today.checked_add_days(Days::new(4)).unwrap().to_string()),
+                start: Some(today.checked_sub(1.day()).unwrap().to_string()),
+                due: Some(today.checked_add(4.days()).unwrap().to_string()),
                 points: None,
                 labels: vec![],
                 description: String::new(),
@@ -109,8 +109,8 @@ fn fixture_with_lang(lang: Lang) -> (TempDir, App) {
             CreateSprintInput {
                 project: "MYTASK".into(),
                 name: Some("Week-49・日本語".into()),
-                start: Some(today.checked_sub_days(Days::new(3)).unwrap().to_string()),
-                end: Some(today.checked_add_days(Days::new(3)).unwrap().to_string()),
+                start: Some(today.checked_sub(3.days()).unwrap().to_string()),
+                end: Some(today.checked_add(3.days()).unwrap().to_string()),
                 goal: Some("日本語を含む長いスプリントゴール".into()),
             },
             "test",

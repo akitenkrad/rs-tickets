@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::DateTime;
 use rusqlite::Connection;
 use serde_json::Value;
 
@@ -488,9 +487,9 @@ fn occurrence_rows(connection: &Connection) -> AppResult<BTreeMap<String, (Entit
 }
 
 fn timestamp_ms(value: &str) -> AppResult<u64> {
-    let millis = DateTime::parse_from_rfc3339(value)
+    let millis = crate::time::parse_timestamp(value)
         .map_err(|error| AppError::Internal(format!("invalid stored timestamp {value}: {error}")))?
-        .timestamp_millis();
+        .as_millisecond();
     u64::try_from(millis).map_err(|_| AppError::Internal("negative stored timestamp".to_owned()))
 }
 
