@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use clap::Parser as _;
 use clap::error::ErrorKind;
-use rs_tickets::cli::{Cli, Command, StoreCommand, SyncCommand};
+use rs_tickets::cli::{Cli, Command, ImportCommand, StoreCommand, SyncCommand};
 use rs_tickets::commands;
 use rs_tickets::error::{AppError, AppResult};
 use rs_tickets::i18n::Lang;
@@ -60,6 +60,11 @@ fn requested_output() -> (bool, Lang) {
 }
 
 fn execute(mut cli: Cli) -> AppResult<ExitCode> {
+    if let Command::Import(arguments) = &cli.command
+        && let ImportCommand::Formats { format } = &arguments.command
+    {
+        return print(&commands::import_formats(format.as_deref(), cli.json, cli.lang)?);
+    }
     if let Command::Store(arguments) = &cli.command {
         let output = match &arguments.command {
             StoreCommand::Init { name, from, remote } => {

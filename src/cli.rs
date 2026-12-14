@@ -508,6 +508,11 @@ pub struct ImportArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ImportCommand {
+    /// Describe supported external issue-file formats.
+    Formats {
+        /// Format to describe: csv, json, jsonl, toml, yaml, or yml.
+        format: Option<String>,
+    },
     File(FileImportArgs),
     Jira(JiraImportArgs),
     Verify(JiraVerifyArgs),

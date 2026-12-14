@@ -731,6 +731,64 @@ project = "MYTASK"
     }
 }
 
+#[test]
+fn human_import_errors_sanitize_control_characters_but_json_preserves_values() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let csv = temp.path().join("control.csv");
+    let json_input = temp.path().join("control.json");
+    create_project(&db, "MYTASK");
+
+    let hostile_field = "bad\u{1b}[31m\u{85}field";
+    std::fs::write(&csv, format!("summary,project,{hostile_field}\nBad,MYTASK,value\n")).unwrap();
+    let human = human_error(&run_human(&db, "en", &["import", "file", csv.to_str().unwrap()]));
+    assert!(!human.as_bytes().contains(&0x1b));
+    assert!(!human.contains('\u{85}'));
+    assert!(human.contains(r"bad\u{1b}[31m\u{85}field"), "{human:?}");
+
+    let csv_json = run(&db, &["import", "file", csv.to_str().unwrap()]);
+    let csv_json_text = String::from_utf8(csv_json.stderr.clone()).unwrap();
+    assert!(csv_json_text.contains(r"bad\u001b[31m"));
+    let csv_error = error_json(&csv_json, 1);
+    assert_eq!(csv_error["details"]["problems"][0]["field"], hostile_field);
+
+    let hostile_ref = "root\u{1b}[31m\nx";
+    std::fs::write(
+        &json_input,
+        serde_json::json!([
+            {"summary": "One", "project": "MYTASK", "ref": hostile_ref},
+            {"summary": "Two", "project": "MYTASK", "ref": hostile_ref}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let human = human_error(&run_human(&db, "ja", &["import", "file", json_input.to_str().unwrap()]));
+    assert!(!human.as_bytes().contains(&0x1b));
+    assert!(human.contains(r"duplicate ref root\u{1b}[31m\u{a}x"), "{human:?}");
+
+    let json_output = run(&db, &["import", "file", json_input.to_str().unwrap()]);
+    let json_text = String::from_utf8(json_output.stderr.clone()).unwrap();
+    assert!(json_text.contains(r"root\u001b[31m\nx"));
+    let error = error_json(&json_output, 1);
+    assert_eq!(error["details"]["problems"][0]["message"], format!("duplicate ref {hostile_ref}"));
+}
+
+#[test]
+fn named_import_problem_positions_are_sanitized_for_human_output() {
+    let rendered = rs_tickets::i18n::import_problems(
+        rs_tickets::i18n::Lang::En,
+        &[rs_tickets::import::record::ImportProblem {
+            position: rs_tickets::import::record::Position::Named("in\u{1b}put\nname".to_owned()),
+            field: "field".to_owned(),
+            message: "message".to_owned(),
+        }],
+    );
+    assert_eq!(
+        rendered,
+        concat!("import data has 1 problem(s)\n", r"in\u{1b}put\u{a}name, field field: message")
+    );
+}
+
 fn human_error(output: &std::process::Output) -> String {
     assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(output.stdout.is_empty());

@@ -69,6 +69,31 @@ pub struct QueryLabels {
     pub due_open: &'static str,
 }
 
+pub struct ImportFormatsLabels {
+    pub list_heading: &'static str,
+    pub format_heading: &'static str,
+    pub name: &'static str,
+    pub extensions: &'static str,
+    pub defaults: &'static str,
+    pub yes: &'static str,
+    pub no: &'static str,
+    pub defaults_yes: &'static str,
+    pub defaults_no: &'static str,
+    pub defaults_no_detail: &'static str,
+    pub details_hint: &'static str,
+    pub fields: &'static str,
+    pub field_name: &'static str,
+    pub field_type: &'static str,
+    pub required: &'static str,
+    pub description: &'static str,
+    pub default_keys: &'static str,
+    pub no_defaults: &'static str,
+    pub precedence: &'static str,
+    pub precedence_value: &'static str,
+    pub notes: &'static str,
+    pub example: &'static str,
+}
+
 pub struct TuiLabels {
     pub title: &'static str,
     pub query: &'static str,
@@ -1308,6 +1333,114 @@ pub fn jira_imported(lang: Lang, count: u64) -> String {
     }
 }
 
+pub fn import_formats_labels(lang: Lang) -> ImportFormatsLabels {
+    match lang {
+        Lang::En => ImportFormatsLabels {
+            list_heading: "Import formats:",
+            format_heading: "Import format",
+            name: "Name",
+            extensions: "Extensions",
+            defaults: "File defaults",
+            yes: "yes",
+            no: "no",
+            defaults_yes: "yes",
+            defaults_no: "no",
+            defaults_no_detail: "no",
+            details_hint: "Run rs-tickets import formats <FORMAT> for details.",
+            fields: "Fields:",
+            field_name: "Name",
+            field_type: "Type",
+            required: "Required",
+            description: "Description",
+            default_keys: "File defaults keys",
+            no_defaults: "This format cannot contain defaults; use command arguments.",
+            precedence: "Default precedence",
+            precedence_value: "Record → file defaults → command arguments",
+            notes: "Format notes",
+            example: "Example:",
+        },
+        Lang::Ja => ImportFormatsLabels {
+            list_heading: "取り込み形式：",
+            format_heading: "取り込み形式",
+            name: "名前",
+            extensions: "拡張子",
+            defaults: "defaults",
+            yes: "はい",
+            no: "いいえ",
+            defaults_yes: "使える",
+            defaults_no: "使えない",
+            defaults_no_detail: "使えない（引数を使う）",
+            details_hint: "詳細は rs-tickets import formats <FORMAT> で表示します．",
+            fields: "フィールド：",
+            field_name: "名前",
+            field_type: "型",
+            required: "必須",
+            description: "説明",
+            default_keys: "defaults のキー",
+            no_defaults: "この形式は defaults を持てません．コマンド引数を使います．",
+            precedence: "既定値の優先順位",
+            precedence_value: "レコード → ファイルの defaults → コマンド引数",
+            notes: "形式の注意",
+            example: "例：",
+        },
+    }
+}
+
+pub fn import_field_description(lang: Lang, name: &str) -> Option<&'static str> {
+    match (lang, name) {
+        (Lang::En, "summary") => Some("Issue summary"),
+        (Lang::En, "type") => Some("Issue type; aliases are accepted"),
+        (Lang::En, "project") => Some("Project key"),
+        (Lang::En, "parent") => Some("Existing issue key to use as the parent"),
+        (Lang::En, "ref") => Some("Name used to refer to this record within the file"),
+        (Lang::En, "parent_ref") => Some("Parent record's ref within the same file"),
+        (Lang::En, "priority") => Some("Priority name configured for the project"),
+        (Lang::En, "start") => Some("Start date in YYYY-MM-DD form"),
+        (Lang::En, "due") => Some("Due date in YYYY-MM-DD form"),
+        (Lang::En, "points") => Some("Numeric story-point estimate"),
+        (Lang::En, "labels") => Some("Issue labels"),
+        (Lang::En, "description") => Some("Markdown description"),
+        (Lang::Ja, "summary") => Some("題"),
+        (Lang::Ja, "type") => Some("種類．タスクなどの別名も受け付けます"),
+        (Lang::Ja, "project") => Some("プロジェクトキー"),
+        (Lang::Ja, "parent") => Some("親にする既存の課題キー"),
+        (Lang::Ja, "ref") => Some("ファイル内でこのレコードを参照する名前"),
+        (Lang::Ja, "parent_ref") => Some("同じファイル内にある親レコードの ref"),
+        (Lang::Ja, "priority") => Some("プロジェクトに設定された優先度の名前"),
+        (Lang::Ja, "start") => Some("YYYY-MM-DD 形式の開始日"),
+        (Lang::Ja, "due") => Some("YYYY-MM-DD 形式の期限"),
+        (Lang::Ja, "points") => Some("数値の見積もり"),
+        (Lang::Ja, "labels") => Some("ラベルの列"),
+        (Lang::Ja, "description") => Some("Markdown の説明"),
+        _ => None,
+    }
+}
+
+pub fn import_format_note(lang: Lang, name: &str) -> Option<&'static str> {
+    match (lang, name) {
+        (Lang::En, "csv") => {
+            Some("The first row is a header. Separate labels within one cell with ; and use CSV quoting for description line breaks.")
+        }
+        (Lang::En, "json") => Some("Use an array of records or an object with defaults and issues; labels are arrays of strings."),
+        (Lang::En, "jsonl") => Some("Write one record per line; blank lines are ignored and labels are arrays of strings."),
+        (Lang::En, "toml") => Some("Use [defaults] and [[issue]]; TOML date values and quoted date strings are both accepted."),
+        (Lang::En, "yaml") => Some("Use a record sequence or a mapping with defaults and issues; YAML dates are strings."),
+        (Lang::Ja, "csv") => Some("1 行目を見出しにします．1 つのセル内のラベルは ; で区切り，説明の改行には CSV の引用符を使います．"),
+        (Lang::Ja, "json") => Some("レコードの配列，または defaults と issues を持つオブジェクトを使います．labels は文字列の配列です．"),
+        (Lang::Ja, "jsonl") => Some("1 行に 1 レコードを書きます．空行は読み飛ばし，labels は文字列の配列にします．"),
+        (Lang::Ja, "toml") => Some("[defaults] と [[issue]] を使います．TOML の日付型と引用した日付文字列の両方を受け付けます．"),
+        (Lang::Ja, "yaml") => Some("レコードの列，または defaults と issues を持つ対応表を使います．YAML の日付は文字列です．"),
+        _ => None,
+    }
+}
+
+pub fn unsupported_import_format(lang: Lang, requested: &str) -> String {
+    match lang {
+        Lang::En => format!("unsupported import format {requested}; supported formats: csv, json, jsonl, toml, yaml"),
+        Lang::Ja => format!("未対応の取り込み形式です: {requested}．使用できる形式: csv，json，jsonl，toml，yaml"),
+    }
+}
+
 pub fn import_invalid(lang: Lang, count: usize) -> String {
     match lang {
         Lang::En => format!("import data has {count} problem(s)"),
@@ -1326,12 +1459,15 @@ pub fn import_problems(lang: Lang, problems: &[crate::import::record::ImportProb
             (Position::Index(index), _) => format!("issue #{}", index + 1),
             (Position::Named(name), _) => name.clone(),
         };
+        let position = crate::output::sanitize_terminal(&position);
+        let field = crate::output::sanitize_terminal(&problem.field);
+        let message = crate::output::sanitize_terminal(&problem.message);
         if problem.field.is_empty() {
-            format!("{position}: {}", problem.message)
+            format!("{position}: {message}")
         } else {
             match lang {
-                Lang::En => format!("{position}, field {}: {}", problem.field, problem.message),
-                Lang::Ja => format!("{position}，フィールド {}: {}", problem.field, problem.message),
+                Lang::En => format!("{position}, field {field}: {message}"),
+                Lang::Ja => format!("{position}，フィールド {field}: {message}"),
             }
         }
     }));

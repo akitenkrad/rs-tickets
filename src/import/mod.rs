@@ -1,6 +1,7 @@
 //! External issue-file parsing and the format-independent import model.
 
 pub mod csv;
+pub mod formats;
 pub mod json;
 pub mod record;
 pub mod toml;

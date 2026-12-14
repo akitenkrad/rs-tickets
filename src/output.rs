@@ -15,6 +15,20 @@ pub fn json_line<T: Serialize>(value: &T) -> AppResult<String> {
     Ok(serde_json::to_string(value)?)
 }
 
+/// Makes terminal control characters visible without changing ordinary Unicode text.
+pub fn sanitize_terminal(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(|character| {
+            if matches!(character, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}') {
+                character.escape_unicode().collect::<Vec<_>>()
+            } else {
+                vec![character]
+            }
+        })
+        .collect()
+}
+
 pub fn issue(issue: &IssueView, lang: Lang) -> AppResult<String> {
     let labels = i18n::issue_labels(lang);
     let mut lines = vec![format!("{}  {}", issue.key, issue.summary)];

@@ -15,6 +15,7 @@ mod human_output;
 mod import_convert;
 mod import_fields;
 mod import_file;
+mod import_formats;
 mod import_idempotent;
 mod import_since;
 mod json_contract;

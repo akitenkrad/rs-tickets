@@ -522,6 +522,7 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
             }
         }
         Command::Import(arguments) => match arguments.command {
+            ImportCommand::Formats { .. } => Err(AppError::Internal("import formats must be run by the terminal entry point".to_owned())),
             ImportCommand::File(arguments) => {
                 let format = crate::import::select_format(&arguments.path, arguments.format.as_deref())?;
                 let parsed = crate::import::read(&arguments.path, format)?;
@@ -1153,6 +1154,10 @@ pub fn not_a_ledger(command: &str) -> AppError {
     ))
 }
 
+pub fn import_formats(format: Option<&str>, json: bool, lang: Lang) -> AppResult<String> {
+    crate::import::formats::render(format, json, lang)
+}
+
 /// Returns whether a successful command may have changed database state.
 /// Whether the command creates an issue or a sprint: it then fetches first (05 §6.1).
 pub fn creates_numbered_entity(command: &Command) -> bool {
@@ -1182,6 +1187,7 @@ pub fn writes_database(command: &Command) -> bool {
             RecurCommand::List { .. } | RecurCommand::Show { .. } | RecurCommand::Remove { yes: false, .. } | RecurCommand::Run { dry_run: true, .. }
         ),
         Command::Import(arguments) => match &arguments.command {
+            ImportCommand::Formats { .. } => false,
             ImportCommand::File(arguments) => !arguments.dry_run,
             ImportCommand::Jira(arguments) => arguments.phase != "convert" || !arguments.dry_run,
             ImportCommand::Verify(_) => false,
