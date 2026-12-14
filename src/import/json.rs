@@ -8,8 +8,11 @@ use super::record::{ImportProblem, LocatedRecord, ParsedFile, Position, RawRecor
 pub fn parse(text: &str, format: Format) -> AppResult<ParsedFile> {
     let mut problems = Vec::new();
     let mut parsed = match format {
+        Format::Csv => unreachable!("CSV is parsed by the CSV parser"),
         Format::Json => parse_json(text, &mut problems),
         Format::Jsonl => parse_jsonl(text, &mut problems),
+        Format::Toml => unreachable!("TOML is parsed by the TOML parser"),
+        Format::Yaml => unreachable!("YAML is parsed by the YAML parser"),
     };
     parsed.problems = problems;
     Ok(parsed)
@@ -23,6 +26,10 @@ fn parse_json(text: &str, problems: &mut Vec<ImportProblem>) -> ParsedFile {
             return ParsedFile::default();
         }
     };
+    parse_value(value, problems)
+}
+
+pub(crate) fn parse_value(value: Value, problems: &mut Vec<ImportProblem>) -> ParsedFile {
     match value {
         Value::Array(issues) => ParsedFile {
             records: parse_records(issues, false, problems),
@@ -75,7 +82,7 @@ fn parse_jsonl(text: &str, problems: &mut Vec<ImportProblem>) -> ParsedFile {
         if line.trim().is_empty() {
             continue;
         }
-        let position = Position::Index(offset + 1);
+        let position = Position::Line(offset + 1);
         match serde_json::from_str::<Value>(line) {
             Ok(Value::Object(values)) => records.push(LocatedRecord {
                 position: position.clone(),
@@ -111,7 +118,7 @@ fn parse_records(values: Vec<Value>, jsonl: bool, problems: &mut Vec<ImportProbl
         .collect()
 }
 
-fn parse_record(values: &Map<String, Value>, position: Position, problems: &mut Vec<ImportProblem>) -> RawRecord {
+pub(crate) fn parse_record(values: &Map<String, Value>, position: Position, problems: &mut Vec<ImportProblem>) -> RawRecord {
     let common = parse_values(values, position.clone(), false, problems);
     RawRecord {
         summary: string(values, "summary", &position, problems),
@@ -121,7 +128,7 @@ fn parse_record(values: &Map<String, Value>, position: Position, problems: &mut 
     }
 }
 
-fn parse_values(values: &Map<String, Value>, position: Position, defaults: bool, problems: &mut Vec<ImportProblem>) -> RawValues {
+pub(crate) fn parse_values(values: &Map<String, Value>, position: Position, defaults: bool, problems: &mut Vec<ImportProblem>) -> RawValues {
     for name in values.keys() {
         match field_definition(name) {
             None => problem(problems, position.clone(), name, "unknown field"),
@@ -187,7 +194,7 @@ fn strings(values: &Map<String, Value>, field: &str, position: &Position, proble
     }
 }
 
-fn problem(problems: &mut Vec<ImportProblem>, position: Position, field: impl Into<String>, message: impl Into<String>) {
+pub(crate) fn problem(problems: &mut Vec<ImportProblem>, position: Position, field: impl Into<String>, message: impl Into<String>) {
     problems.push(ImportProblem {
         position,
         field: field.into(),

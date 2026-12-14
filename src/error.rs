@@ -85,6 +85,9 @@ impl AppError {
         if json_output && let Self::Report(report) = self {
             return report.to_string();
         }
+        if !json_output && let Self::ImportProblems(problems) = self {
+            return i18n::import_problems(lang, problems);
+        }
         let message = self.localized_message(lang);
         if !json_output {
             return message;

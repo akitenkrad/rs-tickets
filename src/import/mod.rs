@@ -1,7 +1,10 @@
 //! External issue-file parsing and the format-independent import model.
 
+pub mod csv;
 pub mod json;
 pub mod record;
+pub mod toml;
+pub mod yaml;
 
 use std::io::Read as _;
 use std::path::Path;
@@ -13,15 +16,21 @@ pub use record::{CommandDefaults, ImportFileReport};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
+    Csv,
     Json,
     Jsonl,
+    Toml,
+    Yaml,
 }
 
 impl Format {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Csv => "csv",
             Self::Json => "json",
             Self::Jsonl => "jsonl",
+            Self::Toml => "toml",
+            Self::Yaml => "yaml",
         }
     }
 }
@@ -29,10 +38,13 @@ impl Format {
 pub fn select_format(path: &Path, requested: Option<&str>) -> AppResult<Format> {
     if let Some(requested) = requested {
         return match requested.to_ascii_lowercase().as_str() {
+            "csv" => Ok(Format::Csv),
             "json" => Ok(Format::Json),
             "jsonl" => Ok(Format::Jsonl),
+            "toml" => Ok(Format::Toml),
+            "yaml" | "yml" => Ok(Format::Yaml),
             other => Err(AppError::Invalid(format!(
-                "unsupported import format {other}; supported formats: json, jsonl"
+                "unsupported import format {other}; supported formats: csv, json, jsonl, toml, yaml"
             ))),
         };
     }
@@ -42,20 +54,41 @@ pub fn select_format(path: &Path, requested: Option<&str>) -> AppResult<Format> 
         ));
     }
     match path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase) {
+        Some(extension) if extension == "csv" => Ok(Format::Csv),
         Some(extension) if extension == "json" => Ok(Format::Json),
         Some(extension) if extension == "jsonl" => Ok(Format::Jsonl),
+        Some(extension) if extension == "toml" => Ok(Format::Toml),
+        Some(extension) if extension == "yaml" || extension == "yml" => Ok(Format::Yaml),
         _ => Err(AppError::Invalid(
-            "cannot determine import format from the file extension; pass --format json or --format jsonl".to_owned(),
+            "cannot determine import format from the file extension; pass --format csv, json, jsonl, toml, or yaml".to_owned(),
         )),
     }
 }
 
 pub fn read(path: &Path, format: Format) -> AppResult<ParsedFile> {
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     if path == Path::new("-") {
-        std::io::stdin().read_to_string(&mut text)?;
+        std::io::stdin().read_to_end(&mut bytes)?;
     } else {
-        text = std::fs::read_to_string(path)?;
+        bytes = std::fs::read(path)?;
     }
-    json::parse(&text, format)
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text.strip_prefix('\u{feff}').unwrap_or(text),
+        Err(error) => {
+            return Ok(ParsedFile {
+                problems: vec![record::ImportProblem {
+                    position: record::Position::Named("input".to_owned()),
+                    field: String::new(),
+                    message: format!("input is not valid UTF-8: {error}"),
+                }],
+                ..ParsedFile::default()
+            });
+        }
+    };
+    match format {
+        Format::Csv => csv::parse(text),
+        Format::Json | Format::Jsonl => json::parse(text, format),
+        Format::Toml => toml::parse(text),
+        Format::Yaml => yaml::parse(text),
+    }
 }

@@ -229,14 +229,14 @@ fn init_lays_out_a_ledger_and_writes_verify() {
     assert!(root.join("local").join("tickets.db").is_file());
     assert_eq!(fs::read_to_string(root.join(".gitattributes")).unwrap(), "* -text\n");
     assert_eq!(fs::read_to_string(root.join(".gitignore")).unwrap(), "local/\n");
-    let ledger = fs::read_to_string(root.join("ledger.toml")).unwrap().parse::<toml::Value>().unwrap();
+    let ledger = fs::read_to_string(root.join("ledger.toml")).unwrap().parse::<toml::Table>().unwrap();
     assert_eq!(ledger["name"].as_str(), Some("personal"));
     assert_eq!(ledger["format"].as_integer(), Some(1));
     assert_eq!(ledger["ledger_id"].as_str(), report["ledger_id"].as_str());
     assert!(!root.join("local").join("replica.toml").exists());
     let stores = fs::read_to_string(env.data().join("stores.toml"))
         .unwrap()
-        .parse::<toml::Value>()
+        .parse::<toml::Table>()
         .unwrap();
     assert_eq!(stores["stores"]["personal"]["path"].as_str().map(PathBuf::from), Some(root.clone()));
 
@@ -476,7 +476,7 @@ fn a_database_of_another_ledger_is_refused() {
     write_some(&env, "personal");
     let file = env.ledger("personal").join("ledger.toml");
     let text = fs::read_to_string(&file).unwrap();
-    let id = text.parse::<toml::Value>().unwrap()["ledger_id"].as_str().unwrap().to_owned();
+    let id = text.parse::<toml::Table>().unwrap()["ledger_id"].as_str().unwrap().to_owned();
     fs::write(&file, text.replace(&id, "01M9ZZZZZZZZZZZZZZZZZZZZZZ")).unwrap();
     let message = failure(&env.on("personal", &["list", "--jql", "project = DEMO"]));
     assert!(message.contains("ledger"), "{message}");

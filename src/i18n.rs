@@ -1315,6 +1315,29 @@ pub fn import_invalid(lang: Lang, count: usize) -> String {
     }
 }
 
+pub fn import_problems(lang: Lang, problems: &[crate::import::record::ImportProblem]) -> String {
+    use crate::import::record::Position;
+
+    let mut lines = vec![import_invalid(lang, problems.len())];
+    lines.extend(problems.iter().map(|problem| {
+        let position = match (&problem.position, lang) {
+            (Position::Line(line), Lang::En) => format!("line {line}"),
+            (Position::Line(line), Lang::Ja) => format!("{line} 行目"),
+            (Position::Index(index), _) => format!("issue #{}", index + 1),
+            (Position::Named(name), _) => name.clone(),
+        };
+        if problem.field.is_empty() {
+            format!("{position}: {}", problem.message)
+        } else {
+            match lang {
+                Lang::En => format!("{position}, field {}: {}", problem.field, problem.message),
+                Lang::Ja => format!("{position}，フィールド {}: {}", problem.field, problem.message),
+            }
+        }
+    }));
+    lines.join("\n")
+}
+
 pub fn import_file_completed(lang: Lang, created: &[crate::import::record::ImportedIssue], dry_run: bool) -> String {
     let mut lines = created.iter().map(|issue| issue.key.clone()).collect::<Vec<_>>();
     lines.push(match (lang, dry_run) {

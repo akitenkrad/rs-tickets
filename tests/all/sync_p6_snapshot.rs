@@ -158,7 +158,7 @@ fn config_sets_reads_and_removes_the_snapshot_path_of_a_ledger_and_of_a_single_f
     let local = machine.ledger("work").join("local").join("config.toml");
     assert_eq!(Path::new(set["file"].as_str().unwrap()), local);
     let written = fs::read_to_string(&local).unwrap();
-    let document = written.parse::<toml::Value>().unwrap();
+    let document = written.parse::<toml::Table>().unwrap();
     assert_eq!(document["snapshot"]["path"].as_str(), Some(target_text.as_str()), "{written}");
     assert!(!machine.ledger("personal").join("local").join("config.toml").exists());
 

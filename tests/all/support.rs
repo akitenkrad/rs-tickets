@@ -64,7 +64,7 @@ pub fn toml_string(value: &str) -> String {
 #[test]
 fn toml_string_round_trips_a_windows_path() {
     let path = r"C:\Users\runneradmin\AppData\Local\Temp\rs-tickets";
-    let document = format!("path = {}\n", toml_string(path)).parse::<toml::Value>().unwrap();
+    let document = format!("path = {}\n", toml_string(path)).parse::<toml::Table>().unwrap();
     assert_eq!(document["path"].as_str(), Some(path));
 }
 

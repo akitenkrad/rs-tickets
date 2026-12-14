@@ -107,6 +107,7 @@ impl FieldKind {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Position {
+    Line(usize),
     Index(usize),
     Named(String),
 }

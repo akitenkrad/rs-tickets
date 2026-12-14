@@ -67,7 +67,15 @@ fn standard_input_requires_supported_explicit_format() {
     assert_eq!(missing["code"], "invalid");
     assert!(missing["message"].as_str().unwrap().contains("--format"));
 
-    let unsupported = error_json(&run_with_stdin(&db, &["import", "file", "-", "--format", "csv", "--dry-run"], input), 1);
+    let csv_report = json(&run_with_stdin(
+        &db,
+        &["import", "file", "-", "--format", "csv", "--dry-run"],
+        "summary,project\nFrom CSV stdin,MYTASK\n",
+    ));
+    assert_eq!(csv_report["format"], "csv");
+    assert_eq!(csv_report["created"][0]["summary"], "From CSV stdin");
+
+    let unsupported = error_json(&run_with_stdin(&db, &["import", "file", "-", "--format", "xml", "--dry-run"], input), 1);
     assert_eq!(unsupported["code"], "invalid");
     assert!(unsupported["message"].as_str().unwrap().contains("unsupported"));
 }
@@ -606,4 +614,489 @@ fn priority_problem_is_reported_even_when_type_is_invalid() {
         .map(|problem| problem["field"].as_str().unwrap())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(fields, std::collections::BTreeSet::from(["type", "priority"]));
+}
+
+#[test]
+fn human_import_errors_list_every_csv_line_problem_in_english_and_japanese() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let input = temp.path().join("bad.csv");
+    create_project(&db, "MYTASK");
+    std::fs::write(&input, "summary,project,points,typo\nGood,MYTASK,1,x\nBad,MYTASK,many,x\n").unwrap();
+
+    for (lang, summary, line_one, line_three) in [
+        (
+            "en",
+            "import data has 2 problem(s)",
+            "line 1, field typo: unknown field",
+            "line 3, field points: must be a number",
+        ),
+        (
+            "ja",
+            "取り込みデータに 2 件の問題があります",
+            "1 行目，フィールド typo: unknown field",
+            "3 行目，フィールド points: must be a number",
+        ),
+    ] {
+        let error = human_error(&run_human(&db, lang, &["import", "file", input.to_str().unwrap()]));
+        assert_eq!(error.lines().collect::<Vec<_>>(), [summary, line_one, line_three]);
+    }
+
+    let json_error = error_json(&run(&db, &["import", "file", input.to_str().unwrap()]), 1);
+    assert_eq!(json_error["message"], "import data has 2 problem(s)");
+    assert_eq!(json_error["details"]["problems"][0]["position"], 1);
+    assert_eq!(json_error["details"]["problems"][1]["position"], 3);
+}
+
+#[test]
+fn human_import_errors_render_toml_indexes_as_one_based_issue_numbers() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let input = temp.path().join("bad.toml");
+    create_project(&db, "MYTASK");
+    std::fs::write(
+        &input,
+        r#"[[issue]]
+summary = 123
+project = "MYTASK"
+
+[[issue]]
+summary = "Bad points"
+project = "MYTASK"
+points = "many"
+"#,
+    )
+    .unwrap();
+
+    for (lang, summary, issue_one, issue_two) in [
+        (
+            "en",
+            "import data has 2 problem(s)",
+            "issue #1, field summary: must be a string",
+            "issue #2, field points: must be a number",
+        ),
+        (
+            "ja",
+            "取り込みデータに 2 件の問題があります",
+            "issue #1，フィールド summary: must be a string",
+            "issue #2，フィールド points: must be a number",
+        ),
+    ] {
+        let error = human_error(&run_human(&db, lang, &["import", "file", input.to_str().unwrap()]));
+        assert_eq!(error.lines().collect::<Vec<_>>(), [summary, issue_one, issue_two]);
+    }
+
+    let json_error = error_json(&run(&db, &["import", "file", input.to_str().unwrap()]), 1);
+    assert_eq!(json_error["message"], "import data has 2 problem(s)");
+    assert_eq!(json_error["details"]["problems"][0]["position"], 0);
+    assert_eq!(json_error["details"]["problems"][1]["position"], 1);
+}
+
+#[test]
+fn human_import_errors_keep_named_input_and_defaults_positions() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let input = temp.path().join("named.toml");
+    create_project(&db, "MYTASK");
+    std::fs::write(
+        &input,
+        r#"unexpected = true
+
+[defaults]
+ref = "not allowed"
+
+[[issue]]
+summary = "Valid record"
+project = "MYTASK"
+"#,
+    )
+    .unwrap();
+
+    for (lang, summary, input_line, defaults_line) in [
+        (
+            "en",
+            "import data has 2 problem(s)",
+            "input, field unexpected: unknown field",
+            "defaults, field ref: field is not allowed in defaults",
+        ),
+        (
+            "ja",
+            "取り込みデータに 2 件の問題があります",
+            "input，フィールド unexpected: unknown field",
+            "defaults，フィールド ref: field is not allowed in defaults",
+        ),
+    ] {
+        let error = human_error(&run_human(&db, lang, &["import", "file", input.to_str().unwrap()]));
+        assert_eq!(error.lines().collect::<Vec<_>>(), [summary, input_line, defaults_line]);
+    }
+}
+
+fn human_error(output: &std::process::Output) -> String {
+    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stdout.is_empty());
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+#[test]
+fn five_file_formats_create_the_same_issue_set() {
+    let temp = TempDir::new().unwrap();
+    let inputs = [
+        (
+            "json",
+            r#"{"defaults":{"project":"MYTASK"},"issues":[{"summary":"Parent","type":"Epic","ref":"root","start":"2026-12-10","due":"2026-12-31","points":8,"labels":["paper","figure"],"description":"Line one\nLine two"},{"summary":"Child","type":"Task","parent_ref":"root","start":"2026-12-11","due":"2026-12-20","points":3,"labels":["draft"],"description":"Child text"}]}"#,
+        ),
+        (
+            "jsonl",
+            r#"{"summary":"Parent","type":"Epic","ref":"root","start":"2026-12-10","due":"2026-12-31","points":8,"labels":["paper","figure"],"description":"Line one\nLine two"}
+{"summary":"Child","type":"Task","parent_ref":"root","start":"2026-12-11","due":"2026-12-20","points":3,"labels":["draft"],"description":"Child text"}"#,
+        ),
+        (
+            "csv",
+            "summary,type,ref,parent_ref,start,due,points,labels,description\nParent,Epic,root,,2026-12-10,2026-12-31,8,paper;figure,\"Line one\nLine two\"\nChild,Task,,root,2026-12-11,2026-12-20,3,draft,Child text\n",
+        ),
+        (
+            "toml",
+            r#"[defaults]
+project = "MYTASK"
+
+[[issue]]
+summary = "Parent"
+type = "Epic"
+ref = "root"
+start = 2026-12-10
+due = "2026-12-31"
+points = 8
+labels = ["paper", "figure"]
+description = "Line one\nLine two"
+
+[[issue]]
+summary = "Child"
+type = "Task"
+parent_ref = "root"
+start = "2026-12-11"
+due = 2026-12-20
+points = 3.0
+labels = ["draft"]
+description = "Child text"
+"#,
+        ),
+        (
+            "yaml",
+            r#"defaults:
+  project: MYTASK
+issues:
+  - summary: Parent
+    type: Epic
+    ref: root
+    start: 2026-12-10
+    due: 2026-12-31
+    points: 8
+    labels: [paper, figure]
+    description: |-
+      Line one
+      Line two
+  - summary: Child
+    type: Task
+    parent_ref: root
+    start: 2026-12-11
+    due: 2026-12-20
+    points: 3.0
+    labels: [draft]
+    description: Child text
+"#,
+        ),
+    ];
+
+    let mut expected = None;
+    for (index, (extension, contents)) in inputs.iter().enumerate() {
+        let db = temp.path().join(format!("format-{index}.db"));
+        let input = temp.path().join(format!("issues.{extension}"));
+        create_project(&db, "MYTASK");
+        std::fs::write(&input, contents).unwrap();
+        let report = json(&run(&db, &["import", "file", input.to_str().unwrap(), "--project", "MYTASK"]));
+        let actual = imported_issue_projection(&db, &report);
+        if let Some(expected) = &expected {
+            assert_eq!(&actual, expected, "format {extension}");
+        } else {
+            expected = Some(actual);
+        }
+    }
+}
+
+fn imported_issue_projection(db: &std::path::Path, report: &serde_json::Value) -> Vec<serde_json::Value> {
+    report["created"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|created| {
+            let issue = json(&run(db, &["show", created["key"].as_str().unwrap()]));
+            serde_json::json!({
+                "key": issue["key"],
+                "summary": issue["summary"],
+                "type": issue["type"],
+                "parent": issue["parent"],
+                "start": issue["start"],
+                "due": issue["due"],
+                "labels": issue["labels"],
+                "points": issue["story_points"],
+                "description": issue["description"],
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn csv_handles_bom_defaults_labels_and_physical_record_lines() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let valid = temp.path().join("valid.CSV");
+    let invalid = temp.path().join("invalid.csv");
+    create_project(&db, "MYTASK");
+    std::fs::write(
+        &valid,
+        "\u{feff}summary,type,due,labels,description\nCSV task,,2026-12-20,\" paper ; ;figure \" ,\"first\nsecond\"\n",
+    )
+    .unwrap();
+    let report = json(&run(
+        &db,
+        &["import", "file", valid.to_str().unwrap(), "--project", "MYTASK", "--default-type", "Bug"],
+    ));
+    let issue = json(&run(&db, &["show", report["created"][0]["key"].as_str().unwrap()]));
+    assert_eq!(issue["type"], "Bug");
+    assert_eq!(issue["labels"], serde_json::json!(["figure", "paper"]));
+    assert_eq!(issue["description"], "first\nsecond");
+
+    std::fs::write(
+        &invalid,
+        "summary,project,points\n\"multi\nline\",MYTASK,1\nBad points,MYTASK,many\nToo,few\n",
+    )
+    .unwrap();
+    let error = error_json(&run(&db, &["import", "file", invalid.to_str().unwrap()]), 1);
+    let problems = error["details"]["problems"].as_array().unwrap();
+    assert!(problems.iter().any(|problem| problem["position"] == 4 && problem["field"] == "points"));
+    assert!(problems.iter().any(|problem| problem["position"] == 5 && problem["field"] == ""));
+    assert_eq!(imported_count(&db), 1);
+}
+
+#[test]
+fn csv_rejects_unknown_and_duplicate_headers_at_line_one_without_writes() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let input = temp.path().join("headers.csv");
+    create_project(&db, "MYTASK");
+    std::fs::write(&input, "summary, summary,defaults\nOne,Two,MYTASK\n").unwrap();
+
+    let error = error_json(&run(&db, &["import", "file", input.to_str().unwrap(), "--project", "MYTASK"]), 1);
+    let problems = error["details"]["problems"].as_array().unwrap();
+    assert!(
+        problems.iter().any(|problem| {
+            problem["position"] == 1 && problem["field"] == "summary" && problem["message"].as_str().unwrap().contains("duplicate")
+        })
+    );
+    assert!(problems.iter().any(|problem| problem["position"] == 1 && problem["field"] == "defaults"));
+    assert_eq!(imported_count(&db), 0);
+}
+
+#[test]
+fn toml_accepts_dates_and_rejects_datetimes_and_unknown_root_keys_atomically() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let valid = temp.path().join("valid.toml");
+    let invalid = temp.path().join("invalid.toml");
+    create_project(&db, "MYTASK");
+    std::fs::write(
+        &valid,
+        r#"[defaults]
+project = "MYTASK"
+start = 2026-12-15
+
+[[issue]]
+summary = "Bare date"
+due = 2026-12-31
+
+[[issue]]
+summary = "String date"
+due = "2026-12-20"
+"#,
+    )
+    .unwrap();
+    let report = json(&run(&db, &["import", "file", valid.to_str().unwrap()]));
+    assert_eq!(report["created"].as_array().unwrap().len(), 2);
+    for created in report["created"].as_array().unwrap() {
+        let issue = json(&run(&db, &["show", created["key"].as_str().unwrap()]));
+        assert_eq!(issue["start"], "2026-12-15");
+    }
+
+    std::fs::write(
+        &invalid,
+        r#"unexpected = true
+
+[[issue]]
+summary = "Timestamp"
+project = "MYTASK"
+due = 2026-12-31T10:00:00
+
+[[issue]]
+summary = 2026-12-01
+project = "MYTASK"
+labels = [2026-12-02]
+"#,
+    )
+    .unwrap();
+    let error = error_json(&run(&db, &["import", "file", invalid.to_str().unwrap()]), 1);
+    let problems = error["details"]["problems"].as_array().unwrap();
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem["position"] == "input" && problem["field"] == "unexpected")
+    );
+    assert!(problems.iter().any(|problem| problem["position"] == 0 && problem["field"] == "due"));
+    assert!(problems.iter().any(|problem| problem["position"] == 1 && problem["field"] == "summary"));
+    assert!(problems.iter().any(|problem| problem["position"] == 1 && problem["field"] == "labels"));
+    assert_eq!(imported_count(&db), 2);
+}
+
+#[test]
+fn toml_start_and_due_reject_every_time_bearing_value_with_date_guidance() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let input = temp.path().join("times.toml");
+    create_project(&db, "MYTASK");
+    std::fs::write(
+        &input,
+        r#"[[issue]]
+summary = "Local date-time"
+project = "MYTASK"
+due = 2026-12-31T10:00:00
+
+[[issue]]
+summary = "Local time"
+project = "MYTASK"
+start = 10:00:00
+
+[[issue]]
+summary = "Offset date-time"
+project = "MYTASK"
+due = 2026-12-31T10:00:00+09:00
+"#,
+    )
+    .unwrap();
+
+    let error = error_json(&run(&db, &["import", "file", input.to_str().unwrap()]), 1);
+    let problems = error["details"]["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 3);
+    for (index, field) in [(0, "due"), (1, "start"), (2, "due")] {
+        let problem = problems
+            .iter()
+            .find(|problem| problem["position"] == index && problem["field"] == field)
+            .unwrap();
+        assert_eq!(problem["message"], "TOML date-times and times are not supported; use a YYYY-MM-DD date");
+    }
+    assert_eq!(imported_count(&db), 0);
+}
+
+#[test]
+fn yaml_accepts_array_and_object_forms_and_rejects_bad_roots_documents_and_types() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    create_project(&db, "MYTASK");
+    let array = temp.path().join("array.yaml");
+    let object = temp.path().join("object.yml");
+    std::fs::write(&array, "- summary: Array form\n  project: MYTASK\n  due: 2026-12-31\n").unwrap();
+    std::fs::write(
+        &object,
+        "defaults:\n  project: MYTASK\n  labels: [yaml]\nissues:\n  - summary: Object form\n",
+    )
+    .unwrap();
+    json(&run(&db, &["import", "file", array.to_str().unwrap()]));
+    let object_report = json(&run(&db, &["import", "file", object.to_str().unwrap()]));
+    let object_issue = json(&run(&db, &["show", object_report["created"][0]["key"].as_str().unwrap()]));
+    assert_eq!(object_issue["labels"], serde_json::json!(["yaml"]));
+
+    let invalid_cases = [
+        ("unknown.yaml", "defaults: {project: MYTASK}\nissues: []\nextra: true\n", "extra"),
+        (
+            "multiple.yaml",
+            "- {summary: One, project: MYTASK}\n---\n- {summary: Two, project: MYTASK}\n",
+            "",
+        ),
+        ("type.yaml", "- {summary: 123, project: MYTASK}\n", "summary"),
+    ];
+    for (name, contents, field) in invalid_cases {
+        let input = temp.path().join(name);
+        std::fs::write(&input, contents).unwrap();
+        let error = error_json(&run(&db, &["import", "file", input.to_str().unwrap()]), 1);
+        assert!(
+            error["details"]["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|problem| problem["field"] == field)
+        );
+    }
+    assert_eq!(imported_count(&db), 2);
+}
+
+#[test]
+fn new_formats_are_selected_by_alias_case_insensitive_extension_and_stdin() {
+    let temp = TempDir::new().unwrap();
+    let formats = [
+        ("upper.CSV", "summary,project\nCSV,MYTASK\n", None),
+        ("upper.TOML", "[[issue]]\nsummary='TOML'\nproject='MYTASK'\n", None),
+        ("upper.YAML", "- {summary: YAML, project: MYTASK}\n", None),
+        ("upper.YML", "- {summary: YML extension, project: MYTASK}\n", None),
+        ("alias.data", "- {summary: YML, project: MYTASK}\n", Some("yml")),
+    ];
+    for (index, (name, contents, requested)) in formats.iter().enumerate() {
+        let db = temp.path().join(format!("selection-{index}.db"));
+        let input = temp.path().join(name);
+        create_project(&db, "MYTASK");
+        std::fs::write(&input, contents).unwrap();
+        let mut args = vec!["import", "file", input.to_str().unwrap(), "--dry-run"];
+        if let Some(requested) = requested {
+            args.extend(["--format", requested]);
+        }
+        let report = json(&run(&db, &args));
+        let extension = name.rsplit('.').next().unwrap();
+        let expected = if requested == &Some("yml") || extension.eq_ignore_ascii_case("yml") {
+            "yaml".to_owned()
+        } else {
+            extension.to_ascii_lowercase()
+        };
+        assert_eq!(report["format"], expected);
+    }
+
+    for (format, contents) in [
+        ("toml", "[[issue]]\nsummary='stdin TOML'\nproject='MYTASK'\n"),
+        ("yaml", "- {summary: stdin YAML, project: MYTASK}\n"),
+        ("yml", "- {summary: stdin YML, project: MYTASK}\n"),
+    ] {
+        let db = temp.path().join(format!("stdin-{format}.db"));
+        create_project(&db, "MYTASK");
+        let report = json(&run_with_stdin(&db, &["import", "file", "-", "--format", format, "--dry-run"], contents));
+        assert_eq!(report["format"], if format == "yml" { "yaml" } else { format });
+    }
+}
+
+#[test]
+fn invalid_utf8_is_an_input_problem_and_writes_nothing() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let input = temp.path().join("invalid.yaml");
+    create_project(&db, "MYTASK");
+    std::fs::write(&input, b"- summary: \xff\n  project: MYTASK\n").unwrap();
+
+    let error = error_json(&run(&db, &["import", "file", input.to_str().unwrap()]), 1);
+    assert!(
+        error["details"]["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| problem["position"] == "input")
+    );
+    assert_eq!(imported_count(&db), 0);
+}
+
+fn imported_count(db: &std::path::Path) -> usize {
+    json(&run(db, &["list", "--jql", "project = MYTASK"]))["issues"].as_array().unwrap().len()
 }

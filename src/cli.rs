@@ -516,6 +516,7 @@ pub enum ImportCommand {
 #[derive(Debug, Args)]
 pub struct FileImportArgs {
     pub path: PathBuf,
+    /// Input format: csv, json, jsonl, toml, yaml, or yml.
     #[arg(long)]
     pub format: Option<String>,
     #[arg(long)]
