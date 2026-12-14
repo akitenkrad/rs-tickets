@@ -46,6 +46,8 @@ CI（`.github/workflows/ci.yml`）は，整形と clippy を Linux で，テス�
 
 CI は push や pull request では動きません．`v*` タグの push で始まるリリースのワークフロー（`.github/workflows/release.yml`）の最初の段として走るほか，Actions タブから手で起動できます．リリースのワークフローは続いて，タグが `Cargo.toml` の版と一致するかを確かめ，Linux（x86_64，aarch64）・macOS（Apple シリコン，Intel）・Windows（x86_64）向けのバイナリをビルドし，SHA-256 の一覧とその版の CHANGELOG の節を添えて GitHub リリースとして公開します．push の前に，`cargo fmt --all -- --check`・clippy・テストを手元で走らせてください．
 
+リリースのタグを付ける前に，`Cargo.lock` の依存を確かめてください．`cargo audit`（`cargo install cargo-audit --locked` で入れます）が脆弱性も yanked の版も報告しないこと，`cargo update --dry-run` で互換性のある更新が出ていないかを見ます．公開するクレートには `Cargo.lock` が入るので，`cargo install rs-tickets --locked` はちょうどこの版でビルドされます．
+
 ## 要件の対応: 課題と CLI
 
 次のテストはすべて，一時 DB と固定した `RS_TICKETS_NOW` を使い，CLI を `--json` で起動します．

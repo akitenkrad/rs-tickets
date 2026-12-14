@@ -46,6 +46,8 @@ CI (`.github/workflows/ci.yml`) runs format and clippy on Linux, and the tests o
 
 CI does not run on pushes or pull requests. It runs as the first stage of the release workflow (`.github/workflows/release.yml`), which starts when a `v*` tag is pushed, and it can be started by hand from the Actions tab. The release workflow then checks that the tag matches the version in `Cargo.toml`, builds the binaries for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and Windows (x86_64), and publishes them with SHA-256 sums and the version's CHANGELOG section as a GitHub release. Run `cargo fmt --all -- --check`, clippy and the tests locally before pushing.
 
+Before tagging a release, check the dependencies in `Cargo.lock`: `cargo audit` (install it with `cargo install cargo-audit --locked`) must report no vulnerabilities and no yanked versions, and `cargo update --dry-run` shows the compatible updates that are available. The published crate includes `Cargo.lock`, so `cargo install rs-tickets --locked` builds with exactly these versions.
+
 ## Requirement coverage: issues and the CLI
 
 All listed tests invoke the CLI with `--json`, a temporary database, and a fixed `RS_TICKETS_NOW` value.
