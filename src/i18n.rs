@@ -848,6 +848,7 @@ pub fn tui_command_description(lang: Lang, name: &str) -> &'static str {
         (Lang::En, "sprint delete") => "Delete the selected sprint after confirmation",
         (Lang::En, "store") => "Switch ledger",
         (Lang::En, "store all") => "Toggle the view of every ledger",
+        (Lang::En, "inbox") => "Import the inbox of every ledger shown",
         (Lang::En, "filter") => "Open filters",
         (Lang::En, "sort") => "Change sorting",
         (Lang::En, "view") => "Open or apply a saved view",
@@ -879,6 +880,7 @@ pub fn tui_command_description(lang: Lang, name: &str) -> &'static str {
         (Lang::Ja, "sprint delete") => "確認後に選択したスプリントを削除",
         (Lang::Ja, "store") => "台帳を切り替える",
         (Lang::Ja, "store all") => "全台帳の表示を切り替える",
+        (Lang::Ja, "inbox") => "表示中の全台帳の inbox を取り込む",
         (Lang::Ja, "filter") => "フィルタ画面を開く",
         (Lang::Ja, "sort") => "並び順を変更",
         (Lang::Ja, "view") => "保存済みビューを開く・適用",
@@ -898,6 +900,13 @@ pub fn tui_command_expected_one_value(lang: Lang) -> &'static str {
     match lang {
         Lang::En => "expected one value",
         Lang::Ja => "値を1つ指定してください",
+    }
+}
+
+pub fn tui_command_expected_no_values(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "this command does not take arguments",
+        Lang::Ja => "このコマンドには引数を指定できません",
     }
 }
 

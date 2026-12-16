@@ -1898,6 +1898,7 @@ impl App {
             }
             CommandId::Store => self.switch_ledger(&one_argument(&parsed.args, self.lang)?),
             CommandId::StoreAll => self.set_all_stores(!self.all_stores),
+            CommandId::Inbox => self.command_import_inbox(&parsed.args),
             CommandId::Filter => self.open_filter(),
             CommandId::Sort if self.screen == Screen::List => {
                 self.open_sort();
@@ -1983,6 +1984,51 @@ impl App {
             .into_iter()
             .try_for_each(|(key, version)| self.store.edit_issue(&key, edit(version), "tui").map(|_| ()));
         self.finish_write(result)
+    }
+
+    fn command_import_inbox(&mut self, arguments: &[String]) -> AppResult<()> {
+        if !arguments.is_empty() {
+            return Err(AppError::Invalid(i18n::tui_command_expected_no_values(self.lang).to_owned()));
+        }
+        let shown = self.shown_ledgers();
+        if shown.is_empty() {
+            self.status = Some(match self.lang {
+                Lang::En => "inbox import needs a ledger".to_owned(),
+                Lang::Ja => "inbox の取り込みは台帳でのみ使えます".to_owned(),
+            });
+            return Ok(());
+        }
+
+        let now = Instant::now();
+        let mut started = Vec::new();
+        let mut failed = Vec::new();
+        for (label, root, selector) in shown {
+            if self.sync_launcher.launch_importing_inbox(&root, &selector) {
+                self.last_sync_launch.insert(label.clone(), now);
+                started.push(label);
+            } else {
+                failed.push(label);
+            }
+        }
+
+        let started = started.join(", ");
+        let failed = failed.join(", ");
+        self.status = Some(match (self.lang, started.is_empty(), failed.is_empty()) {
+            (Lang::En, false, true) => format!("Importing the inbox of {started}"),
+            (Lang::En, true, false) => {
+                format!("Could not start the inbox import of {failed} (sync is off or there is no remote)")
+            }
+            (Lang::En, false, false) => {
+                format!("Importing the inbox of {started}; could not start the inbox import of {failed} (sync is off or there is no remote)")
+            }
+            (Lang::Ja, false, true) => format!("inbox を取り込み中: {started}"),
+            (Lang::Ja, true, false) => format!("inbox の取り込みを開始できません: {failed}（同期が off か remote が無い）"),
+            (Lang::Ja, false, false) => {
+                format!("inbox を取り込み中: {started}．inbox の取り込みを開始できません: {failed}（同期が off か remote が無い）")
+            }
+            (_, true, true) => unreachable!("a shown ledger is either started or failed"),
+        });
+        Ok(())
     }
 
     fn command_targets(&self) -> Vec<(String, i64)> {

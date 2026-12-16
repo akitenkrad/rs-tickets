@@ -84,6 +84,7 @@ Without an argument, a command opens the existing dialog. With an argument, it a
 | `:sprint add [number]` / `:sprint move` / `:backlog` | — | Move issues between a sprint and the backlog |
 | `:sprint new` / `:sprint edit` / `:sprint start` / `:sprint complete` / `:sprint delete` | — | Operate on the selected sprint; delete still asks for confirmation |
 | `:store <name>` / `:store all` | — | Switch ledger or toggle the every-ledger view |
+| `:inbox` | — | Import the inbox of every ledger shown and sync in the background |
 | `:filter` / `:sort` / `:view [name]` / `:view save [name]` | — | Change or save display conditions |
 | `:goto <issue-key>` | `:g` | Open an issue's details |
 | `:set footer` / `:set <item> <value>` | — | Change footer or another Settings item |
@@ -301,7 +302,7 @@ When [ledgers](sync.md) are registered, the TUI opens the ledger chosen as for a
 - Query, filter, sort, saved views, backlog, and creating issues are not available; the status line says so. Run `:store all` again to leave the view.
 - Moving to the Sprint, Planning, WBS, or Settings screen leaves the view, since those screens show one ledger. Calendar remains available.
 
-**Sync.** Writes from the TUI are committed and start a background sync, as on the command line, and creating an issue or sprint fetches first. The TUI also starts a background sync of the ledgers it shows when it opens and then every `[sync] tui_fetch_minutes` (5 minutes by default; `0` turns the periodic sync off). When `[sync] tui_import_inbox = true`, the sync at start-up and after switching ledgers imports the inbox first; periodic syncs do not. When a sync imports something, the revision check below reloads the screen. See [Synchronization](sync.md#synchronization).
+**Sync.** Writes from the TUI are committed and start a background sync, as on the command line, and creating an issue or sprint fetches first. The TUI also starts a background sync of the ledgers it shows when it opens and then every `[sync] tui_fetch_minutes` (5 minutes by default; `0` turns the periodic sync off). When `[sync] tui_import_inbox = true`, the sync at start-up and after switching ledgers imports the inbox first; periodic syncs do not. `:inbox` explicitly starts an inbox import and background sync for every ledger shown, regardless of `sync.tui_import_inbox`; in the every-ledger view it starts one for each ledger. When a sync imports something, the revision check below reloads the screen. See [Synchronization](sync.md#synchronization).
 
 **Tab row and status line.** In a ledger, the right end of the tab row names the ledger shown (`All ledgers` in the view of every ledger). The right end of the status line shows the ledger's name (or "all ledgers"), the number of commits not yet pushed (`unpushed N`) when the ledger has a remote, and `sync failing` while the last sync failed. A failed automatic inbox import is shown as `inbox import failing`. It is refreshed every 30 seconds.
 

@@ -2605,7 +2605,6 @@ fn help_modal_lines(app: &App, labels: &i18n::TuiLabels, width: usize, target: O
     for (heading, pairs) in &common {
         lines.extend(help_section_lines(heading, pairs, heading_width, width));
     }
-    lines.push(Line::default());
     lines.push(Line::styled(labels.commands_heading, heading_style));
     let current = match app.screen() {
         Screen::List => CommandScreen::List,

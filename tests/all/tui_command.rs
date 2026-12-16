@@ -158,6 +158,7 @@ fn completion_covers_commands_and_context_values() {
     assert_eq!(complete("priority H", &values)[0].value, "priority High");
     assert_eq!(complete("store per", &values)[0].value, "store personal");
     assert!(complete("store ", &values).iter().any(|candidate| candidate.value == "store all"));
+    assert_eq!(complete("inb", &values)[0].value, "inbox");
     assert_eq!(complete("goto MYTASK-2", &values)[0].value, "goto MYTASK-2");
     assert_eq!(complete("sprint add 1", &values)[0].value, "sprint add 12");
 
@@ -253,6 +254,20 @@ fn help_for_one_command_opens_its_localized_description() {
     assert!(help.contains(":transition <status>"), "{help}");
     assert!(help.contains("選択した課題の状態を変更"), "{help}");
     assert!(!help.contains(":priority <name|none>"), "{help}");
+}
+
+#[test]
+fn inbox_is_listed_in_english_and_japanese_help() {
+    for (lang, description) in [
+        (Lang::En, "Import the inbox of every ledger shown"),
+        (Lang::Ja, "表示中の全台帳の inbox を取り込む"),
+    ] {
+        let (_directory, _db, mut app) = fixture(lang);
+        type_command(&mut app, "help inbox");
+        let help = render(&app);
+        assert!(help.contains(":inbox"), "{help}");
+        assert!(help.contains(description), "{help}");
+    }
 }
 
 #[test]

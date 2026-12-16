@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `sync.tui_import_inbox` lets the TUI import a ledger's inbox automatically when opening or switching ledgers, in the same locked background process that pushes the imported issues.
+- `:inbox` explicitly starts a background inbox import for every ledger shown in the TUI.
 
 ## [0.3.0] - 2026-12-14
 

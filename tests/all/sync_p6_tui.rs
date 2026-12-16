@@ -38,9 +38,34 @@ struct Launch {
 type Launches = Rc<RefCell<Vec<Launch>>>;
 
 /// Records the background syncs the TUI starts instead of starting them.
-struct Recorder(Launches);
+struct Recorder {
+    launches: Launches,
+    starts: bool,
+}
 
 impl SyncLauncher for Recorder {
+    fn launch(&mut self, root: &Path, selector: &[OsString]) -> bool {
+        self.launches.borrow_mut().push(Launch {
+            root: root.to_owned(),
+            selector: selector.to_owned(),
+            import_inbox: false,
+        });
+        self.starts
+    }
+
+    fn launch_importing_inbox(&mut self, root: &Path, selector: &[OsString]) -> bool {
+        self.launches.borrow_mut().push(Launch {
+            root: root.to_owned(),
+            selector: selector.to_owned(),
+            import_inbox: true,
+        });
+        self.starts
+    }
+}
+
+struct WorkRejectingRecorder(Launches);
+
+impl SyncLauncher for WorkRejectingRecorder {
     fn launch(&mut self, root: &Path, selector: &[OsString]) -> bool {
         self.0.borrow_mut().push(Launch {
             root: root.to_owned(),
@@ -56,7 +81,7 @@ impl SyncLauncher for Recorder {
             selector: selector.to_owned(),
             import_inbox: true,
         });
-        true
+        selector.last().is_none_or(|value| value != "work")
     }
 }
 
@@ -76,6 +101,10 @@ fn ledgers(machine: &Machine, current: &str) -> TuiLedgers {
 }
 
 fn open(machine: &Machine, current: &str) -> (App, Launches) {
+    open_with_result(machine, current, true)
+}
+
+fn open_with_result(machine: &Machine, current: &str, starts: bool) -> (App, Launches) {
     let launches = Launches::default();
     let app = App::open_with_ledgers(
         &machine.database(current),
@@ -85,7 +114,10 @@ fn open(machine: &Machine, current: &str) -> (App, Launches) {
         Box::new(NoopEditor),
         EditorEnvironment::new(None, None, None),
         ledgers(machine, current),
-        Box::new(Recorder(launches.clone())),
+        Box::new(Recorder {
+            launches: launches.clone(),
+            starts,
+        }),
     )
     .unwrap();
     (app, launches)
@@ -327,6 +359,89 @@ fn tui_import_inbox_disabled_keeps_start_up_and_switch_launches_unchanged() {
 }
 
 #[test]
+fn inbox_command_ignores_the_auto_import_setting_and_delays_the_next_periodic_sync() {
+    let (_remote, machine) = two_ledgers(None);
+    let started = Instant::now();
+    let (mut app, launches) = open(&machine, "personal");
+    launches.borrow_mut().clear();
+
+    super::support::tui_command(&mut app, "inbox");
+
+    assert_eq!(
+        launches.borrow().as_slice(),
+        [Launch {
+            root: machine.ledger("personal"),
+            selector: vec!["--store".into(), "personal".into()],
+            import_inbox: true,
+        }]
+    );
+    assert_eq!(app.status_message(), Some("Importing the inbox of personal"));
+
+    app.refresh_if_due(started + Duration::from_secs(4 * 60 + 59)).unwrap();
+    assert_eq!(launches.borrow().len(), 1, "the explicit import updates last_sync_launch");
+}
+
+#[test]
+fn inbox_command_imports_every_ledger_in_the_every_ledger_view() {
+    let (_remote, machine) = two_ledgers(None);
+    let (mut app, launches) = open(&machine, "personal");
+    super::support::tui_command(&mut app, "store all");
+    launches.borrow_mut().clear();
+
+    super::support::tui_command(&mut app, "inbox");
+
+    let started = launches.borrow().clone();
+    assert_eq!(started.len(), 2, "{started:?}");
+    assert!(started.iter().all(|launch| launch.import_inbox), "{started:?}");
+    assert_eq!(started[0].selector, ["--store", "personal"]);
+    assert_eq!(started[1].selector, ["--store", "work"]);
+    assert_eq!(app.status_message(), Some("Importing the inbox of personal, work"));
+}
+
+#[test]
+fn inbox_command_reports_when_the_launcher_cannot_start() {
+    let (_remote, machine) = two_ledgers(None);
+    let (mut app, launches) = open_with_result(&machine, "personal", false);
+    launches.borrow_mut().clear();
+
+    super::support::tui_command(&mut app, "inbox");
+
+    assert_eq!(launches.borrow().len(), 1);
+    assert!(launches.borrow()[0].import_inbox);
+    assert_eq!(
+        app.status_message(),
+        Some("Could not start the inbox import of personal (sync is off or there is no remote)")
+    );
+}
+
+#[test]
+fn inbox_command_reports_started_and_failed_ledgers_together() {
+    let (_remote, machine) = two_ledgers(None);
+    let launches = Launches::default();
+    let mut app = App::open_with_ledgers(
+        &machine.database("personal"),
+        None,
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+        EditorEnvironment::new(None, None, None),
+        ledgers(&machine, "personal"),
+        Box::new(WorkRejectingRecorder(launches.clone())),
+    )
+    .unwrap();
+    super::support::tui_command(&mut app, "store all");
+    launches.borrow_mut().clear();
+
+    super::support::tui_command(&mut app, "inbox");
+
+    assert_eq!(launches.borrow().len(), 2);
+    assert_eq!(
+        app.status_message(),
+        Some("Importing the inbox of personal; could not start the inbox import of work (sync is off or there is no remote)")
+    );
+}
+
+#[test]
 fn what_a_sync_imports_is_shown_through_the_revision_check() {
     let (_remote, machine) = two_ledgers(None);
     let (mut app, _launches) = open(&machine, "personal");
@@ -346,7 +461,21 @@ fn ledger_keys_do_nothing_but_say_so_for_a_single_file() {
     let mut store = rs_tickets::store::Store::open(&db).unwrap();
     store.create_project("TASK", "Tasks", "test").unwrap();
     drop(store);
-    let mut app = App::open_with_editor(&db, None, GraphicsPreference::Off, Lang::En, Box::new(NoopEditor)).unwrap();
+    let launches = Launches::default();
+    let mut app = App::open_with_ledgers(
+        &db,
+        None,
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+        EditorEnvironment::new(None, None, None),
+        TuiLedgers::default(),
+        Box::new(Recorder {
+            launches: launches.clone(),
+            starts: true,
+        }),
+    )
+    .unwrap();
     assert_eq!(app.current_store(), None);
     assert_eq!(app.sync_status_line(), None);
     for command in ["store", "store all"] {
@@ -354,6 +483,14 @@ fn ledger_keys_do_nothing_but_say_so_for_a_single_file() {
         assert!(!app.is_all_stores());
         assert!(app.status_message().unwrap().contains("single file"), "{:?}", app.status_message());
     }
+    super::support::tui_command(&mut app, "inbox");
+    assert!(launches.borrow().is_empty());
+    assert_eq!(app.status_message(), Some("inbox import needs a ledger"));
+
+    super::support::tui_command(&mut app, "inbox foo");
+    assert!(launches.borrow().is_empty());
+    assert_eq!(app.status_message(), Some("invalid input: this command does not take arguments"));
+
     app.handle_key(Key::Char('?')).unwrap();
     let help = screen(&app, 110, 32);
     assert!(help.contains(":store <name>") && help.contains(":store all"), "{help}");

@@ -24,6 +24,7 @@ pub enum CommandId {
     SprintDelete,
     Store,
     StoreAll,
+    Inbox,
     Filter,
     Sort,
     View,
@@ -204,6 +205,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "store all",
         aliases: &[],
         usage: "store all",
+        screens: ALL,
+    },
+    CommandSpec {
+        id: CommandId::Inbox,
+        name: "inbox",
+        aliases: &[],
+        usage: "inbox",
         screens: ALL,
     },
     CommandSpec {
