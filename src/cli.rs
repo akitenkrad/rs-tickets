@@ -128,7 +128,7 @@ pub struct ConfigArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
-    /// Print a setting (snapshot.path, sync.auto, sync.tui_fetch_minutes, sync.create_fetch_timeout_ms).
+    /// Print a setting (snapshot.path and the documented sync.* and tui.* keys).
     Get { key: String },
     /// Change a setting. For a ledger they are written to its local/config.toml.
     Set { key: String, value: String },
@@ -188,6 +188,10 @@ pub struct SyncArgs {
     /// Run as the background sync started by a write (prints nothing).
     #[arg(long, hide = true)]
     pub background: bool,
+
+    /// Import the ledger inbox before syncing (used by the TUI at start-up and on ledger switch).
+    #[arg(long, hide = true, requires = "background")]
+    pub import_inbox: bool,
 }
 
 #[derive(Debug, Subcommand)]

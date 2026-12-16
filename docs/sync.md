@@ -209,6 +209,7 @@ Sync settings live in the ledger's `local/config.toml` and can be changed with [
 [sync]
 auto = true                    # false: writes do not start a background sync
 tui_fetch_minutes = 5          # how often the TUI starts a background sync; 0 turns it off
+tui_import_inbox = false       # import the inbox when the TUI opens or switches ledgers
 create_fetch_timeout_ms = 3000 # how long a create waits for the fetch before it
 ```
 
@@ -216,6 +217,7 @@ create_fetch_timeout_ms = 3000 # how long a create waits for the fetch before it
 |---|---|---|
 | `sync.auto` | `true` | `false` stops the background sync after writes, before creates, and from the TUI. `rs-tickets sync` still works. |
 | `sync.tui_fetch_minutes` | `5` | Interval of the TUI's background sync while it is open. `0` turns the periodic sync off (the one at start-up still runs). |
+| `sync.tui_import_inbox` | `false` | When `true`, the TUI's background sync at start-up and after switching ledgers imports the inbox first. Periodic syncs do not import it. |
 | `sync.create_fetch_timeout_ms` | `3000` | Upper bound of the fetch before creating an issue or sprint. |
 
 ## Concurrent edits

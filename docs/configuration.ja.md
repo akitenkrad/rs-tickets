@@ -81,6 +81,7 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 |---|---|---|---|
 | `sync.auto` | 真偽値 | 書き込み・作成・TUI が背景の同期を起動するか | `true` |
 | `sync.tui_fetch_minutes` | 整数 | TUI の背景の同期の間隔（分）．`0` で止める | `5` |
+| `sync.tui_import_inbox` | 真偽値 | TUI で台帳を開く・切り替えるときに inbox を取り込んでから同期するか | `false` |
 | `sync.create_fetch_timeout_ms` | 整数 | 課題やスプリントを作る前の fetch の上限（ミリ秒） | `3000` |
 
 詳しくは[同期](sync.ja.md#設定)で説明します．
@@ -100,6 +101,7 @@ rs-tickets config unset <KEY>
 | `snapshot.path` | 空でないパス | 台帳の `local/config.toml`，または単一ファイルの隣の `config.toml` |
 | `sync.auto` | `true` または `false` | 台帳の `local/config.toml`（台帳のみ） |
 | `sync.tui_fetch_minutes` | 0 以上の整数 | 台帳の `local/config.toml`（台帳のみ） |
+| `sync.tui_import_inbox` | `true` または `false` | 台帳の `local/config.toml`（台帳のみ） |
 | `sync.create_fetch_timeout_ms` | 0 以上の整数 | 台帳の `local/config.toml`（台帳のみ） |
 | `tui.footer` | `full`，`compact`，`hidden` のいずれか | データディレクトリの `config.toml`，または単一ファイルの隣の `config.toml` |
 

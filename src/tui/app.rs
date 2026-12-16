@@ -703,6 +703,12 @@ pub trait SyncLauncher {
     /// Starts it for the ledger at `root`, found again by `selector` (`--store <name>` or
     /// `--db <path>`). Returns whether one was started.
     fn launch(&mut self, root: &Path, selector: &[OsString]) -> bool;
+
+    /// Starts one background process that imports the inbox and then syncs. Test launchers that
+    /// do not need to distinguish it may use the ordinary launch behavior.
+    fn launch_importing_inbox(&mut self, root: &Path, selector: &[OsString]) -> bool {
+        self.launch(root, selector)
+    }
 }
 
 /// Starts `rs-tickets sync --background` detached, as a write on the command line does.
@@ -711,6 +717,10 @@ pub struct ProcessSyncLauncher;
 impl SyncLauncher for ProcessSyncLauncher {
     fn launch(&mut self, root: &Path, selector: &[OsString]) -> bool {
         crate::store::git_sync::spawn_background(root, selector)
+    }
+
+    fn launch_importing_inbox(&mut self, root: &Path, selector: &[OsString]) -> bool {
+        crate::store::git_sync::spawn_background_importing_inbox(root, selector)
     }
 }
 
@@ -739,7 +749,12 @@ pub fn sync_status_text(lang: Lang, ledger: &str, glance: &crate::store::git_syn
             Lang::Ja => format!("未push {unpushed}"),
         });
     }
-    if glance.failing {
+    if glance.inbox_failing {
+        parts.push(match lang {
+            Lang::En => "inbox import failing".to_owned(),
+            Lang::Ja => "inbox取り込み失敗".to_owned(),
+        });
+    } else if glance.failing {
         parts.push(match lang {
             Lang::En => "sync failing".to_owned(),
             Lang::Ja => "同期失敗".to_owned(),
@@ -5503,7 +5518,11 @@ impl App {
                         .is_none_or(|last| now.saturating_duration_since(*last) >= interval)
                 });
             if due {
-                self.sync_launcher.launch(&root, &selector);
+                if force && crate::store::git_sync::tui_import_inbox_enabled(&root) {
+                    self.sync_launcher.launch_importing_inbox(&root, &selector);
+                } else {
+                    self.sync_launcher.launch(&root, &selector);
+                }
                 self.last_sync_launch.insert(label, now);
             }
         }
@@ -5524,6 +5543,7 @@ impl App {
                 glance.unpushed = Some(glance.unpushed.unwrap_or_default() + unpushed);
             }
             glance.failing |= one.failing;
+            glance.inbox_failing |= one.inbox_failing;
         }
         self.sync_glance = Some(glance);
     }

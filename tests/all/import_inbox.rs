@@ -5,6 +5,10 @@ use clap::Parser as _;
 use rusqlite::Connection;
 use serde_json::Value;
 
+use rs_tickets::i18n::Lang;
+use rs_tickets::store::git_sync;
+use rs_tickets::tui::app::sync_status_text;
+
 use crate::support::set_test_time_zone;
 use crate::sync_p3_git::{Machine, Remote};
 use crate::sync_test_env::isolate;
@@ -124,6 +128,73 @@ fn imports_tracked_direct_file_archives_and_pushes_only_its_deletion() {
         machine.git_text("personal", &["diff-tree", "--no-commit-id", "--name-only", "-r", &claim]),
         "inbox/one.json"
     );
+}
+
+#[test]
+fn background_sync_with_import_inbox_imports_and_pushes_in_one_process() {
+    let remote = Remote::new();
+    let machine = setup(&remote, "personal");
+    commit_inbox(
+        &machine,
+        "personal",
+        &[("from-tui.yaml", b"issues:\n  - summary: From TUI inbox\n    project: MYTASK\n")],
+    );
+
+    let output = machine.on("personal", &["sync", "--background", "--import-inbox"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!machine.ledger("personal").join("inbox/from-tui.yaml").exists());
+    assert!(!remote_has(&machine, "personal", "inbox/from-tui.yaml"));
+    assert_eq!(issue_summaries(&machine, "personal"), ["From TUI inbox"]);
+
+    let clone = Machine::new(&remote);
+    clone.clone_from("personal", &remote);
+    assert_eq!(issue_summaries(&clone, "personal"), ["From TUI inbox"]);
+}
+
+#[test]
+fn rejected_background_inbox_file_is_recorded_and_shown_in_both_languages() {
+    let remote = Remote::new();
+    let machine = setup(&remote, "personal");
+    commit_inbox(&machine, "personal", &[("invalid.yaml", b"issues:\n  - summary: Missing project\n")]);
+
+    let output = machine.on("personal", &["sync", "--background", "--import-inbox"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(machine.ledger("personal").join("inbox/invalid.yaml").is_file());
+    assert!(remote_has(&machine, "personal", "inbox/invalid.yaml"));
+
+    let state = git_sync::read_state(&machine.ledger("personal"));
+    assert!(state.failing);
+    assert!(
+        state
+            .last_failure
+            .as_ref()
+            .is_some_and(|failure| failure.message.starts_with("inbox import failed:")),
+        "{state:?}"
+    );
+    let glance = git_sync::glance(&machine.ledger("personal"));
+    assert!(glance.inbox_failing, "{glance:?}");
+    assert!(sync_status_text(Lang::En, "personal", &glance).contains("inbox import failing"));
+    assert!(sync_status_text(Lang::Ja, "personal", &glance).contains("inbox取り込み失敗"));
+}
+
+#[test]
+fn busy_background_inbox_sync_is_not_recorded_as_a_failure() {
+    let remote = Remote::new();
+    let machine = setup(&remote, "personal");
+    commit_inbox(
+        &machine,
+        "personal",
+        &[("later.yaml", b"issues:\n  - summary: Later\n    project: MYTASK\n")],
+    );
+    let lock = git_sync::SyncLock::acquire(&machine.ledger("personal"))
+        .unwrap()
+        .expect("the test owns the lock");
+
+    let output = machine.on("personal", &["sync", "--background", "--import-inbox"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!git_sync::read_state(&machine.ledger("personal")).failing);
+    assert!(machine.ledger("personal").join("inbox/later.yaml").is_file());
+    drop(lock);
 }
 
 #[test]

@@ -209,6 +209,7 @@ rs-tickets sync rebuild
 [sync]
 auto = true                    # false: writes do not start a background sync
 tui_fetch_minutes = 5          # how often the TUI starts a background sync; 0 turns it off
+tui_import_inbox = false       # import the inbox when the TUI opens or switches ledgers
 create_fetch_timeout_ms = 3000 # how long a create waits for the fetch before it
 ```
 
@@ -216,6 +217,7 @@ create_fetch_timeout_ms = 3000 # how long a create waits for the fetch before it
 |---|---|---|
 | `sync.auto` | `true` | `false` にすると，書き込みの後・作成の前・TUI からの背景の同期を止めます．`rs-tickets sync` は使えます． |
 | `sync.tui_fetch_minutes` | `5` | TUI を開いている間の背景の同期の間隔．`0` で定期の同期を止めます（起動時の同期は行います）． |
+| `sync.tui_import_inbox` | `false` | `true` にすると，TUI の起動時と台帳の切り替え時に，背景の同期が先に inbox を取り込みます．定期の同期では取り込みません． |
 | `sync.create_fetch_timeout_ms` | `3000` | 課題やスプリントを作る前の fetch の上限． |
 
 ## 同時の編集

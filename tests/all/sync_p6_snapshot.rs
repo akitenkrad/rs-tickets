@@ -185,6 +185,31 @@ fn config_sets_reads_and_removes_the_snapshot_path_of_a_ledger_and_of_a_single_f
 }
 
 #[test]
+fn config_gets_and_sets_tui_import_inbox_and_rejects_non_boolean_values() {
+    let (_remote, machine) = two_ledgers();
+
+    let missing = machine.ok("work", &["config", "get", "sync.tui_import_inbox"]);
+    assert!(missing["value"].is_null(), "{missing}");
+
+    let set = machine.ok("work", &["config", "set", "sync.tui_import_inbox", "true"]);
+    assert_eq!(set["schema"], "rs-tickets.config/v1", "{set}");
+    assert_eq!(set["key"], "sync.tui_import_inbox", "{set}");
+    assert_eq!(set["value"], true, "{set}");
+    assert_eq!(machine.ok("work", &["config", "get", "sync.tui_import_inbox"])["value"], true);
+    let config = fs::read_to_string(machine.ledger("work").join("local/config.toml")).unwrap();
+    assert_eq!(
+        config.parse::<toml::Table>().unwrap()["sync"]["tui_import_inbox"].as_bool(),
+        Some(true),
+        "{config}"
+    );
+
+    let invalid = machine.on("work", &["config", "set", "sync.tui_import_inbox", "yes"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    let error: Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert!(error["message"].as_str().unwrap().contains("must be true or false"), "{error}");
+}
+
+#[test]
 fn a_bare_key_in_a_note_belongs_to_the_default_ledger_and_a_named_key_to_its_ledger() {
     let (_remote, machine) = two_ledgers();
     for name in ["personal", "work"] {

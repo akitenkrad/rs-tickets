@@ -301,9 +301,9 @@ When [ledgers](sync.md) are registered, the TUI opens the ledger chosen as for a
 - Query, filter, sort, saved views, backlog, and creating issues are not available; the status line says so. Run `:store all` again to leave the view.
 - Moving to the Sprint, Planning, WBS, or Settings screen leaves the view, since those screens show one ledger. Calendar remains available.
 
-**Sync.** Writes from the TUI are committed and start a background sync, as on the command line, and creating an issue or sprint fetches first. The TUI also starts a background sync of the ledgers it shows when it opens and then every `[sync] tui_fetch_minutes` (5 minutes by default; `0` turns the periodic sync off). When a sync imports something, the revision check below reloads the screen. See [Synchronization](sync.md#synchronization).
+**Sync.** Writes from the TUI are committed and start a background sync, as on the command line, and creating an issue or sprint fetches first. The TUI also starts a background sync of the ledgers it shows when it opens and then every `[sync] tui_fetch_minutes` (5 minutes by default; `0` turns the periodic sync off). When `[sync] tui_import_inbox = true`, the sync at start-up and after switching ledgers imports the inbox first; periodic syncs do not. When a sync imports something, the revision check below reloads the screen. See [Synchronization](sync.md#synchronization).
 
-**Tab row and status line.** In a ledger, the right end of the tab row names the ledger shown (`All ledgers` in the view of every ledger). The right end of the status line shows the ledger's name (or "all ledgers"), the number of commits not yet pushed (`unpushed N`) when the ledger has a remote, and `sync failing` while the last sync failed. It is refreshed every 30 seconds.
+**Tab row and status line.** In a ledger, the right end of the tab row names the ledger shown (`All ledgers` in the view of every ledger). The right end of the status line shows the ledger's name (or "all ledgers"), the number of commits not yet pushed (`unpushed N`) when the ledger has a remote, and `sync failing` while the last sync failed. A failed automatic inbox import is shown as `inbox import failing`. It is refreshed every 30 seconds.
 
 ## Marks and refresh
 

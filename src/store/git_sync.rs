@@ -9,6 +9,7 @@
 //! <ledger>/local/config.toml      [sync] auto = false turns the background sync off;
 //!                                 [sync] create_fetch_timeout_ms limits the fetch before a create;
 //!                                 [sync] tui_fetch_minutes: how often the TUI starts a sync
+//!                                 [sync] tui_import_inbox: import inbox on forced TUI syncs
 //! ```
 
 use std::ffi::OsString;
@@ -41,6 +42,7 @@ const REMOTE_BRANCH: &str = "refs/remotes/origin/main";
 pub const DEFAULT_CREATE_FETCH_TIMEOUT_MS: u64 = 3_000;
 /// Renumberings kept for `sync status`.
 const RECENT_REKEYS: usize = 50;
+const INBOX_FAILURE_PREFIX: &str = "inbox import failed: ";
 
 fn local(root: &Path) -> PathBuf {
     root.join("local")
@@ -269,6 +271,21 @@ pub fn tui_fetch_interval(root: &Path) -> Option<std::time::Duration> {
     (minutes > 0).then(|| std::time::Duration::from_secs(minutes * 60))
 }
 
+/// `[sync] tui_import_inbox` of `local/config.toml`: whether the TUI imports the inbox when it
+/// opens a ledger or switches to one; false when absent or unreadable.
+pub fn tui_import_inbox_enabled(root: &Path) -> bool {
+    fs::read_to_string(local(root).join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|document| {
+            document
+                .get("sync")
+                .and_then(|sync| sync.get("tui_import_inbox"))
+                .and_then(|value| value.as_bool())
+        })
+        .unwrap_or(false)
+}
+
 /// Whether writes sync by themselves: `[sync] auto` is not false and `RS_TICKETS_NO_AUTO_SYNC` is
 /// not set.
 fn auto_sync(root: &Path) -> bool {
@@ -472,6 +489,16 @@ impl SyncReport {
 /// When the sync imported groups of other replicas or renumbered, the ledger's snapshot is
 /// written again (05 §9.5), with `names` in it; a failure to write it is only logged.
 pub fn sync(database: &Path, actor: &str, background: bool, names: &super::LedgerNames) -> AppResult<SyncReport> {
+    sync_inner(database, actor, background, names, false)
+}
+
+/// The hidden TUI background operation: imports the inbox and completes a normal sync in the same
+/// process while holding one [`SyncLock`].
+pub fn sync_importing_inbox(database: &Path, actor: &str, background: bool, names: &super::LedgerNames) -> AppResult<SyncReport> {
+    sync_inner(database, actor, background, names, true)
+}
+
+fn sync_inner(database: &Path, actor: &str, background: bool, names: &super::LedgerNames, import_inbox: bool) -> AppResult<SyncReport> {
     let root = super::ledger::root_of_database(database).ok_or_else(|| crate::commands::not_a_ledger("sync"))?;
     let info = super::ledger::read_ledger(&root)?;
     if !crate::git::available() {
@@ -497,9 +524,22 @@ pub fn sync(database: &Path, actor: &str, background: bool, names: &super::Ledge
     };
     let again = local(&root).join(AGAIN_FILE);
     let mut opened: Option<Store> = None;
+    let mut inbox_failed = false;
+    let mut import_failure_recorded = false;
     let result = (|| -> AppResult<()> {
         let store = opened.insert(Store::open(database)?);
         store.set_names(names.clone());
+        if import_inbox {
+            let inbox = match store.import_inbox_locked(&root, &info.name, &lock, &crate::import::record::CommandDefaults::default(), false, actor) {
+                Ok(inbox) => inbox,
+                Err(error) => {
+                    record_failure(&root, &format!("{INBOX_FAILURE_PREFIX}{error}"));
+                    import_failure_recorded = true;
+                    return Err(error);
+                }
+            };
+            inbox_failed = inbox.failed();
+        }
         loop {
             report.rounds += 1;
             match round(store, &root, &mut report, actor) {
@@ -541,10 +581,15 @@ pub fn sync(database: &Path, actor: &str, background: bool, names: &super::Ledge
         append_log(&root, "snapshot-failed", &error.to_string());
     }
     match result {
-        Ok(()) => Ok(report),
+        Ok(()) => {
+            if inbox_failed {
+                record_failure(&root, &format!("{INBOX_FAILURE_PREFIX}one or more files were rejected"));
+            }
+            Ok(report)
+        }
         Err(error) => {
             // Opening the database can fail before any round; record that too.
-            if report.rounds == 0 {
+            if report.rounds == 0 && !import_failure_recorded {
                 record_failure(&root, &error.to_string());
             }
             Err(error)
@@ -692,6 +737,16 @@ fn unpushed(repo: &Repo, tracked: bool) -> AppResult<u64> {
 /// child's standard streams are null; this process does not wait for it. Returns whether it was
 /// started.
 pub fn spawn_background(root: &Path, selector: &[OsString]) -> bool {
+    spawn_background_command(root, selector, false)
+}
+
+/// Starts one detached `rs-tickets sync --background --import-inbox <selector>` process. The
+/// child performs the inbox import and following push while holding the sync lock.
+pub fn spawn_background_importing_inbox(root: &Path, selector: &[OsString]) -> bool {
+    spawn_background_command(root, selector, true)
+}
+
+fn spawn_background_command(root: &Path, selector: &[OsString], import_inbox: bool) -> bool {
     if !auto_sync(root) || !crate::git::available() {
         return false;
     }
@@ -703,8 +758,11 @@ pub fn spawn_background(root: &Path, selector: &[OsString]) -> bool {
         return false;
     };
     let mut command = std::process::Command::new(executable);
+    command.args(["sync", "--background"]);
+    if import_inbox {
+        command.arg("--import-inbox");
+    }
     command
-        .args(["sync", "--background"])
         .args(selector)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -790,11 +848,19 @@ pub fn fetch_before_create(store: &mut Store) -> usize {
 pub struct SyncGlance {
     pub unpushed: Option<u64>,
     pub failing: bool,
+    /// Whether the current failure came from the TUI's background inbox import.
+    pub inbox_failing: bool,
 }
 
 /// [`SyncGlance`] of a ledger, from `sync-state.json` and one `git rev-list`.
 pub fn glance(root: &Path) -> SyncGlance {
-    let failing = read_state(root).failing;
+    let state = read_state(root);
+    let failing = state.failing;
+    let inbox_failing = failing
+        && state
+            .last_failure
+            .as_ref()
+            .is_some_and(|failure| failure.message.starts_with(INBOX_FAILURE_PREFIX));
     let unpushed = (|| -> Option<u64> {
         if !crate::git::available() {
             return None;
@@ -806,7 +872,11 @@ pub fn glance(root: &Path) -> SyncGlance {
         let tracked = repo.succeeds(&["rev-parse", "-q", "--verify", REMOTE_BRANCH]).ok()?;
         unpushed(&repo, tracked).ok()
     })();
-    SyncGlance { unpushed, failing }
+    SyncGlance {
+        unpushed,
+        failing,
+        inbox_failing,
+    }
 }
 
 #[derive(Debug, Serialize)]

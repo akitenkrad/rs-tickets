@@ -81,6 +81,7 @@ For a ledger, `[snapshot]` and `[backup]` in the data directory's `config.toml` 
 |---|---|---|---|
 | `sync.auto` | boolean | Whether writes, creates, and the TUI start a background sync | `true` |
 | `sync.tui_fetch_minutes` | integer | Minutes between the TUI's background syncs; `0` turns them off | `5` |
+| `sync.tui_import_inbox` | boolean | Whether opening or switching ledgers in the TUI imports the inbox before syncing | `false` |
 | `sync.create_fetch_timeout_ms` | integer | Upper bound in milliseconds of the fetch before creating an issue or sprint | `3000` |
 
 They are described in [Synchronization](sync.md#settings).
@@ -100,6 +101,7 @@ rs-tickets config unset <KEY>
 | `snapshot.path` | a non-empty path | the ledger's `local/config.toml`, or the `config.toml` beside a single file |
 | `sync.auto` | `true` or `false` | the ledger's `local/config.toml` (ledgers only) |
 | `sync.tui_fetch_minutes` | a whole number, 0 or more | the ledger's `local/config.toml` (ledgers only) |
+| `sync.tui_import_inbox` | `true` or `false` | the ledger's `local/config.toml` (ledgers only) |
 | `sync.create_fetch_timeout_ms` | a whole number, 0 or more | the ledger's `local/config.toml` (ledgers only) |
 | `tui.footer` | `full`, `compact`, or `hidden` | the data directory's `config.toml`, or the `config.toml` beside a single file |
 

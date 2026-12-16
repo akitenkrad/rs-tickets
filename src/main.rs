@@ -119,7 +119,11 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
         match arguments.command {
             None if arguments.background => {
                 // The outcome is in local/sync.log and sync-state.json; nobody reads the output.
-                let _ = git_sync::sync(&path, &cli.actor, true, &names);
+                if arguments.import_inbox {
+                    let _ = git_sync::sync_importing_inbox(&path, &cli.actor, true, &names);
+                } else {
+                    let _ = git_sync::sync(&path, &cli.actor, true, &names);
+                }
                 return Ok(ExitCode::SUCCESS);
             }
             None => {

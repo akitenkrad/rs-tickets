@@ -259,7 +259,7 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `sync-rebuild/v1` | `carried` | object | 不可 | `{import_raw,events,operations}`．古い DB から引き継いだ行数 |
 | `sync-rebuild/v1` | `changes` | 比較 | 可 | 作り直した DB と，置き換えた DB の比較 |
 | `config/v1` | `file` | string | 不可 | 読んだ，または書いた設定ファイル |
-| `config/v1` | `key` | string | 不可 | `snapshot.path`，`sync.auto`，`sync.tui_fetch_minutes`，`sync.create_fetch_timeout_ms` のいずれか |
+| `config/v1` | `key` | string | 不可 | `snapshot.path`，`sync.auto`，`sync.tui_fetch_minutes`，`sync.tui_import_inbox`，`sync.create_fetch_timeout_ms`，`tui.footer` のいずれか |
 | `config/v1` | `value` | string，boolean，integer のいずれか | 可 | コマンド実行後の値．設定されていなければ `null` |
 | `stats-all-stores/v1` | `stores` | object[] | 不可 | `store` 欄を加えた `stats/v1` オブジェクト．台帳ごとに 1 つ |
 | `stats-all-stores/v1` | `total` | `stats/v1` オブジェクト | 不可 | 全台帳の合計 |

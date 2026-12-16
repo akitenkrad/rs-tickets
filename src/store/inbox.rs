@@ -52,14 +52,29 @@ impl Store {
                 crate::output::sanitize_terminal(&ledger.name)
             )));
         }
-        let Some(_lock) = SyncLock::acquire(&root)? else {
+        let Some(lock) = SyncLock::acquire(&root)? else {
             return Err(AppError::Invalid(format!(
                 "ledger {} is busy: another sync or inbox import holds its lock",
                 crate::output::sanitize_terminal(&ledger.name)
             )));
         };
+        self.import_inbox_locked(&root, &ledger.name, &lock, defaults, dry_run, actor)
+    }
+
+    /// Imports the tracked inbox while the caller holds the ledger's sync lock. The TUI's
+    /// import-and-sync process uses this so that importing and the following push cannot race each
+    /// other as separate processes.
+    pub(crate) fn import_inbox_locked(
+        &mut self,
+        root: &Path,
+        store_name: &str,
+        _lock: &SyncLock,
+        defaults: &CommandDefaults,
+        dry_run: bool,
+        actor: &str,
+    ) -> AppResult<ImportInboxReport> {
         let skip_fetch = std::env::var_os(TEST_SKIP_FETCH).is_some_and(|value| !value.is_empty() && value != "0");
-        let repo = git_sync::prepare_inbox_locked(self, &root, skip_fetch)?;
+        let repo = git_sync::prepare_inbox_locked(self, root, skip_fetch)?;
         let (entries, ignored) = list_candidates(&repo)?;
         let mut files = Vec::with_capacity(entries.len());
         let mut dry_run_offsets = BTreeMap::new();
@@ -74,13 +89,13 @@ impl Store {
                     problems: Vec::new(),
                     archive: None,
                 }),
-                Ok(prepared) => files.push(claim_and_import(self, &root, &repo, prepared, defaults, actor)?),
+                Ok(prepared) => files.push(claim_and_import(self, root, &repo, prepared, defaults, actor)?),
                 Err(report) => files.push(*report),
             }
         }
         Ok(ImportInboxReport {
             schema: "rs-tickets.import-inbox/v1",
-            store: ledger.name,
+            store: store_name.to_owned(),
             dry_run,
             files,
             ignored,

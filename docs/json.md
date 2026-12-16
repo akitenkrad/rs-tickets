@@ -259,7 +259,7 @@ These schemas are produced by the [ledger and sync](sync.md) commands. Paths are
 | `sync-rebuild/v1` | `carried` | object | no | `{import_raw,events,operations}` row counts carried over from the old database |
 | `sync-rebuild/v1` | `changes` | comparison | yes | the rebuilt database against the one it replaced |
 | `config/v1` | `file` | string | no | configuration file that was read or written |
-| `config/v1` | `key` | string | no | `snapshot.path`, `sync.auto`, `sync.tui_fetch_minutes`, or `sync.create_fetch_timeout_ms` |
+| `config/v1` | `key` | string | no | `snapshot.path`, `sync.auto`, `sync.tui_fetch_minutes`, `sync.tui_import_inbox`, `sync.create_fetch_timeout_ms`, or `tui.footer` |
 | `config/v1` | `value` | string, boolean, or integer | yes | value after the command; `null` when the key is not set |
 | `stats-all-stores/v1` | `stores` | object[] | no | `stats/v1` objects with an added `store` field, one per ledger |
 | `stats-all-stores/v1` | `total` | `stats/v1` object | no | sum over the ledgers |

@@ -23,10 +23,11 @@ enum Kind {
 }
 
 /// The settings `config` reads and writes: (section, key, kind, only in a ledger, shared file).
-const SETTINGS: [(&str, &str, Kind, bool, bool); 5] = [
+const SETTINGS: [(&str, &str, Kind, bool, bool); 6] = [
     ("snapshot", "path", Kind::Text, false, false),
     ("sync", "auto", Kind::Bool, true, false),
     ("sync", "tui_fetch_minutes", Kind::Count, true, false),
+    ("sync", "tui_import_inbox", Kind::Bool, true, false),
     ("sync", "create_fetch_timeout_ms", Kind::Count, true, false),
     ("tui", "footer", Kind::Footer, false, true),
 ];

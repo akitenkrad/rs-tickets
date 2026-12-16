@@ -28,14 +28,34 @@ use rs_tickets::tui::{editor::NoopEditor, ui};
 
 use super::sync_p3_git::{Machine, Remote, json, ok};
 
-type Launches = Rc<RefCell<Vec<(PathBuf, Vec<OsString>)>>>;
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Launch {
+    root: PathBuf,
+    selector: Vec<OsString>,
+    import_inbox: bool,
+}
+
+type Launches = Rc<RefCell<Vec<Launch>>>;
 
 /// Records the background syncs the TUI starts instead of starting them.
 struct Recorder(Launches);
 
 impl SyncLauncher for Recorder {
     fn launch(&mut self, root: &Path, selector: &[OsString]) -> bool {
-        self.0.borrow_mut().push((root.to_owned(), selector.to_owned()));
+        self.0.borrow_mut().push(Launch {
+            root: root.to_owned(),
+            selector: selector.to_owned(),
+            import_inbox: false,
+        });
+        true
+    }
+
+    fn launch_importing_inbox(&mut self, root: &Path, selector: &[OsString]) -> bool {
+        self.0.borrow_mut().push(Launch {
+            root: root.to_owned(),
+            selector: selector.to_owned(),
+            import_inbox: true,
+        });
         true
     }
 }
@@ -195,7 +215,7 @@ fn an_edit_in_the_view_of_every_ledger_writes_to_the_ledger_of_the_issue_commits
     assert!(
         started
             .iter()
-            .any(|(root, selector)| root == &machine.ledger("work") && selector == &["--store", "work"]),
+            .any(|launch| launch.root == machine.ledger("work") && launch.selector == ["--store", "work"]),
         "{started:?}"
     );
 }
@@ -209,7 +229,7 @@ fn a_write_in_the_tui_commits_like_the_command_line() {
     app.handle_key(Key::Enter).unwrap();
     assert_eq!(machine.commits("work"), before + 1, "the TUI's write was not committed");
     assert!(machine.git_text("work", &["status", "--porcelain"]).is_empty());
-    assert!(launches.borrow().iter().any(|(_, selector)| selector == &["--store", "work"]));
+    assert!(launches.borrow().iter().any(|launch| launch.selector == ["--store", "work"]));
 }
 
 #[test]
@@ -250,7 +270,8 @@ fn the_tui_starts_a_sync_at_start_up_and_again_each_interval() {
     let (mut app, launches) = open(&machine, "personal");
     let count = || launches.borrow().len();
     assert_eq!(count(), 1, "a sync at start-up");
-    assert_eq!(launches.borrow()[0].1, ["--store", "personal"]);
+    assert_eq!(launches.borrow()[0].selector, ["--store", "personal"]);
+    assert!(!launches.borrow()[0].import_inbox);
 
     app.refresh_if_due(started + Duration::from_secs(4 * 60)).unwrap();
     assert_eq!(count(), 1);
@@ -267,6 +288,42 @@ fn the_tui_starts_a_sync_at_start_up_and_again_each_interval() {
     machine.ok("personal", &["config", "set", "sync.tui_fetch_minutes", "0"]);
     app.refresh_if_due(started + Duration::from_secs(60 * 60)).unwrap();
     assert_eq!(count(), 3);
+}
+
+#[test]
+fn tui_import_inbox_is_only_used_for_forced_launches_when_enabled() {
+    let (_remote, machine) = two_ledgers(None);
+    for store in ["personal", "work"] {
+        machine.ok(store, &["config", "set", "sync.tui_import_inbox", "true"]);
+    }
+
+    let started = Instant::now();
+    let (mut app, launches) = open(&machine, "personal");
+    assert_eq!(launches.borrow().len(), 1);
+    assert!(launches.borrow()[0].import_inbox, "start-up must import the inbox");
+
+    launches.borrow_mut().clear();
+    app.switch_ledger("work").unwrap();
+    assert_eq!(launches.borrow().len(), 1);
+    assert!(launches.borrow()[0].import_inbox, "switching ledgers must import the inbox");
+
+    launches.borrow_mut().clear();
+    app.refresh_if_due(started + Duration::from_secs(6 * 60)).unwrap();
+    assert_eq!(launches.borrow().len(), 1);
+    assert!(!launches.borrow()[0].import_inbox, "periodic syncs must not import the inbox");
+}
+
+#[test]
+fn tui_import_inbox_disabled_keeps_start_up_and_switch_launches_unchanged() {
+    let (_remote, machine) = two_ledgers(None);
+    let (mut app, launches) = open(&machine, "personal");
+    assert_eq!(launches.borrow().len(), 1);
+    assert!(!launches.borrow()[0].import_inbox);
+
+    launches.borrow_mut().clear();
+    app.switch_ledger("work").unwrap();
+    assert_eq!(launches.borrow().len(), 1);
+    assert!(!launches.borrow()[0].import_inbox);
 }
 
 #[test]
