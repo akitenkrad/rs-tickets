@@ -1159,11 +1159,7 @@ fn draw_list(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     width
                 };
                 let text = truncate_to_width(&format_row(app, row, selected), text_width);
-                let mut style = match row.due_state {
-                    "overdue" => Style::new().fg(Color::Red),
-                    "today" => Style::new().fg(Color::Yellow),
-                    _ => status_style(&row.category, row.pinned),
-                };
+                let mut style = list_row_style(row.due_state, &row.category, row.pinned);
                 if selected {
                     style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
                 }
@@ -1250,6 +1246,19 @@ fn images_enabled(app: &App) -> bool {
 
 fn row_progress(row: &Row) -> Option<crate::viz::progress::ProgressCounts> {
     row.progress.filter(|counts| counts.done + counts.in_progress + counts.not_started > 0)
+}
+
+/// Colour of a row on the issue list: a due date of today or before draws the row in yellow or red, except
+/// for a finished issue, which keeps the colour of its status (it is no longer something to act on).
+fn list_row_style(due_state: &str, category: &str, pinned: bool) -> Style {
+    if category == "done" {
+        return status_style(category, pinned);
+    }
+    match due_state {
+        "overdue" => Style::new().fg(Color::Red),
+        "today" => Style::new().fg(Color::Yellow),
+        _ => status_style(category, pinned),
+    }
 }
 
 /// Colour of an issue's status: pinned statuses (such as «今日やる») get their own colour so they stand out
@@ -2775,4 +2784,24 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
 
 fn display_time(value: &str) -> String {
     crate::output::local_time(value).unwrap_or_else(|_| value.to_owned())
+}
+
+#[cfg(test)]
+mod list_row_style_tests {
+    use super::*;
+
+    #[test]
+    fn done_issue_keeps_status_colour_even_when_due_today_or_overdue() {
+        let done = status_style("done", false);
+        assert_eq!(list_row_style("today", "done", false), done);
+        assert_eq!(list_row_style("overdue", "done", false), done);
+        assert_eq!(list_row_style("today", "done", true), done);
+    }
+
+    #[test]
+    fn open_issue_due_today_or_overdue_is_highlighted() {
+        assert_eq!(list_row_style("today", "new", false), Style::new().fg(Color::Yellow));
+        assert_eq!(list_row_style("overdue", "indeterminate", true), Style::new().fg(Color::Red));
+        assert_eq!(list_row_style("none", "indeterminate", false), status_style("indeterminate", false));
+    }
 }
