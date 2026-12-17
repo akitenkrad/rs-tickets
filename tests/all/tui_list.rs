@@ -453,6 +453,61 @@ fn filter_sort_fixture() -> (TempDir, App) {
     (temp, app)
 }
 
+fn done_status_filter_fixture() -> (TempDir, App) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Done status filter", "test").unwrap();
+    store.add_status("MYTASK", "Released", "done", false, None, "test").unwrap();
+    store.allow_transition("MYTASK", Some("To Do"), "Released", None, "test").unwrap();
+    store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Open issue".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    let released = store
+        .create_issue(
+            CreateIssueInput {
+                project: "MYTASK".into(),
+                issue_type: "Task".into(),
+                summary: "Released issue".into(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store.transition_issue(&released.key, "Released", Some(released.version), "test").unwrap();
+    drop(store);
+
+    let app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK AND statusCategory != Done ORDER BY key ASC".into()),
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    (temp, app)
+}
+
 fn top_level_type_filter_fixture() -> (TempDir, App) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
@@ -1331,6 +1386,45 @@ fn status_filter_quotes_japanese_values_with_spaces() {
 
     assert_eq!(app.visible_keys(), vec!["MYTASK-1"]);
     assert!(render(&app, 110, 28).contains("フィルタ: ステータス 進行 中"));
+}
+
+#[test]
+fn done_status_filter_temporarily_overrides_default_done_exclusion() {
+    let (_temp, mut app) = done_status_filter_fixture();
+    let original_query = app.query().to_owned();
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1"]);
+
+    app.handle_key(Key::Char('f')).unwrap();
+    app.handle_key(Key::Tab).unwrap();
+    for _ in 0..3 {
+        app.handle_key(Key::Down).unwrap();
+    }
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+
+    assert_eq!(app.query(), original_query);
+    assert_eq!(app.visible_keys(), vec!["MYTASK-2"]);
+    assert!(render(&app, 110, 28).contains("Released issue"));
+
+    app.handle_key(Key::Char('f')).unwrap();
+    app.handle_key(Key::Tab).unwrap();
+    for _ in 0..3 {
+        app.handle_key(Key::Down).unwrap();
+    }
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+
+    assert_eq!(app.query(), original_query);
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1"]);
+
+    app.handle_key(Key::Char('f')).unwrap();
+    app.handle_key(Key::Tab).unwrap();
+    app.handle_key(Key::Char(' ')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+
+    assert_eq!(app.query(), original_query);
+    assert_eq!(app.visible_keys(), vec!["MYTASK-1"]);
+    assert!(!render(&app, 110, 28).contains("Released issue"));
 }
 
 #[test]

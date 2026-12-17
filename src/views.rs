@@ -241,13 +241,14 @@ pub fn view_jql(store: &Store, project: &str, definition: &ViewDefinition, addit
     definition.validate()?;
     let project = store.resolve_project_key(project)?;
     let (filter, warnings) = resolve_filter(store, &project, &definition.filter)?;
+    let includes_done_status = filter_includes_done_status(store, &project, &filter)?;
     let matching_keys = matching_keys(store, &filter.text)?;
     let type_subtree_keys = type_subtree_keys(store, &project, &filter.issue_types)?;
     let mut clauses = vec![format!("project = {}", quote_if_needed(&project))];
     if definition.backlog {
         clauses.push("sprint is EMPTY".to_owned());
     }
-    if !definition.show_done {
+    if !definition.show_done && !includes_done_status {
         clauses.push("statusCategory != Done".to_owned());
     }
     if !filter.is_empty() {
@@ -261,6 +262,17 @@ pub fn view_jql(store: &Store, project: &str, definition: &ViewDefinition, addit
         None => view_jql,
     };
     Ok(ResolvedView { jql, warnings, filter })
+}
+
+pub(crate) fn filter_includes_done_status(store: &Store, project: &str, filter: &ListFilter) -> AppResult<bool> {
+    if filter.statuses.is_empty() {
+        return Ok(false);
+    }
+    Ok(store
+        .project(project)?
+        .statuses
+        .iter()
+        .any(|status| status.category == "done" && filter.statuses.contains(&status.name)))
 }
 
 pub fn summary(definition: &ViewDefinition) -> String {

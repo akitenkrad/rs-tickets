@@ -24,7 +24,7 @@ use crate::store::sprints::{CreateSprintInput, EditSprintInput, SprintAt, Sprint
 use crate::store::views::StoredView;
 use crate::store::{LedgerNames, Store};
 pub(crate) use crate::views::{DueFilter, ListFilter, ListSortField, SortDirection};
-use crate::views::{ListSort, ViewDefinition, view_jql};
+use crate::views::{ListSort, ViewDefinition, filter_includes_done_status, view_jql};
 use crate::viz::cache::ChartImageCache;
 use crate::viz::geometry::{DateSpan, Window, gantt_window, shift_window};
 use crate::viz::progress::ProgressCounts;
@@ -4973,9 +4973,14 @@ impl App {
             }
             Err(error) => return Err(error),
         };
+        let query = if filter_includes_done_status(&self.store, &project, filter)? {
+            remove_done_filter(query)
+        } else {
+            query.to_owned()
+        };
         let definition = ViewDefinition {
             version: 1,
-            query: Some(query.to_owned()),
+            query: Some(query),
             filter: filter.clone(),
             sort: sort.into(),
             // The live query already contains the done/backlog clauses. These flags are applied

@@ -10,7 +10,7 @@ use rs_tickets::store::Store;
 use rs_tickets::store::issues::CreateIssueInput;
 use rs_tickets::tui::app::{App, Key};
 use rs_tickets::tui::{editor::NoopEditor, ui};
-use rs_tickets::views::{ListFilter, ViewDefinition};
+use rs_tickets::views::{ListFilter, ViewDefinition, view_jql};
 
 fn save(db: &std::path::Path, name: &str, jql: &str) -> serde_json::Value {
     json(&run(db, &["view", "save", "--project", "DEMO", name, "--jql", jql]))
@@ -350,6 +350,102 @@ fn renamed_type_alias_resolves_and_removed_status_is_dropped_with_warning() {
     app.handle_key(Key::Char('v')).unwrap();
     app.handle_key(Key::Enter).unwrap();
     assert!(app.status_message().is_some_and(|message| message.contains("unknown status Review")));
+}
+
+#[test]
+fn view_jql_omits_done_exclusion_only_for_resolved_done_statuses() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("DEMO", "Demo", "test").unwrap();
+    store.add_status("DEMO", "Released", "done", false, None, "test").unwrap();
+    store.add_status("DEMO", "Review", "indeterminate", false, None, "test").unwrap();
+    let today = rs_tickets::clock::today().unwrap();
+
+    let definition = |status: &str| {
+        let mut filter = ListFilter::default();
+        filter.statuses.insert(status.to_owned());
+        ViewDefinition {
+            version: 1,
+            query: None,
+            filter,
+            sort: None,
+            show_done: false,
+            backlog: false,
+        }
+    };
+
+    let released = view_jql(&store, "DEMO", &definition("Released"), None, today).unwrap();
+    assert!(!released.jql.contains("statusCategory != Done"), "{}", released.jql);
+    assert!(released.jql.contains("status in (\"Released\")"), "{}", released.jql);
+
+    let review = view_jql(&store, "DEMO", &definition("Review"), None, today).unwrap();
+    assert!(review.jql.contains("statusCategory != Done"), "{}", review.jql);
+}
+
+#[test]
+fn tui_saved_view_done_status_filter_survives_effective_query_rebuild() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("DEMO", "Demo", "test").unwrap();
+    store.add_status("DEMO", "Released", "done", false, None, "test").unwrap();
+    store.allow_transition("DEMO", Some("To Do"), "Released", None, "test").unwrap();
+    let issue = store
+        .create_issue(
+            CreateIssueInput {
+                project: "DEMO".to_owned(),
+                issue_type: "Task".to_owned(),
+                summary: "Released issue".to_owned(),
+                parent: None,
+                priority: None,
+                start: None,
+                due: None,
+                points: None,
+                labels: vec![],
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap();
+    store.transition_issue(&issue.key, "Released", Some(issue.version), "test").unwrap();
+    let mut filter = ListFilter::default();
+    filter.statuses.insert("Released".to_owned());
+    store
+        .save_view(
+            "DEMO",
+            "released",
+            &ViewDefinition {
+                version: 1,
+                query: None,
+                filter,
+                sort: None,
+                show_done: false,
+                backlog: false,
+            },
+            false,
+            "test",
+        )
+        .unwrap();
+    drop(store);
+
+    let mut app = App::open_with_editor(
+        &db,
+        Some("project = DEMO AND statusCategory != Done ORDER BY key ASC".to_owned()),
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    app.handle_key(Key::Char('v')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    assert!(app.query().contains("statusCategory != Done"));
+    assert_eq!(app.visible_keys(), vec!["DEMO-1"]);
+
+    app.handle_key(Key::Char('o')).unwrap();
+    app.handle_key(Key::Enter).unwrap();
+    assert!(app.query().contains("statusCategory != Done"));
+    assert_eq!(app.visible_keys(), vec!["DEMO-1"]);
 }
 
 #[test]
