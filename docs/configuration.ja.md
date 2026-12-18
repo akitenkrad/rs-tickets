@@ -38,6 +38,14 @@ rs-tickets/
 default_jql = "project = DEMO AND statusCategory != Done ORDER BY due ASC"
 editor = "code -w"
 footer = "compact"
+layout = "dvorak"
+
+[tui.keys]
+up = "t"
+down = "h"
+left = "d"
+right = "n"
+transition = "s"
 
 [snapshot]
 path = "/home/me/dashboard/rs-tickets.snapshot.json"
@@ -54,6 +62,8 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 | `tui.default_jql` | 文字列 | `--jql` を省いた `tui` の最初の検索条件 | 最初のプロジェクトの未完了課題 |
 | `tui.editor` | 文字列 | TUI で説明とコメントを書くエディタ | [エディタ](#エディタ)を参照 |
 | `tui.footer` | `full`，`compact`，`hidden` のいずれか | TUI のキー案内の段階 | `compact` |
+| `tui.layout` | `qwerty` または `dvorak` | TUI の移動文字キープリセット | `qwerty` |
+| `tui.keys.up` / `.down` / `.left` / `.right` / `.transition` | それぞれ印字可能な1文字 | 個別の移動キーとステータス遷移ショートカットの上書き | 選んだ配列の移動キーと `s` |
 | `snapshot.path` | 文字列 | `--out` を省いた `snapshot` と，書き込みごとの自動スナップショット | 自動スナップショットなし |
 | `backup.mirrors` | 文字列の配列 | `backup` が作る追加の写し | ミラーなし |
 | `render.font` | 文字列 | `render` の PNG に描く文字 | 下記の OS 別候補で最初に使えるもの |
@@ -104,14 +114,19 @@ rs-tickets config unset <KEY>
 | `sync.tui_import_inbox` | `true` または `false` | 台帳の `local/config.toml`（台帳のみ） |
 | `sync.create_fetch_timeout_ms` | 0 以上の整数 | 台帳の `local/config.toml`（台帳のみ） |
 | `tui.footer` | `full`，`compact`，`hidden` のいずれか | データディレクトリの `config.toml`，または単一ファイルの隣の `config.toml` |
+| `tui.layout` | `qwerty` または `dvorak` | データディレクトリの `config.toml`，または単一ファイルの隣の `config.toml` |
 
-どのサブコマンドも，キー・値・ファイルを表示します（例: `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`）．設定されていないキーは `(not set)`（`--lang ja` では `（未設定）`，JSON では `null`．`rs-tickets.config/v1`）と表示し，既定値が使われます．`unset` はキーを削除します．`tui.editor` や `backup.mirrors` などほかのキーは，ファイルを直接編集します．単一ファイルで `sync.*` を指定するとエラーです．台帳はほかのコマンドと同じように選ぶので，`rs-tickets --store work config set sync.auto false` は台帳 `work` の設定を変えます．
+どのサブコマンドも，キー・値・ファイルを表示します（例: `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`）．設定されていないキーは `(not set)`（`--lang ja` では `（未設定）`，JSON では `null`．`rs-tickets.config/v1`）と表示し，既定値が使われます．`unset` はキーを削除します．`tui.editor`，`tui.keys.*`，`backup.mirrors` などほかのキーは，ファイルを直接編集します．`rs-tickets config` が扱うのは `tui.layout` までで，個別の `tui.keys.*` 上書きには対応しません．単一ファイルで `sync.*` を指定するとエラーです．台帳はほかのコマンドと同じように選ぶので，`rs-tickets --store work config set sync.auto false` は台帳 `work` の設定を変えます．
 
 ### tui
 
 `default_jql` は TUI が最初に使う検索条件です．優先順は，`tui --jql`，`default_jql`，`project = <最初のプロジェクト> AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC` の順です．[検索言語](query.ja.md)を参照してください．
 
 `footer` はキー案内の段階を保存します．設定が無い場合や値が不明な場合は `compact` を使い，不明な値は TUI の状態行で知らせます．`F` を押すか，設定画面の «キー案内» を変えるか，`config set tui.footer VALUE` を実行すると，共通の設定ファイルへすぐ書きます．
+
+`layout` は文字キーのプリセットを選びます．`qwerty` は上 / 下 / 左 / 右に `k` / `j` / `h` / `l` を使います．`dvorak` は同じ物理位置にある `t` / `h` / `d` / `n` を使います．ステータス遷移のショートカットは，どちらのプリセットでも `s` です．矢印キーは配列にかかわらず使えます．
+
+`[tui.keys]` の各値は，プリセットのキーを1個ずつ上書きします．値は印字可能な1文字である必要があり，空白，`:`，`1`〜`6`，`?`，`q` は使えません．解決後の5個のキーは互いに異なる必要があります．不正な `layout` は `qwerty` へ戻り，不正な個別の上書きは，そのキーだけを選択中のプリセットへ戻します．解決後に重複があれば，`[tui.keys]` の上書きをすべて無視し，選択中のプリセットを使います．どの場合も，TUI を開けなくする代わりに状態行で知らせます．検索，コマンドライン，作成欄，親課題選択の絞り込みなど，文字を入力している間は文字キーを移動として解釈しません．
 
 ### エディタ
 

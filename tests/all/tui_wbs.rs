@@ -669,6 +669,96 @@ fn wbs_moves_zooms_shows_all_and_returns_to_today() {
 }
 
 #[test]
+fn dvorak_wbs_uses_t_for_up_and_shift_t_for_today() {
+    let (temp, db, app) = fixture();
+    drop(app);
+    std::fs::write(temp.path().join("config.toml"), "[tui]\nlayout = \"dvorak\"\n").unwrap();
+    let mut app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK".into()),
+        GraphicsPreference::Off,
+        Lang::Ja,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
+
+    app.handle_key(Key::Char('h')).unwrap();
+    assert_eq!(app.cursor(), 1);
+    let before_up = app.wbs_window();
+    app.handle_key(Key::Char('t')).unwrap();
+    assert_eq!(app.cursor(), 0);
+    assert_eq!(app.wbs_window(), before_up, "lowercase t must move up, not jump to today");
+
+    for _ in 0..40 {
+        app.handle_key(Key::Char(']')).unwrap();
+    }
+    let today = rs_tickets::clock::today().unwrap();
+    assert!(app.wbs_window().from > today);
+    app.handle_key(Key::Char('T')).unwrap();
+    assert!(app.wbs_window().from <= today);
+    assert!(app.wbs_window().to >= today);
+}
+
+#[test]
+fn wbs_shift_t_stays_today_when_transition_is_bound_to_shift_t() {
+    let (temp, db, app) = fixture();
+    drop(app);
+    std::fs::write(temp.path().join("config.toml"), "[tui.keys]\ntransition = \"T\"\n").unwrap();
+    let mut app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK".into()),
+        GraphicsPreference::Off,
+        Lang::Ja,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
+    for _ in 0..40 {
+        app.handle_key(Key::Char(']')).unwrap();
+    }
+    let today = rs_tickets::clock::today().unwrap();
+    assert!(app.wbs_window().from > today);
+    app.handle_key(Key::Char('T')).unwrap();
+    assert!(app.wbs_window().from <= today && app.wbs_window().to >= today);
+    assert!(!render(&app).contains("ステータスの選択"));
+}
+
+#[test]
+fn configured_lowercase_t_transition_uses_shift_t_as_the_wbs_today_fallback() {
+    let (temp, db, app) = fixture();
+    drop(app);
+    std::fs::write(temp.path().join("config.toml"), "[tui.keys]\ntransition = \"t\"\n").unwrap();
+    let mut app = App::open_with_editor(
+        &db,
+        Some("project = MYTASK".into()),
+        GraphicsPreference::Off,
+        Lang::Ja,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    app.handle_key(Key::Char('4')).unwrap();
+
+    app.handle_key(Key::Char('?')).unwrap();
+    let help = render(&app);
+    assert!(help.contains("T 今日"), "{help}");
+    assert!(!help.contains("t/T  今日"), "{help}");
+    app.handle_key(Key::Esc).unwrap();
+
+    app.handle_key(Key::Char('t')).unwrap();
+    assert!(render(&app).contains("ステータスの選択"));
+    app.handle_key(Key::Esc).unwrap();
+
+    for _ in 0..40 {
+        app.handle_key(Key::Char(']')).unwrap();
+    }
+    let today = rs_tickets::clock::today().unwrap();
+    assert!(app.wbs_window().from > today);
+    app.handle_key(Key::Char('T')).unwrap();
+    assert!(app.wbs_window().from <= today && app.wbs_window().to >= today);
+}
+
+#[test]
 fn wbs_zoom_reaches_fourteen_days_and_only_then_draws_the_day_header() {
     let (_temp, _db, mut app) = fixture();
     app.handle_key(Key::Char('4')).unwrap();

@@ -71,6 +71,84 @@ pub struct TuiConfig {
     pub editor: Option<String>,
     pub footer: FooterMode,
     pub invalid_footer: Option<String>,
+    pub layout: TuiLayout,
+    pub keys: TuiKeyOverrides,
+    pub invalid_layout: Option<String>,
+    pub invalid_keys: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TuiLayout {
+    #[default]
+    Qwerty,
+    Dvorak,
+}
+
+impl TuiLayout {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Qwerty => "qwerty",
+            Self::Dvorak => "dvorak",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "qwerty" => Some(Self::Qwerty),
+            "dvorak" => Some(Self::Dvorak),
+            _ => None,
+        }
+    }
+
+    pub const fn keymap(self) -> TuiKeyMap {
+        match self {
+            Self::Qwerty => TuiKeyMap {
+                up: 'k',
+                down: 'j',
+                left: 'h',
+                right: 'l',
+                transition: 's',
+            },
+            Self::Dvorak => TuiKeyMap {
+                up: 't',
+                down: 'h',
+                left: 'd',
+                right: 'n',
+                transition: 's',
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TuiKeyOverrides {
+    pub up: Option<char>,
+    pub down: Option<char>,
+    pub left: Option<char>,
+    pub right: Option<char>,
+    pub transition: Option<char>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TuiKeyMap {
+    pub up: char,
+    pub down: char,
+    pub left: char,
+    pub right: char,
+    pub transition: char,
+}
+
+impl TuiConfig {
+    pub fn keymap(&self) -> TuiKeyMap {
+        let preset = self.layout.keymap();
+        TuiKeyMap {
+            up: self.keys.up.unwrap_or(preset.up),
+            down: self.keys.down.unwrap_or(preset.down),
+            left: self.keys.left.unwrap_or(preset.left),
+            right: self.keys.right.unwrap_or(preset.right),
+            transition: self.keys.transition.unwrap_or(preset.transition),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -219,6 +297,46 @@ fn load_file(path: &Path) -> AppResult<Config> {
             }
         }
     };
+    let (layout, invalid_layout) = match tui.and_then(|table| table.get("layout")) {
+        None => (TuiLayout::Qwerty, None),
+        Some(item) => {
+            let text = item
+                .as_value()
+                .and_then(Value::as_str)
+                .ok_or_else(|| AppError::Invalid(format!("invalid {}: tui.layout must be a string", path.display())))?;
+            match TuiLayout::parse(text) {
+                Some(layout) => (layout, None),
+                None => (TuiLayout::Qwerty, Some(text.to_owned())),
+            }
+        }
+    };
+    let key_table = match tui.and_then(|table| table.get("keys")) {
+        None => None,
+        Some(item) => Some(
+            item.as_table()
+                .ok_or_else(|| AppError::Invalid(format!("invalid {}: tui.keys must be a table", path.display())))?,
+        ),
+    };
+    let mut invalid_keys = Vec::new();
+    let mut keys = TuiKeyOverrides {
+        up: tui_key_override(key_table, "up", &path, &mut invalid_keys)?,
+        down: tui_key_override(key_table, "down", &path, &mut invalid_keys)?,
+        left: tui_key_override(key_table, "left", &path, &mut invalid_keys)?,
+        right: tui_key_override(key_table, "right", &path, &mut invalid_keys)?,
+        transition: tui_key_override(key_table, "transition", &path, &mut invalid_keys)?,
+    };
+    let resolved = TuiConfig {
+        layout,
+        keys,
+        ..TuiConfig::default()
+    }
+    .keymap();
+    let resolved_keys = [resolved.up, resolved.down, resolved.left, resolved.right, resolved.transition];
+    if resolved_keys.iter().enumerate().any(|(index, key)| resolved_keys[..index].contains(key)) {
+        invalid_keys.push("duplicate tui.keys bindings".to_owned());
+        keys = TuiKeyOverrides::default();
+    }
+    let invalid_keys = (!invalid_keys.is_empty()).then(|| invalid_keys.join(", "));
     let render = table(&document, "render", &path)?;
     let font = match render.and_then(|table| table.get("font")) {
         None => None,
@@ -244,6 +362,10 @@ fn load_file(path: &Path) -> AppResult<Config> {
             editor,
             footer,
             invalid_footer,
+            layout,
+            keys,
+            invalid_layout,
+            invalid_keys,
         },
         render: RenderConfig { font },
         obsidian: ObsidianConfig {
@@ -310,6 +432,12 @@ fn save_file(path: &Path, config: &Config, sections: Sections) -> AppResult<()> 
             }
         }
     }
+    replace_preserving_decor(table_key_mut(&mut document, "tui", "layout", &path)?, value(config.tui.layout.as_str()));
+    save_tui_key(&mut document, "up", config.tui.keys.up, &path)?;
+    save_tui_key(&mut document, "down", config.tui.keys.down, &path)?;
+    save_tui_key(&mut document, "left", config.tui.keys.left, &path)?;
+    save_tui_key(&mut document, "right", config.tui.keys.right, &path)?;
+    save_tui_key(&mut document, "transition", config.tui.keys.transition, &path)?;
     replace_preserving_decor(table_key_mut(&mut document, "tui", "footer", &path)?, value(config.tui.footer.as_str()));
     match &config.render.font {
         Some(font) => replace_preserving_decor(table_key_mut(&mut document, "render", "font", &path)?, value(font)),
@@ -343,6 +471,48 @@ fn optional_string(table: Option<&Table>, key: &str, path: &Path) -> AppResult<O
                 .ok_or_else(|| AppError::Invalid(format!("invalid {}: obsidian.{key} must be a string", path.display())))
         })
         .transpose()
+}
+
+fn tui_key_override(table: Option<&Table>, key: &str, path: &Path, invalid: &mut Vec<String>) -> AppResult<Option<char>> {
+    let Some(item) = table.and_then(|table| table.get(key)) else {
+        return Ok(None);
+    };
+    let text = item
+        .as_value()
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::Invalid(format!("invalid {}: tui.keys.{key} must be a string", path.display())))?;
+    let mut characters = text.chars();
+    let character = characters.next();
+    let valid = character.is_some_and(is_valid_tui_key) && characters.next().is_none();
+    if valid {
+        Ok(character)
+    } else {
+        invalid.push(format!("tui.keys.{key} = {text:?}"));
+        Ok(None)
+    }
+}
+
+fn is_valid_tui_key(character: char) -> bool {
+    unicode_width::UnicodeWidthChar::width(character).is_some_and(|width| width > 0)
+        && !character.is_whitespace()
+        && !matches!(character, ':' | '1'..='6' | '?' | 'q')
+}
+
+fn save_tui_key(document: &mut DocumentMut, key: &str, character: Option<char>, path: &Path) -> AppResult<()> {
+    match character {
+        Some(character) => replace_preserving_decor(nested_table_key_mut(document, "tui", "keys", key, path)?, value(character.to_string())),
+        None => {
+            if let Some(table) = document
+                .get_mut("tui")
+                .and_then(Item::as_table_mut)
+                .and_then(|table| table.get_mut("keys"))
+                .and_then(Item::as_table_mut)
+            {
+                table.remove(key);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn string_array(table: Option<&Table>, key: &str, path: &Path) -> AppResult<Option<Vec<String>>> {
@@ -419,4 +589,22 @@ fn table_key_mut<'a>(document: &'a mut DocumentMut, table_name: &str, key: &str,
         .and_then(Item::as_table_mut)
         .ok_or_else(|| AppError::Invalid(format!("invalid {}: {table_name} must be a table", path.display())))?;
     Ok(&mut table[key])
+}
+
+fn nested_table_key_mut<'a>(document: &'a mut DocumentMut, table_name: &str, nested_name: &str, key: &str, path: &Path) -> AppResult<&'a mut Item> {
+    if !document.contains_key(table_name) {
+        document.insert(table_name, Item::Table(Table::new()));
+    }
+    let table = document
+        .get_mut(table_name)
+        .and_then(Item::as_table_mut)
+        .ok_or_else(|| AppError::Invalid(format!("invalid {}: {table_name} must be a table", path.display())))?;
+    if !table.contains_key(nested_name) {
+        table.insert(nested_name, Item::Table(Table::new()));
+    }
+    let nested = table
+        .get_mut(nested_name)
+        .and_then(Item::as_table_mut)
+        .ok_or_else(|| AppError::Invalid(format!("invalid {}: {table_name}.{nested_name} must be a table", path.display())))?;
+    Ok(&mut nested[key])
 }

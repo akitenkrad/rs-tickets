@@ -283,6 +283,29 @@ fn tui_overwrite_delete_confirmations_and_rename_change_persisted_views() {
 }
 
 #[test]
+fn dvorak_saved_view_modal_keeps_d_as_delete() {
+    let (temp, db, mut app) = tui_fixture();
+    super::support::tui_command(&mut app, "view save");
+    type_text(&mut app, "mine");
+    app.handle_key(Key::Enter).unwrap();
+    drop(app);
+
+    std::fs::write(temp.path().join("config.toml"), "[tui]\nlayout = \"dvorak\"\n").unwrap();
+    let mut app = App::open_with_editor(
+        &db,
+        Some("project = DEMO ORDER BY key ASC".to_owned()),
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    app.handle_key(Key::Char('v')).unwrap();
+    app.handle_key(Key::Char('d')).unwrap();
+    let confirmation = render(&app);
+    assert!(confirmation.contains("Delete"), "{confirmation}");
+}
+
+#[test]
 fn renamed_type_alias_resolves_and_removed_status_is_dropped_with_warning() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");

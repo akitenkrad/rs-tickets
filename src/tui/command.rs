@@ -62,6 +62,7 @@ use CommandScreen::{Calendar, Detail, List, Planning, Settings, Sprint, Wbs};
 
 const ALL: &[CommandScreen] = &[List, Detail, Sprint, Planning, Wbs, Calendar, Settings];
 const ISSUES: &[CommandScreen] = &[List, Detail, Sprint, Planning, Wbs];
+const TRANSITION: &[CommandScreen] = &[List, Detail, Sprint, Planning, Wbs, Calendar];
 const LIST_ONLY: &[CommandScreen] = &[List];
 const LIST_CALENDAR: &[CommandScreen] = &[List, Calendar];
 const SPRINTS: &[CommandScreen] = &[Sprint, Planning];
@@ -79,7 +80,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "transition",
         aliases: &["st"],
         usage: "transition <status>",
-        screens: ISSUES,
+        screens: TRANSITION,
     },
     CommandSpec {
         id: CommandId::Priority,

@@ -73,6 +73,15 @@ fn fixture(lang: Lang) -> (TempDir, App) {
     (temp, app)
 }
 
+fn fixture_with_config(lang: Lang, config: &str) -> (TempDir, App) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    seed(&db);
+    std::fs::write(temp.path().join("config.toml"), config).unwrap();
+    let app = App::open_with_editor(&db, Some("project = MYTASK".into()), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap();
+    (temp, app)
+}
+
 struct NoSync;
 
 impl SyncLauncher for NoSync {
@@ -234,6 +243,71 @@ fn g_and_shift_g_and_half_pages_move_on_the_list() {
     assert_eq!(app.cursor(), 0);
     press(&mut app, &[Key::Ctrl('u')]);
     assert_eq!(app.cursor(), 0);
+}
+
+#[test]
+fn dvorak_uses_h_for_down_and_t_for_up_on_the_list() {
+    let (_temp, mut app) = fixture_with_config(Lang::En, "[tui]\nlayout = \"dvorak\"\n");
+    assert_eq!(app.cursor(), 0);
+    press(&mut app, &[Key::Char('h'), Key::Char('h')]);
+    assert_eq!(app.cursor(), 2);
+    press(&mut app, &[Key::Char('t')]);
+    assert_eq!(app.cursor(), 1);
+}
+
+#[test]
+fn qwerty_keeps_j_for_down_and_k_for_up_on_the_list() {
+    let (_temp, mut app) = fixture_with_config(Lang::En, "[tui]\nlayout = \"qwerty\"\n");
+    assert_eq!(app.cursor(), 0);
+    press(&mut app, &[Key::Char('j'), Key::Char('j')]);
+    assert_eq!(app.cursor(), 2);
+    press(&mut app, &[Key::Char('k')]);
+    assert_eq!(app.cursor(), 1);
+}
+
+#[test]
+fn dvorak_movement_letters_are_text_while_search_is_being_edited() {
+    let (_temp, mut app) = fixture_with_config(Lang::En, "[tui]\nlayout = \"dvorak\"\n");
+    press(&mut app, &[Key::Char('/'), Key::Char('h'), Key::Char('t')]);
+    let search = render(&app, 110, 28);
+    assert!(search.contains("ht"), "{search}");
+    assert_eq!(app.cursor(), 0);
+}
+
+#[test]
+fn transition_shortcut_opens_status_from_issue_screens() {
+    for keys in [vec![], vec![Key::Char('2')], vec![Key::Char('3')], vec![Key::Char('4')]] {
+        let (_temp, mut app) = fixture(Lang::En);
+        press(&mut app, &keys);
+        press(&mut app, &[Key::Char('s')]);
+        let status = render(&app, 110, 28);
+        assert!(status.contains("Select status"), "keys {keys:?}: {status}");
+    }
+}
+
+#[test]
+fn configured_transition_shortcut_replaces_s() {
+    let (_temp, mut app) = fixture_with_config(Lang::En, "[tui.keys]\ntransition = \"u\"\n");
+    press(&mut app, &[Key::Char('s')]);
+    assert!(!render(&app, 110, 28).contains("Select status"));
+    press(&mut app, &[Key::Char('u')]);
+    assert!(render(&app, 110, 28).contains("Select status"));
+}
+
+#[test]
+fn transition_shortcut_matches_the_command_in_all_ledgers() {
+    let (_shortcut_temp, mut shortcut) = ledger_fixture(Lang::En);
+    super::support::tui_command(&mut shortcut, "store all");
+    press(&mut shortcut, &[Key::Char('s')]);
+
+    let (_command_temp, mut command) = ledger_fixture(Lang::En);
+    super::support::tui_command(&mut command, "store all");
+    super::support::tui_command(&mut command, "transition");
+
+    assert_eq!(shortcut.status_message(), command.status_message());
+    assert_eq!(shortcut.is_all_stores(), command.is_all_stores());
+    assert!(render(&shortcut, 110, 28).contains("Select status"));
+    assert!(render(&command, 110, 28).contains("Select status"));
 }
 
 #[test]

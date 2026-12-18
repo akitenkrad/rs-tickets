@@ -215,7 +215,7 @@ fn command_history_is_session_local_and_removed_write_keys_do_nothing() {
     app.handle_key(Key::Esc).unwrap();
 
     let version = Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().version;
-    for key in ['s', 'd', 'n', 'm', 'p', 'e', 'c', 'N', 'E', 'S', 'C', 'D', '>', '<', 'V', 'L', 'A', 'F'] {
+    for key in ['d', 'n', 'm', 'p', 'e', 'c', 'N', 'E', 'S', 'C', 'D', '>', '<', 'V', 'L', 'A', 'F'] {
         app.handle_key(Key::Char(key)).unwrap();
     }
     assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().version, version);

@@ -38,6 +38,14 @@ All keys are optional:
 default_jql = "project = DEMO AND statusCategory != Done ORDER BY due ASC"
 editor = "code -w"
 footer = "compact"
+layout = "dvorak"
+
+[tui.keys]
+up = "t"
+down = "h"
+left = "d"
+right = "n"
+transition = "s"
 
 [snapshot]
 path = "/home/me/dashboard/rs-tickets.snapshot.json"
@@ -54,6 +62,8 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 | `tui.default_jql` | string | Initial query of `tui` when `--jql` is not given | The first project's unfinished issues |
 | `tui.editor` | string | Editor for descriptions and comments in the TUI | See [Editor](#editor) |
 | `tui.footer` | `full`, `compact`, or `hidden` | TUI key-guide level | `compact` |
+| `tui.layout` | `qwerty` or `dvorak` | Preset for the TUI's letter movement keys | `qwerty` |
+| `tui.keys.up` / `.down` / `.left` / `.right` / `.transition` | one printable character each | Overrides for individual movement keys and the status-transition shortcut | The selected layout's movement keys and `s` |
 | `snapshot.path` | string | `snapshot` without `--out`, and the automatic snapshot after each write | No automatic snapshot |
 | `backup.mirrors` | array of strings | Extra copies made by `backup` | No mirrors |
 | `render.font` | string | Text in `render` PNG files | First usable platform candidate listed below |
@@ -104,14 +114,19 @@ rs-tickets config unset <KEY>
 | `sync.tui_import_inbox` | `true` or `false` | the ledger's `local/config.toml` (ledgers only) |
 | `sync.create_fetch_timeout_ms` | a whole number, 0 or more | the ledger's `local/config.toml` (ledgers only) |
 | `tui.footer` | `full`, `compact`, or `hidden` | the data directory's `config.toml`, or the `config.toml` beside a single file |
+| `tui.layout` | `qwerty` or `dvorak` | the data directory's `config.toml`, or the `config.toml` beside a single file |
 
-Every command prints the key, its value, and the file, for example `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`. A key that is not set is shown as `(not set)` (`null` in JSON, `rs-tickets.config/v1`); its default then applies. `unset` removes the key. Other keys, such as `tui.editor` or `backup.mirrors`, are edited in the file itself. A `sync.*` key on a single file is an error. The ledger is chosen as for any other command, so `rs-tickets --store work config set sync.auto false` changes the ledger `work`.
+Every command prints the key, its value, and the file, for example `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`. A key that is not set is shown as `(not set)` (`null` in JSON, `rs-tickets.config/v1`); its default then applies. `unset` removes the key. Other keys, such as `tui.editor`, `tui.keys.*`, or `backup.mirrors`, are edited in the file itself; `rs-tickets config` supports `tui.layout`, but not the individual `tui.keys.*` overrides. A `sync.*` key on a single file is an error. The ledger is chosen as for any other command, so `rs-tickets --store work config set sync.auto false` changes the ledger `work`.
 
 ### tui
 
 `default_jql` is the query the TUI starts with. The order is: `tui --jql`, then `default_jql`, then `project = <first project> AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC`. See [Query language](query.md).
 
 `footer` stores the key-guide level. A missing or unknown value uses `compact`; the TUI reports an unknown value in its status line. Pressing `F`, changing Key guide on the Settings screen, or `config set tui.footer VALUE` writes the shared configuration immediately.
+
+`layout` selects the letter-key preset. `qwerty` uses `k` / `j` / `h` / `l` for up / down / left / right. `dvorak` uses the letters on the same physical keys: `t` / `h` / `d` / `n`. The transition shortcut is `s` in both presets. Arrow keys remain available with either layout.
+
+Each value under `[tui.keys]` overrides one preset key. It must be exactly one printable character other than space, `:`, `1` through `6`, `?`, or `q`, and the five resolved keys must be distinct. An invalid layout falls back to `qwerty`, and an invalid individual override falls back to that key from the selected preset. If the resolved keys contain a duplicate, all `[tui.keys]` overrides are ignored and the selected preset is used. Each case is reported in the TUI status line instead of preventing the TUI from opening. Letter keys are not interpreted as movement while text is being entered, such as in search, the command line, creation fields, or a parent-picker filter.
 
 ### Editor
 

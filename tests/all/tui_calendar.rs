@@ -518,6 +518,70 @@ fn calendar_navigation_moves_days_months_weeks_and_today() {
 }
 
 #[test]
+fn dvorak_calendar_uses_t_for_up_and_shift_t_for_today() {
+    let (temp, db, app) = fixture();
+    drop(app);
+    std::fs::write(temp.path().join("config.toml"), "[tui]\nlayout = \"dvorak\"\n").unwrap();
+    let mut app = open(&db, Lang::En);
+    let today = app.calendar_date();
+    app.handle_key(Key::Char('5')).unwrap();
+    app.handle_key(Key::Char('g')).unwrap();
+    let first = first_of_month(today);
+    app.handle_key(Key::Char('h')).unwrap();
+    assert_eq!(app.calendar_date(), first.checked_add(7.days()).unwrap());
+    app.handle_key(Key::Char('t')).unwrap();
+    assert_eq!(app.calendar_date(), first);
+
+    app.handle_key(Key::Char(']')).unwrap();
+    assert_ne!(app.calendar_date(), today);
+    app.handle_key(Key::Char('T')).unwrap();
+    assert_eq!(app.calendar_date(), today);
+}
+
+#[test]
+fn transition_shortcut_opens_status_for_the_calendar_issue() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let today = rs_tickets::clock::today().unwrap();
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("CAL", "Calendar", "test").unwrap();
+    create(&mut store, "selected today", Some(today), Some(today));
+    drop(store);
+    let mut app = open(&db, Lang::En);
+    app.handle_key(Key::Char('5')).unwrap();
+    app.handle_key(Key::Char('s')).unwrap();
+    let status = render(&app, 110, 30);
+    assert!(status.contains("Select status"), "{status}");
+}
+
+#[test]
+fn calendar_transition_command_and_shortcut_choose_among_multiple_issues() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    let today = rs_tickets::clock::today().unwrap();
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("CAL", "Calendar", "test").unwrap();
+    create(&mut store, "first today", Some(today), Some(today));
+    create(&mut store, "second today", Some(today), Some(today));
+    drop(store);
+
+    for shortcut in [false, true] {
+        let mut app = open(&db, Lang::En);
+        app.handle_key(Key::Char('5')).unwrap();
+        if shortcut {
+            app.handle_key(Key::Char('s')).unwrap();
+        } else {
+            super::support::tui_command(&mut app, "transition");
+        }
+        let choices = render(&app, 110, 30);
+        assert!(choices.contains("Issues on this date"), "{choices}");
+        app.handle_key(Key::Enter).unwrap();
+        let status = render(&app, 110, 30);
+        assert!(status.contains("Select status"), "{status}");
+    }
+}
+
+#[test]
 fn number_keys_five_and_six_and_tabs_include_calendar() {
     let (_temp, _db, mut app) = fixture();
     app.handle_key(Key::Char('5')).unwrap();

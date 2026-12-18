@@ -48,15 +48,17 @@ Leaving the detail view with a number or `Tab` does not come back to it. In ever
 
 **Tab row.** The top line always shows the six screens, with the current one in bold and underlined (Issues while the details are open). At its right are the issue count and, in a [ledger](#ledgers), the ledger shown (`All ledgers` in the view of every ledger); a single file shows no name. On a narrow terminal the `Tab switch` hint goes first, then the count, then the program name and some of the room between the tabs; the ledger name stays as long as anything on the right does.
 
-**Footer.** The key guide contains keys only. The default, `compact`, uses one line for the main keys of the current screen and the shared keys. `full` uses a grouped two-line screen guide and a separate shared-key line. `hidden` leaves only the status line, with a dim `? :` reminder. Change the level with `:set footer` or on the Settings screen; it is saved as `[tui] footer`. Commands are listed only in help.
+**Footer.** The key guide contains keys only. The default, `compact`, uses one line for the main keys of the current screen and the shared keys. `full` uses a grouped two-line screen guide and a separate shared-key line. `hidden` leaves only the status line, with a dim `? :` reminder. Change the level with `:set footer` or on the Settings screen; it is saved as `[tui] footer`. Commands are listed only in help. Movement and status entries show the keys resolved from `[tui] layout` and `[tui.keys]`, not fixed QWERTY letters.
 
 **Errors.** When a key fails, or the periodic refresh does, the error is shown in the status line and the TUI stays open. The next key clears it.
 
-**Help (`?` or `:help`).** Has two sections: the keys of the current screen, followed by the commands available there. `:help <command>` opens the description of one command.
+**Help (`?` or `:help`).** Has two sections: the keys of the current screen, followed by the commands available there. `:help <command>` opens the description of one command. Like the footer, key help shows the configured movement and transition letters.
 
 ### Movement
 
-The same keys move on every screen and in every dialog that lists choices.
+The tables in this guide show the QWERTY defaults. `[tui] layout = "dvorak"` changes up / down / left / right from `k` / `j` / `h` / `l` to `t` / `h` / `d` / `n`; `[tui.keys]` can override any one of them. Arrow keys always work. See [Configuration](configuration.md#tui).
+
+Resolved movement keys are used on every screen and in every dialog that uses that direction. If a configured movement letter collides with another action in that context, movement takes priority; a letter for a direction that the context does not use keeps its existing action. While a text field is active—search, the command line, creation fields, parent filtering, and similar inputs—letters are inserted and are not interpreted as movement.
 
 | Key | Action |
 |---|---|
@@ -66,6 +68,10 @@ The same keys move on every screen and in every dialog that lists choices.
 | `Enter` | Show the details of the selected issue |
 | `Esc` | Go back from the details; on Issues, leave a search, or else clear the filter; on Planning, clear the filter; otherwise nothing |
 | `←` `→`, `h` `l` | The arrows always mean the same as `h` / `l`: on Issues and WBS fold / open (or select the parent); on Planning switch tables; on Calendar move one day |
+
+### Status shortcut
+
+The transition key (`s` by default, configurable as `[tui.keys] transition`) opens the same status chooser as `:transition` on Issues, Detail, Sprint, Planning, WBS, and Calendar. It targets the selected issue; on Detail it targets the issue being displayed. With no issue selected, it reports the same unavailable message as `:transition`. In the every-ledger view it operates on the selected issue in that issue's ledger, just like the command.
 
 ## Command mode
 
@@ -112,6 +118,7 @@ The list shows the query result as a tree: epics, then their tasks, then subtask
 | `x` | Show or hide completed issues |
 | `b` | Toggle the backlog view |
 | `O` | Open the selected issue's notes (see [Obsidian notes](#obsidian-notes)) |
+| `s` (configurable) | Open the status chooser for the selected issue |
 
 **Search (`/`).** Type a query and press `Enter`. Text that does not parse as a query becomes a case-insensitive summary search (`summary ~ "text"`). If the query cannot run, the list stays as it was and the error is shown. `Esc` returns to the list before the search.
 
@@ -135,7 +142,7 @@ The list shows the query result as a tree: epics, then their tasks, then subtask
 | `Enter` | Apply |
 | `Esc` | Cancel |
 
-In the Labels field, typing narrows the candidates; `↓` moves from the typed text to the candidates and `↑` on the first candidate moves back. In the Text field, typed characters, including `c` and space, are added to the text. In both fields `j` and `k` are typed as letters; use `↑` `↓` to move.
+In the Labels field, typing narrows the candidates; `↓` moves from the typed text to the candidates and `↑` on the first candidate moves back. In the Text field, typed characters, including `c` and space, are added to the text. In both fields the configured movement letters are typed as letters; use `↑` `↓` to move.
 
 Filters are kept separately from the query, so changing the query or toggling the backlog or completed issues does not clear them. When a filter is applied, branches are opened so that the matching issues are visible.
 
@@ -145,7 +152,7 @@ Filters are kept separately from the query, so changing the query or toggling th
 
 The header shows `View: <name>` beside the Query/Filter/Sort lines while the recalled or newly saved state is unchanged. It shows `View: <name>*` after changing the query, filter, sort, completed toggle, or backlog toggle. Saved filter values are names. A type renamed through `project type rename` resolves through its alias; a missing type or status is dropped and reported in the status line.
 
-**Status (`:transition`).** Without an argument, lists the statuses the workflow allows. `↑` `↓` select and `Enter` applies. When you choose a status of category `done` for an issue that has unfinished descendants, a confirmation dialog shows how many there are and up to three of their keys. Press `y` to move the issue and every unfinished descendant to that status in one transaction, or `n` or `Esc` to change nothing.
+**Status (`s`, `:transition`).** The configurable transition key, or the command without an argument, lists the statuses the workflow allows. `↑` `↓` select and `Enter` applies. When you choose a status of category `done` for an issue that has unfinished descendants, a confirmation dialog shows how many there are and up to three of their keys. Press `y` to move the issue and every unfinished descendant to that status in one transaction, or `n` or `Esc` to change nothing.
 
 **Dates (`:dates`, `:due`, `:start`).** The dialog edits the start and due dates as `YYYY-MM-DD`. `Tab` switches between them, `Backspace` deletes a character, an empty field clears the date, and `Enter` saves. An invalid date, or a start date after the due date, is rejected. `:due` and `:start` with a date, or `none`, apply directly.
 
@@ -169,6 +176,7 @@ If the selected issue is a valid parent for the default type—one hierarchy lev
 | `←`, `h`, `Esc`, `q` | Return to the screen the view was opened from |
 | `1`–`6`, `Tab`, `Shift+Tab` | Go to another screen |
 | `O` | Open the issue's notes (previously `o`; `o` now does nothing here) |
+| `s` (configurable) | Open the status chooser for the displayed issue |
 | `r` | Reload |
 | `?` | Key help |
 
@@ -202,6 +210,7 @@ The Sprint screen shows one sprint of the project of the selected issue: its nam
 | `x` | Show or hide completed issues of this sprint |
 | `o` | Cycle the sort: key, summary, due date, status |
 | `O` | Open the selected issue's notes |
+| `s` (configurable) | Open the status chooser for the selected issue |
 | `3` | Plan the sprint on the Planning screen |
 
 Issues in a pinned status always come first.
@@ -232,9 +241,10 @@ The WBS screen shows issues as a numbered work breakdown (1, 1.1, 1.1.1) next to
 | `[` / `]` | Move the calendar window seven days back / forward (previously `←` / `→`) |
 | `+` / `-` | Zoom in / out through 14, 30, 60, 90, 180 (initial), and 365 days, centered on today |
 | `a` | Show the full dated range with seven days of margin |
-| `t` | Center on today |
+| `T` (also `t` when it is not assigned to another configured action) | Center on today |
 | `v` | Switch the source between the issue query and the sprint selected on the Sprint screen |
 | `x` | With the sprint source, show or hide completed issues |
+| `s` (configurable) | Open the status chooser for the selected issue |
 | `Enter` | Show the selected issue's details |
 
 With the issue-query source, the WBS uses the query of the Issues screen without its filter and sort settings. With the sprint source, it shows the issues of the selected sprint and aligns the calendar window with the sprint's dates.
@@ -254,9 +264,10 @@ Press `m` for the week view. It keeps the selected date and shows its Monday-to-
 | `g` / `G` | First / last day of the month | First / last issue row |
 | `Ctrl+u` / `Ctrl+d` | Move by half a page of weeks | Move by half a page of issue rows |
 | `[` / `]` | Previous / next month | Previous / next week |
-| `t` | Return to today | Return to today |
+| `T` (also `t` when it is not assigned to another configured action) | Return to today | Return to today |
 | `m` | Switch to week view | Switch to month view |
 | `v` | Choose a saved view | Choose a saved view |
+| `s` (configurable) | Open the status chooser for the selected issue | Open the status chooser for the selected issue |
 | `Esc` | Remove the selected view | Remove the selected view |
 | `Enter` | Open the only issue on the selected date, or choose one when several overlap | Open the selected row's issue |
 
@@ -298,7 +309,7 @@ When [ledgers](sync.md) are registered, the TUI opens the ledger chosen as for a
 **Every ledger (`:store all`).** The Issues screen lists the unfinished issues of every ledger as a tree, and Calendar shows them as bands, with keys such as `work:TASK-12`. In this view:
 
 - `x` shows or hides completed issues, and `Z` opens every branch.
-- `Enter`, issue commands, and `O` act on the selected issue in its own ledger, so changes are written there.
+- `Enter`, issue commands, `O`, and the transition shortcut act on the selected issue in its own ledger, so changes are written there.
 - Query, filter, sort, saved views, backlog, and creating issues are not available; the status line says so. Run `:store all` again to leave the view.
 - Moving to the Sprint, Planning, WBS, or Settings screen leaves the view, since those screens show one ledger. Calendar remains available.
 
@@ -318,8 +329,8 @@ All writes use the same operations as the CLI, record the actor `tui`, and pass 
 
 Open Planning with `3`. Tab order is Issues → Sprint → Planning → WBS → Calendar → Settings. The left table contains incomplete, unarchived level-zero Backlog issues which are not in an active or future sprint. The right table contains every issue in the selected active or future sprint, including dimmed completed issues.
 
-Use `[`/`]` to select a sprint, `h`/`l` or the arrow keys to change tables, `j`/`k`, `g`/`G`, and `Ctrl+d`/`Ctrl+u` to move, and Space to mark multiple rows. `:sprint add` moves marked Backlog issues into the selected sprint and `:backlog` returns marked incomplete sprint issues to the Backlog. Each batch is one operation. `:points` edits points, `o` cycles Backlog ordering, `/` filters by key or summary (`Esc` clears the filter), `:sprint new` creates a sprint, and Enter opens details. The summary shows planned and completed points, the average velocity of the latest three closed sprints, load, and unestimated count. Up to six closed-sprint velocity rows are shown when space permits.
+Use `[`/`]` to select a sprint, the configured left/right keys or the arrow keys to change tables, the configured up/down keys, `g`/`G`, and `Ctrl+d`/`Ctrl+u` to move, and Space to mark multiple rows. The transition key (`s` by default) opens the status chooser for the selected issue. `:sprint add` moves marked Backlog issues into the selected sprint and `:backlog` returns marked incomplete sprint issues to the Backlog. Each batch is one operation. `:points` edits points, `o` cycles Backlog ordering, `/` filters by key or summary (`Esc` clears the filter), `:sprint new` creates a sprint, and Enter opens details. The summary shows planned and completed points, the average velocity of the latest three closed sprints, load, and unestimated count. Up to six closed-sprint velocity rows are shown when space permits.
 
 ## Obsidian notes
 
-The detail screen shows linked notes when present. Press `O` there, or on Issues, Sprint, or Planning, to open the notes of the issue (on the detail view this was `o` in earlier versions). A chooser is shown when several notes are available; use `j`/`k` (`g`/`G` for the first or last), a number, and Enter, or Esc to cancel. When `vault_path` is configured, the TUI builds the reverse-lookup index in the background at startup. Description links remain available while it is building, and the detail screen updates when it finishes. Refresh with `r` to rebuild the index in the background.
+The detail screen shows linked notes when present. Press `O` there, or on Issues, Sprint, or Planning, to open the notes of the issue (on the detail view this was `o` in earlier versions). A chooser is shown when several notes are available; use the configured up/down keys (`k`/`j` by default), `g`/`G` for the first or last, a number, and Enter, or Esc to cancel. When `vault_path` is configured, the TUI builds the reverse-lookup index in the background at startup. Description links remain available while it is building, and the detail screen updates when it finishes. Refresh with `r` to rebuild the index in the background.

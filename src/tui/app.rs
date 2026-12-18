@@ -650,6 +650,13 @@ pub(crate) enum Modal {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum CalendarIssueAction {
+    #[default]
+    Detail,
+    Status,
+}
+
 struct ActiveView {
     name: String,
     state: ViewDefinition,
@@ -822,6 +829,7 @@ pub struct App {
     editor_environment: EditorEnvironment,
     settings_selected: usize,
     footer_mode: config::FooterMode,
+    keymap: config::TuiKeyMap,
     full_redraw: bool,
     sprints: Vec<SprintData>,
     navigable_sprint_rows: Vec<i64>,
@@ -858,6 +866,7 @@ pub struct App {
     calendar_undated: usize,
     calendar_selected: usize,
     calendar_view: Option<StoredView>,
+    calendar_issue_action: CalendarIssueAction,
     pub(crate) graphics_detection: GraphicsDetection,
     pub(crate) chart_images: RefCell<ChartImageCache>,
     /// The registered ledgers (empty for a single file).
@@ -946,6 +955,8 @@ impl App {
         let revision = store.revision()?;
         let today = crate::clock::today()?;
         let status_ranks = load_status_ranks(&store)?;
+        let keymap = loaded_config.tui.keymap();
+        let status = config_warnings(&loaded_config.tui, lang);
         let mut app = Self {
             store,
             database: database.to_owned(),
@@ -979,10 +990,7 @@ impl App {
             modal: None,
             command_line: None,
             command_history: History::default(),
-            status: loaded_config.tui.invalid_footer.as_deref().map(|value| match lang {
-                Lang::En => format!("Unknown key guide setting {value:?}; using 1 line"),
-                Lang::Ja => format!("案内の設定値 {value:?} は不明です．1 行を使います"),
-            }),
+            status,
             quit: false,
             revision,
             last_revision_check: Instant::now(),
@@ -990,6 +998,7 @@ impl App {
             editor_environment,
             settings_selected: 0,
             footer_mode: loaded_config.tui.footer,
+            keymap,
             full_redraw: false,
             sprints: Vec::new(),
             navigable_sprint_rows: Vec::new(),
@@ -1026,6 +1035,7 @@ impl App {
             calendar_undated: 0,
             calendar_selected: 0,
             calendar_view: None,
+            calendar_issue_action: CalendarIssueAction::Detail,
             graphics_detection: GraphicsDetection {
                 mode: GraphicsMode::Off,
                 cell_pixels: None,
@@ -1096,6 +1106,17 @@ impl App {
             Key::Tab => return self.switch_screen(self.screen.tab_after(1)),
             Key::BackTab => return self.switch_screen(self.screen.tab_after(-1)),
             _ => {}
+        }
+        let today_key = matches!(self.screen, Screen::Wbs | Screen::Calendar)
+            && (key == Key::Char('T') || (key == Key::Char('t') && self.keymap.transition != 't'));
+        if !today_key
+            && matches!(
+                self.screen,
+                Screen::List | Screen::Detail | Screen::Sprint | Screen::Planning | Screen::Wbs | Screen::Calendar
+            )
+            && key == Key::Char(self.keymap.transition)
+        {
+            return self.execute_command_text("transition");
         }
         match self.screen {
             Screen::List => self.handle_list_key(key),
@@ -1367,12 +1388,15 @@ impl App {
         isize::try_from((self.page_rows.get() / 2).max(1)).unwrap_or(1)
     }
 
-    /// The step of a movement key shared by every screen: ↑↓/jk one row, Ctrl+d/Ctrl+u half a
+    /// The step of a movement key shared by every screen: the configured vertical keys one row,
+    /// Ctrl+d/Ctrl+u half a
     /// page, g/G the first and the last row (`isize::MIN` / `isize::MAX`).
     fn movement(&self, key: Key) -> Option<isize> {
         match key {
-            Key::Up | Key::Char('k') => Some(-1),
-            Key::Down | Key::Char('j') => Some(1),
+            Key::Up => Some(-1),
+            Key::Down => Some(1),
+            Key::Char(character) if character == self.keymap.up => Some(-1),
+            Key::Char(character) if character == self.keymap.down => Some(1),
             Key::Ctrl('d') => Some(self.half_page()),
             Key::Ctrl('u') => Some(-self.half_page()),
             Key::Char('g') => Some(isize::MIN),
@@ -1417,6 +1441,10 @@ impl App {
 
     pub(crate) fn footer_mode(&self) -> config::FooterMode {
         self.footer_mode
+    }
+
+    pub(crate) fn keymap(&self) -> config::TuiKeyMap {
+        self.keymap
     }
 
     pub(crate) fn settings_selected(&self) -> usize {
@@ -1786,6 +1814,7 @@ impl App {
                 | CommandId::Backlog
                 | CommandId::Open
         ) && self.command_targets().is_empty()
+            && !(parsed.id == CommandId::Transition && parsed.args.is_empty() && self.screen == Screen::Calendar)
         {
             self.command_unavailable();
             return Ok(());
@@ -2152,14 +2181,20 @@ impl App {
                 _ => {}
             }
         }
+        if is_direction_key(key, Key::Right, self.keymap.right) {
+            self.expand_selected()?;
+            return Ok(());
+        }
+        if is_direction_key(key, Key::Left, self.keymap.left) {
+            self.collapse_or_parent()?;
+            return Ok(());
+        }
         if let Some(step) = self.movement(key) {
             self.move_selection(step);
             return Ok(());
         }
         match key {
-            Key::Right | Key::Char('l') => self.expand_selected()?,
             Key::Enter => self.enter_selected()?,
-            Key::Left | Key::Char('h') => self.collapse_or_parent()?,
             Key::Char(' ') => self.toggle_selected_fold()?,
             Key::Esc => self.clear_search()?,
             Key::Char('b') => self.toggle_backlog()?,
@@ -2190,6 +2225,10 @@ impl App {
     }
 
     fn handle_detail_key(&mut self, key: Key) -> AppResult<()> {
+        if is_direction_key(key, Key::Left, self.keymap.left) || matches!(key, Key::Esc | Key::Char('q')) {
+            self.close_detail();
+            return Ok(());
+        }
         if let Some(step) = self.movement(key) {
             self.detail_scroll = match step {
                 isize::MIN => 0,
@@ -2205,7 +2244,6 @@ impl App {
             return Ok(());
         }
         match key {
-            Key::Left | Key::Char('h') | Key::Esc | Key::Char('q') => self.close_detail(),
             Key::Char('O') => self.open_selected_notes()?,
             Key::Char('r') => {
                 self.restart_note_index()?;
@@ -2254,6 +2292,14 @@ impl App {
     }
 
     fn handle_planning_key(&mut self, key: Key) -> AppResult<()> {
+        if is_direction_key(key, Key::Left, self.keymap.left) {
+            self.planning_focus = PlanningFocus::Backlog;
+            return Ok(());
+        }
+        if is_direction_key(key, Key::Right, self.keymap.right) {
+            self.planning_focus = PlanningFocus::Sprint;
+            return Ok(());
+        }
         if let Some(step) = self.movement(key) {
             match self.planning_focus {
                 PlanningFocus::Backlog => {
@@ -2266,8 +2312,6 @@ impl App {
             return Ok(());
         }
         match key {
-            Key::Left | Key::Char('h') => self.planning_focus = PlanningFocus::Backlog,
-            Key::Right | Key::Char('l') => self.planning_focus = PlanningFocus::Sprint,
             Key::Esc if !self.planning_filter.is_empty() => {
                 self.planning_filter.clear();
                 self.apply_planning_filter();
@@ -2305,6 +2349,18 @@ impl App {
     }
 
     fn handle_wbs_key(&mut self, key: Key) -> AppResult<()> {
+        if key == Key::Char('T') {
+            self.center_wbs_window(crate::clock::today()?);
+            return Ok(());
+        }
+        if is_direction_key(key, Key::Right, self.keymap.right) {
+            self.expand_wbs_selected()?;
+            return Ok(());
+        }
+        if is_direction_key(key, Key::Left, self.keymap.left) {
+            self.collapse_wbs_or_select_parent()?;
+            return Ok(());
+        }
         if let Some(step) = self.movement(key) {
             self.wbs_selected = moved(self.wbs_selected, step, self.wbs_rows.len());
             return Ok(());
@@ -2313,8 +2369,6 @@ impl App {
             Key::Char('[') => self.wbs_window = shift_window(self.wbs_window, -7.0),
             Key::Char(']') => self.wbs_window = shift_window(self.wbs_window, 7.0),
             Key::Char(' ') => self.toggle_wbs_selected()?,
-            Key::Right | Key::Char('l') => self.expand_wbs_selected()?,
-            Key::Left | Key::Char('h') => self.collapse_wbs_or_select_parent()?,
             Key::Char('z') => {
                 self.collapse_all_wbs();
                 self.rebuild_wbs_rows()?;
@@ -2349,6 +2403,19 @@ impl App {
     }
 
     fn handle_calendar_key(&mut self, key: Key) -> AppResult<()> {
+        if key == Key::Char('T') {
+            self.calendar_date = self.today;
+            self.calendar_selected = 0;
+            return Ok(());
+        }
+        if is_direction_key(key, Key::Left, self.keymap.left) {
+            self.move_calendar_day(-1);
+            return Ok(());
+        }
+        if is_direction_key(key, Key::Right, self.keymap.right) {
+            self.move_calendar_day(1);
+            return Ok(());
+        }
         if self.calendar_mode == CalendarMode::Week
             && let Some(step) = self.movement(key)
         {
@@ -2367,8 +2434,6 @@ impl App {
             return Ok(());
         }
         match key {
-            Key::Left | Key::Char('h') => self.move_calendar_day(-1),
-            Key::Right | Key::Char('l') => self.move_calendar_day(1),
             Key::Char('[') => {
                 self.calendar_date = match self.calendar_mode {
                     CalendarMode::Month => calendar::shift_month(self.calendar_date, -1),
@@ -2429,6 +2494,7 @@ impl App {
             CalendarMode::Week => issues.get(self.calendar_selected).copied(),
             CalendarMode::Month if issues.len() == 1 => issues.first().copied(),
             CalendarMode::Month if issues.len() > 1 => {
+                self.calendar_issue_action = CalendarIssueAction::Detail;
                 self.modal = Some(Modal::CalendarIssues { issues, selected: 0 });
                 return Ok(());
             }
@@ -2438,6 +2504,44 @@ impl App {
             self.open_calendar_detail(selected)?;
         }
         Ok(())
+    }
+
+    fn open_calendar_status(&mut self) -> AppResult<()> {
+        let issues = match self.calendar_mode {
+            CalendarMode::Week => self.calendar_week_indices(),
+            CalendarMode::Month => calendar::sorted_issue_indices(&self.calendar_issues, self.calendar_date, self.calendar_date),
+        };
+        let selected = match self.calendar_mode {
+            CalendarMode::Week => issues.get(self.calendar_selected).copied(),
+            CalendarMode::Month if issues.len() == 1 => issues.first().copied(),
+            CalendarMode::Month if issues.len() > 1 => {
+                self.calendar_issue_action = CalendarIssueAction::Status;
+                self.modal = Some(Modal::CalendarIssues { issues, selected: 0 });
+                return Ok(());
+            }
+            CalendarMode::Month => None,
+        };
+        if let Some(selected) = selected {
+            self.open_calendar_status_at(selected)?;
+        } else {
+            self.command_unavailable();
+        }
+        Ok(())
+    }
+
+    fn open_calendar_status_at(&mut self, index: usize) -> AppResult<()> {
+        let Some(display_key) = self.calendar_issues.get(index).map(|issue| issue.key.clone()) else {
+            self.command_unavailable();
+            return Ok(());
+        };
+        if self.all_stores
+            && let Some(name) = split_row_key(&display_key).0.map(str::to_owned)
+        {
+            self.focus(&name)?;
+        }
+        let key = split_row_key(&display_key).1.to_owned();
+        let version = self.store.issue(&key, false, false)?.version;
+        self.open_status_for(key, version)
     }
 
     fn open_calendar_detail(&mut self, index: usize) -> AppResult<()> {
@@ -2526,6 +2630,8 @@ impl App {
     }
 
     fn handle_modal(&mut self, key: Key) -> AppResult<()> {
+        let up_key = self.keymap.up;
+        let down_key = self.keymap.down;
         let Some(mut modal) = self.modal.take() else { return Ok(()) };
         if key == Key::Esc {
             match &mut modal {
@@ -2547,20 +2653,20 @@ impl App {
         let keep = match &mut modal {
             Modal::Help { .. } => key != Key::Char('q'),
             Modal::LedgerChoice { options, selected } => match key {
+                key if is_direction_key(key, Key::Up, up_key) => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                key if is_direction_key(key, Key::Down, down_key) => {
+                    *selected = (*selected + 1).min(options.len().saturating_sub(1));
+                    true
+                }
                 Key::Char('g') => {
                     *selected = 0;
                     true
                 }
                 Key::Char('G') => {
                     *selected = options.len().saturating_sub(1);
-                    true
-                }
-                Key::Up | Key::Char('k') => {
-                    *selected = selected.saturating_sub(1);
-                    true
-                }
-                Key::Down | Key::Char('j') => {
-                    *selected = (*selected + 1).min(options.len().saturating_sub(1));
                     true
                 }
                 Key::Enter => {
@@ -2580,20 +2686,20 @@ impl App {
                 options,
                 selected,
             } => match key {
+                key if is_direction_key(key, Key::Up, up_key) => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                key if is_direction_key(key, Key::Down, down_key) => {
+                    *selected = (*selected + 1).min(options.len().saturating_sub(1));
+                    true
+                }
                 Key::Char('g') => {
                     *selected = 0;
                     true
                 }
                 Key::Char('G') => {
                     *selected = options.len().saturating_sub(1);
-                    true
-                }
-                Key::Up | Key::Char('k') => {
-                    *selected = selected.saturating_sub(1);
-                    true
-                }
-                Key::Down | Key::Char('j') => {
-                    *selected = (*selected + 1).min(options.len().saturating_sub(1));
                     true
                 }
                 Key::Enter if !options.is_empty() => {
@@ -2692,20 +2798,20 @@ impl App {
                 let field = PropertyField::from_index(*selected);
                 match editor {
                     None => match key {
+                        key if is_direction_key(key, Key::Up, up_key) => {
+                            *selected = selected.saturating_sub(1);
+                            true
+                        }
+                        key if is_direction_key(key, Key::Down, down_key) => {
+                            *selected = (*selected + 1).min(PropertyField::COUNT - 1);
+                            true
+                        }
                         Key::Char('g') => {
                             *selected = 0;
                             true
                         }
                         Key::Char('G') => {
                             *selected = PropertyField::COUNT - 1;
-                            true
-                        }
-                        Key::Up | Key::Char('k') => {
-                            *selected = selected.saturating_sub(1);
-                            true
-                        }
-                        Key::Down | Key::Char('j') => {
-                            *selected = (*selected + 1).min(PropertyField::COUNT - 1);
                             true
                         }
                         Key::Enter => {
@@ -2738,20 +2844,20 @@ impl App {
                         _ => true,
                     },
                     Some(PropertyEditor::Choice { options, selected }) => match key {
+                        key if is_direction_key(key, Key::Up, up_key) => {
+                            *selected = selected.saturating_sub(1);
+                            true
+                        }
+                        key if is_direction_key(key, Key::Down, down_key) => {
+                            *selected = (*selected + 1).min(options.len().saturating_sub(1));
+                            true
+                        }
                         Key::Char('g') => {
                             *selected = 0;
                             true
                         }
                         Key::Char('G') => {
                             *selected = options.len().saturating_sub(1);
-                            true
-                        }
-                        Key::Up | Key::Char('k') => {
-                            *selected = selected.saturating_sub(1);
-                            true
-                        }
-                        Key::Down | Key::Char('j') => {
-                            *selected = (*selected + 1).min(options.len().saturating_sub(1));
                             true
                         }
                         Key::Enter if !options.is_empty() => {
@@ -2830,7 +2936,7 @@ impl App {
                     editor.change_field(editor.field.previous());
                     true
                 }
-                // Text input comes first so that letters such as `j` and `k` are typed, not used to move.
+                // Text input comes first so that configured movement letters are typed, not used to move.
                 Key::Backspace if editor.field == FilterField::Label && editor.label_input => {
                     editor.label_query.pop();
                     editor.selected = 0;
@@ -2849,11 +2955,11 @@ impl App {
                     editor.draft.text.push(character);
                     true
                 }
-                Key::Up | Key::Char('k') => {
+                key if is_direction_key(key, Key::Up, up_key) => {
                     editor.move_candidate(false);
                     true
                 }
-                Key::Down | Key::Char('j') => {
+                key if is_direction_key(key, Key::Down, down_key) => {
                     editor.move_candidate(true);
                     true
                 }
@@ -2874,18 +2980,18 @@ impl App {
                 _ => true,
             },
             Modal::Sort(editor) => match key {
-                Key::Char('g' | 'G') => {
-                    editor.selected = if key == Key::Char('g') { 0 } else { ListSortField::ALL.len() };
-                    update_sort_editor_direction(editor, self.list_sort);
-                    true
-                }
-                Key::Up | Key::Char('k') => {
+                key if is_direction_key(key, Key::Up, up_key) => {
                     editor.selected = editor.selected.saturating_sub(1);
                     update_sort_editor_direction(editor, self.list_sort);
                     true
                 }
-                Key::Down | Key::Char('j') => {
+                key if is_direction_key(key, Key::Down, down_key) => {
                     editor.selected = (editor.selected + 1).min(ListSortField::ALL.len());
+                    update_sort_editor_direction(editor, self.list_sort);
+                    true
+                }
+                Key::Char('g' | 'G') => {
+                    editor.selected = if key == Key::Char('g') { 0 } else { ListSortField::ALL.len() };
                     update_sort_editor_direction(editor, self.list_sort);
                     true
                 }
@@ -2911,20 +3017,20 @@ impl App {
                 _ => true,
             },
             Modal::Views { project, views, selected } => match key {
+                key if is_direction_key(key, Key::Up, up_key) => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                key if is_direction_key(key, Key::Down, down_key) => {
+                    *selected = (*selected + 1).min(views.len().saturating_sub(1));
+                    true
+                }
                 Key::Char('g') => {
                     *selected = 0;
                     true
                 }
                 Key::Char('G') => {
                     *selected = views.len().saturating_sub(1);
-                    true
-                }
-                Key::Up | Key::Char('k') => {
-                    *selected = selected.saturating_sub(1);
-                    true
-                }
-                Key::Down | Key::Char('j') => {
-                    *selected = (*selected + 1).min(views.len().saturating_sub(1));
                     true
                 }
                 Key::Enter if !views.is_empty() => {
@@ -2950,20 +3056,20 @@ impl App {
                 _ => true,
             },
             Modal::CalendarViews { views, selected, .. } => match key {
+                key if is_direction_key(key, Key::Up, up_key) => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                key if is_direction_key(key, Key::Down, down_key) => {
+                    *selected = (*selected + 1).min(views.len().saturating_sub(1));
+                    true
+                }
                 Key::Char('g') => {
                     *selected = 0;
                     true
                 }
                 Key::Char('G') => {
                     *selected = views.len().saturating_sub(1);
-                    true
-                }
-                Key::Up | Key::Char('k') => {
-                    *selected = selected.saturating_sub(1);
-                    true
-                }
-                Key::Down | Key::Char('j') => {
-                    *selected = (*selected + 1).min(views.len().saturating_sub(1));
                     true
                 }
                 Key::Enter if !views.is_empty() => {
@@ -2974,6 +3080,14 @@ impl App {
                 _ => true,
             },
             Modal::CalendarIssues { issues, selected } => match key {
+                key if is_direction_key(key, Key::Up, up_key) => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                key if is_direction_key(key, Key::Down, down_key) => {
+                    *selected = (*selected + 1).min(issues.len().saturating_sub(1));
+                    true
+                }
                 Key::Char('g') => {
                     *selected = 0;
                     true
@@ -2982,16 +3096,11 @@ impl App {
                     *selected = issues.len().saturating_sub(1);
                     true
                 }
-                Key::Up | Key::Char('k') => {
-                    *selected = selected.saturating_sub(1);
-                    true
-                }
-                Key::Down | Key::Char('j') => {
-                    *selected = (*selected + 1).min(issues.len().saturating_sub(1));
-                    true
-                }
                 Key::Enter if !issues.is_empty() => {
-                    self.open_calendar_detail(issues[*selected])?;
+                    match self.calendar_issue_action {
+                        CalendarIssueAction::Detail => self.open_calendar_detail(issues[*selected])?,
+                        CalendarIssueAction::Status => self.open_calendar_status_at(issues[*selected])?,
+                    }
                     false
                 }
                 _ => true,
@@ -3116,11 +3225,11 @@ impl App {
                 _ => true,
             },
             Modal::FooterSetting { selected } => match key {
-                Key::Up | Key::Char('k') => {
+                key if is_direction_key(key, Key::Up, up_key) => {
                     *selected = selected.saturating_sub(1);
                     true
                 }
-                Key::Down | Key::Char('j') => {
+                key if is_direction_key(key, Key::Down, down_key) => {
                     *selected = (*selected + 1).min(2);
                     true
                 }
@@ -3229,20 +3338,20 @@ impl App {
                 _ => true,
             },
             Modal::NoteChoice { notes, selected } => match key {
+                key if is_direction_key(key, Key::Up, up_key) => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                key if is_direction_key(key, Key::Down, down_key) => {
+                    *selected = (*selected + 1).min(notes.len().saturating_sub(1));
+                    true
+                }
                 Key::Char('g') => {
                     *selected = 0;
                     true
                 }
                 Key::Char('G') => {
                     *selected = notes.len().saturating_sub(1);
-                    true
-                }
-                Key::Up | Key::Char('k') => {
-                    *selected = selected.saturating_sub(1);
-                    true
-                }
-                Key::Down | Key::Char('j') => {
-                    *selected = (*selected + 1).min(notes.len().saturating_sub(1));
                     true
                 }
                 Key::Char(character) if character.is_ascii_digit() && character != '0' => {
@@ -3354,20 +3463,20 @@ impl App {
                 options,
                 selected,
             } => match key {
+                key if is_direction_key(key, Key::Up, up_key) => {
+                    *selected = selected.saturating_sub(1);
+                    true
+                }
+                key if is_direction_key(key, Key::Down, down_key) => {
+                    *selected = (*selected + 1).min(options.len().saturating_sub(1));
+                    true
+                }
                 Key::Char('g') => {
                     *selected = 0;
                     true
                 }
                 Key::Char('G') => {
                     *selected = options.len().saturating_sub(1);
-                    true
-                }
-                Key::Up | Key::Char('k') => {
-                    *selected = selected.saturating_sub(1);
-                    true
-                }
-                Key::Down | Key::Char('j') => {
-                    *selected = (*selected + 1).min(options.len().saturating_sub(1));
                     true
                 }
                 Key::Enter if !options.is_empty() => {
@@ -4167,7 +4276,14 @@ impl App {
     }
 
     fn open_status(&mut self) -> AppResult<()> {
+        if self.screen == Screen::Calendar {
+            return self.open_calendar_status();
+        }
         let Some((key, version)) = self.selected_identity() else { return Ok(()) };
+        self.open_status_for(key, version)
+    }
+
+    fn open_status_for(&mut self, key: String, version: i64) -> AppResult<()> {
         let issue = self.store.issue(&key, false, false)?;
         let transitions = self.store.transitions(&key)?;
         self.modal = Some(Modal::Status {
@@ -6026,6 +6142,33 @@ pub fn default_sprint_fields(today: Date) -> (String, String, String) {
 fn add_calendar_days(day: Date, days: isize) -> Date {
     let days = i64::try_from(days).unwrap_or(if days.is_negative() { i64::MIN } else { i64::MAX });
     crate::time::saturating_add_days(day, days)
+}
+
+fn is_direction_key(key: Key, arrow: Key, configured: char) -> bool {
+    key == arrow || key == Key::Char(configured)
+}
+
+fn config_warnings(config: &config::TuiConfig, lang: Lang) -> Option<String> {
+    let mut warnings = Vec::new();
+    if let Some(value) = config.invalid_footer.as_deref() {
+        warnings.push(match lang {
+            Lang::En => format!("Unknown key guide setting {value:?}; using 1 line"),
+            Lang::Ja => format!("案内の設定値 {value:?} は不明です．1 行を使います"),
+        });
+    }
+    if let Some(value) = config.invalid_layout.as_deref() {
+        warnings.push(match lang {
+            Lang::En => format!("Unknown keyboard layout {value:?}; using qwerty"),
+            Lang::Ja => format!("キーボード配列 {value:?} は不明です．qwerty を使います"),
+        });
+    }
+    if let Some(value) = config.invalid_keys.as_deref() {
+        warnings.push(match lang {
+            Lang::En => format!("Invalid TUI key setting {value}; using layout defaults"),
+            Lang::Ja => format!("TUI キー設定 {value} は不正です．配列の既定値を使います"),
+        });
+    }
+    (!warnings.is_empty()).then(|| warnings.join(" · "))
 }
 
 fn append_calendar_issues(output: &mut Vec<CalendarIssue>, undated: &mut usize, issues: Vec<ListIssue>, ledger: Option<&str>) {

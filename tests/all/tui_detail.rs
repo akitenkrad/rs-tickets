@@ -111,6 +111,14 @@ fn detail_uses_japanese_labels_scrolls_and_q_returns_to_list() {
 }
 
 #[test]
+fn transition_shortcut_opens_status_for_the_displayed_detail_issue() {
+    let (_temp, mut app) = detailed_app(Lang::En);
+    app.handle_key(Key::Char('s')).unwrap();
+    let status = render(&app, 90, 28);
+    assert!(status.contains("Select status"), "{status}");
+}
+
+#[test]
 #[cfg(unix)]
 // Unix honors TZ, while Windows always uses the system time zone.
 fn detail_formats_utc_timestamps_in_asia_tokyo() {

@@ -2,6 +2,8 @@
 
 use clap::ValueEnum;
 
+use crate::config::TuiKeyMap;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
 pub enum Lang {
     #[default]
@@ -11,6 +13,35 @@ pub enum Lang {
 
 pub type KeyHelpPair = (&'static str, &'static str);
 pub type KeyHelpGroup = (&'static str, &'static [KeyHelpPair]);
+
+/// Resolves the movement and action-key tokens used by TUI help and hints.
+pub fn tui_key_hint(text: &str, keys: TuiKeyMap) -> String {
+    // Preserve the long-standing QWERTY display order (`jk`) while showing configured
+    // and Dvorak bindings in their up/down order.
+    let vertical = if (keys.up, keys.down) == ('k', 'j') {
+        "↑↓/jk".to_owned()
+    } else {
+        format!("↑↓/{}{}", keys.up, keys.down)
+    };
+    let horizontal = format!("←→/{}{}", keys.left, keys.right);
+    let right = format!("→/{}", keys.right);
+    let left = format!("←/{}", keys.left);
+    let detail_back = format!("Esc/{}/q", keys.left);
+    let back = format!("Esc/{}", keys.left);
+    let today = if [keys.up, keys.down, keys.left, keys.right, keys.transition].contains(&'t') {
+        "T"
+    } else {
+        "t/T"
+    };
+    text.replace("↑↓/jk", &vertical)
+        .replace("←→/hl", &horizontal)
+        .replace("→/l", &right)
+        .replace("←/h", &left)
+        .replace("Esc/h/q", &detail_back)
+        .replace("Esc/h", &back)
+        .replace("{transition}", &keys.transition.to_string())
+        .replace("{today}", today)
+}
 
 pub struct IssueLabels {
     pub issue_type: &'static str,
@@ -310,7 +341,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             tab_switch: "Tab switch",
             list_help: &[
                 ("Move", &[("↑↓/jk", "move"), ("Space", "fold"), ("→/l", "open"), ("←/h", "fold")]),
-                ("Issue", &[("O", "notes")]),
+                ("Issue", &[("O", "notes"), ("{transition}", "status")]),
                 (
                     "View",
                     &[
@@ -324,13 +355,34 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                     ],
                 ),
             ],
-            detail_help: &[("Move", &[("↑↓/jk", "scroll"), ("Esc/h", "back")]), ("Issue", &[("O", "notes")])],
-            list_compact: &[("Enter", "details"), ("/", "search"), ("f", "filter"), ("v", "views")],
-            detail_compact: &[("Esc", "back"), ("O", "notes")],
-            sprint_compact: &[("Enter", "details"), ("x", "completed"), ("[]", "sprint")],
-            planning_compact: &[("Space", "mark"), ("[]", "sprint"), ("Enter", "details")],
-            wbs_compact: &[("Enter", "details"), ("[]", "7 days"), ("+/-", "zoom"), ("t", "today")],
-            calendar_compact: &[("Enter", "details"), ("m", "month⇄week"), ("[]", "prev/next"), ("v", "saved view")],
+            detail_help: &[
+                ("Move", &[("↑↓/jk", "scroll"), ("Esc/h", "back")]),
+                ("Issue", &[("O", "notes"), ("{transition}", "status")]),
+            ],
+            list_compact: &[
+                ("Enter", "details"),
+                ("/", "search"),
+                ("f", "filter"),
+                ("v", "views"),
+                ("{transition}", "status"),
+            ],
+            detail_compact: &[("Esc", "back"), ("O", "notes"), ("{transition}", "status")],
+            sprint_compact: &[("Enter", "details"), ("x", "completed"), ("[]", "sprint"), ("{transition}", "status")],
+            planning_compact: &[("Space", "mark"), ("[]", "sprint"), ("Enter", "details"), ("{transition}", "status")],
+            wbs_compact: &[
+                ("Enter", "details"),
+                ("[]", "7 days"),
+                ("+/-", "zoom"),
+                ("{today}", "today"),
+                ("{transition}", "status"),
+            ],
+            calendar_compact: &[
+                ("Enter", "details"),
+                ("m", "month⇄week"),
+                ("[]", "prev/next"),
+                ("v", "saved view"),
+                ("{transition}", "status"),
+            ],
             settings_compact: &[("Enter/e", "change")],
             compact_shared: &[("Tab", "screen"), ("?", "help"), (":", "command")],
             key_help: "Help",
@@ -447,12 +499,21 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             viewed_from_search: "Viewed from search",
             sprint_help: &[
                 ("Move", &[("↑↓/jk", "row"), ("[]", "sprint"), ("/", "search")]),
-                ("Issue", &[("Enter", "details"), ("x", "completed"), ("o", "sort"), ("O", "notes")]),
+                (
+                    "Issue",
+                    &[
+                        ("Enter", "details"),
+                        ("x", "completed"),
+                        ("o", "sort"),
+                        ("O", "notes"),
+                        ("{transition}", "status"),
+                    ],
+                ),
             ],
             planning_help: &[
                 ("Move", &[("↑↓/jk", "row"), ("←→/hl", "table"), ("[]", "sprint")]),
                 ("Plan", &[("Space", "mark"), ("o", "sort"), ("/", "filter"), ("Esc", "clear filter")]),
-                ("Issue", &[("Enter", "details"), ("O", "notes")]),
+                ("Issue", &[("Enter", "details"), ("O", "notes"), ("{transition}", "status")]),
             ],
             planning_no_issues: "No issues. Use :sprint add in Backlog to add",
             planning_no_backlog_issues: "No issues",
@@ -468,9 +529,10 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                         ("Enter", "details"),
                         ("←→/hl", "fold/open"),
                         ("z/Z", "fold/open all"),
+                        ("{transition}", "status"),
                     ],
                 ),
-                ("Period", &[("[]", "7 days"), ("+/-", "zoom"), ("a", "all"), ("t", "today")]),
+                ("Period", &[("[]", "7 days"), ("+/-", "zoom"), ("a", "all"), ("{today}", "today")]),
                 ("View", &[("v", "source")]),
             ],
             wbs_sprint_help: &[
@@ -482,15 +544,24 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                         ("Enter", "details"),
                         ("←→/hl", "fold/open"),
                         ("z/Z", "fold/open all"),
+                        ("{transition}", "status"),
                     ],
                 ),
-                ("Period", &[("[]", "7 days"), ("+/-", "zoom"), ("a", "all"), ("t", "today")]),
+                ("Period", &[("[]", "7 days"), ("+/-", "zoom"), ("a", "all"), ("{today}", "today")]),
                 ("View", &[("v", "source"), ("x", "completed")]),
             ],
             calendar_help: &[
                 ("Move", &[("←→/hl", "day"), ("↑↓/jk", "week/row"), ("g/G", "first/last")]),
-                ("Period", &[("[]", "prev/next"), ("t", "today"), ("m", "month⇄week")]),
-                ("View", &[("v", "saved view"), ("Esc", "clear view"), ("Enter", "details")]),
+                ("Period", &[("[]", "prev/next"), ("{today}", "today"), ("m", "month⇄week")]),
+                (
+                    "View",
+                    &[
+                        ("v", "saved view"),
+                        ("Esc", "clear view"),
+                        ("Enter", "details"),
+                        ("{transition}", "status"),
+                    ],
+                ),
             ],
             calendar_month: "Month",
             calendar_week: "Week",
@@ -560,7 +631,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             tab_switch: "Tab 切替",
             list_help: &[
                 ("移動", &[("↑↓/jk", "移動"), ("Space", "折畳"), ("→/l", "開く"), ("←/h", "畳む")]),
-                ("課題", &[("O", "ノート")]),
+                ("課題", &[("O", "ノート"), ("{transition}", "ステータス")]),
                 (
                     "表示",
                     &[
@@ -574,13 +645,34 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                     ],
                 ),
             ],
-            detail_help: &[("移動", &[("↑↓/jk", "スクロール"), ("Esc/h", "戻る")]), ("課題", &[("O", "ノート")])],
-            list_compact: &[("Enter", "詳細"), ("/", "検索"), ("f", "フィルタ"), ("v", "ビュー")],
-            detail_compact: &[("Esc", "戻る"), ("O", "ノート")],
-            sprint_compact: &[("Enter", "詳細"), ("x", "完了済み"), ("[]", "スプリント")],
-            planning_compact: &[("Space", "印"), ("[]", "スプリント"), ("Enter", "詳細")],
-            wbs_compact: &[("Enter", "詳細"), ("[]", "7日移動"), ("+/-", "拡大縮小"), ("t", "今日")],
-            calendar_compact: &[("Enter", "詳細"), ("m", "月⇄週"), ("[]", "前/次"), ("v", "保存ビュー")],
+            detail_help: &[
+                ("移動", &[("↑↓/jk", "スクロール"), ("Esc/h", "戻る")]),
+                ("課題", &[("O", "ノート"), ("{transition}", "ステータス")]),
+            ],
+            list_compact: &[
+                ("Enter", "詳細"),
+                ("/", "検索"),
+                ("f", "フィルタ"),
+                ("v", "ビュー"),
+                ("{transition}", "ステータス"),
+            ],
+            detail_compact: &[("Esc", "戻る"), ("O", "ノート"), ("{transition}", "ステータス")],
+            sprint_compact: &[("Enter", "詳細"), ("x", "完了済み"), ("[]", "スプリント"), ("{transition}", "ステータス")],
+            planning_compact: &[("Space", "印"), ("[]", "スプリント"), ("Enter", "詳細"), ("{transition}", "ステータス")],
+            wbs_compact: &[
+                ("Enter", "詳細"),
+                ("[]", "7日移動"),
+                ("+/-", "拡大縮小"),
+                ("{today}", "今日"),
+                ("{transition}", "ステータス"),
+            ],
+            calendar_compact: &[
+                ("Enter", "詳細"),
+                ("m", "月⇄週"),
+                ("[]", "前/次"),
+                ("v", "保存ビュー"),
+                ("{transition}", "ステータス"),
+            ],
             settings_compact: &[("Enter/e", "変更")],
             compact_shared: &[("Tab", "画面"), ("?", "ヘルプ"), (":", "コマンド")],
             key_help: "ヘルプ",
@@ -694,12 +786,21 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             viewed_from_search: "検索から表示中",
             sprint_help: &[
                 ("移動", &[("↑↓/jk", "行"), ("[]", "スプリント"), ("/", "検索")]),
-                ("課題", &[("Enter", "詳細"), ("x", "完了済み"), ("o", "並べ替え"), ("O", "ノート")]),
+                (
+                    "課題",
+                    &[
+                        ("Enter", "詳細"),
+                        ("x", "完了済み"),
+                        ("o", "並べ替え"),
+                        ("O", "ノート"),
+                        ("{transition}", "ステータス"),
+                    ],
+                ),
             ],
             planning_help: &[
                 ("移動", &[("↑↓/jk", "行"), ("←→/hl", "表"), ("[]", "スプリント")]),
                 ("計画", &[("Space", "印"), ("o", "並び"), ("/", "絞込"), ("Esc", "絞込を消す")]),
-                ("課題", &[("Enter", "詳細"), ("O", "ノート")]),
+                ("課題", &[("Enter", "詳細"), ("O", "ノート"), ("{transition}", "ステータス")]),
             ],
             planning_no_issues: "課題がありません．Backlog で :sprint add を実行して追加",
             planning_no_backlog_issues: "課題がありません",
@@ -715,9 +816,10 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                         ("Enter", "詳細"),
                         ("←→/hl", "畳む/開く"),
                         ("z/Z", "全部畳む/開く"),
+                        ("{transition}", "ステータス"),
                     ],
                 ),
-                ("期間", &[("[]", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("t", "今日")]),
+                ("期間", &[("[]", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("{today}", "今日")]),
                 ("表示", &[("v", "対象")]),
             ],
             wbs_sprint_help: &[
@@ -729,15 +831,24 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                         ("Enter", "詳細"),
                         ("←→/hl", "畳む/開く"),
                         ("z/Z", "全部畳む/開く"),
+                        ("{transition}", "ステータス"),
                     ],
                 ),
-                ("期間", &[("[]", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("t", "今日")]),
+                ("期間", &[("[]", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("{today}", "今日")]),
                 ("表示", &[("v", "対象"), ("x", "完了済み")]),
             ],
             calendar_help: &[
                 ("移動", &[("←→/hl", "日"), ("↑↓/jk", "週/行"), ("g/G", "先頭/末尾")]),
-                ("期間", &[("[]", "前/次"), ("t", "今日"), ("m", "月⇄週")]),
-                ("表示", &[("v", "保存ビュー"), ("Esc", "ビュー解除"), ("Enter", "詳細")]),
+                ("期間", &[("[]", "前/次"), ("{today}", "今日"), ("m", "月⇄週")]),
+                (
+                    "表示",
+                    &[
+                        ("v", "保存ビュー"),
+                        ("Esc", "ビュー解除"),
+                        ("Enter", "詳細"),
+                        ("{transition}", "ステータス"),
+                    ],
+                ),
             ],
             calendar_month: "月",
             calendar_week: "週",

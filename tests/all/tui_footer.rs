@@ -9,6 +9,7 @@ use ratatui::style::Color;
 use tempfile::TempDir;
 use term_graphics::graphics::GraphicsPreference;
 
+use rs_tickets::config;
 use rs_tickets::i18n::Lang;
 use rs_tickets::store::Store;
 use rs_tickets::store::issues::CreateIssueInput;
@@ -120,7 +121,7 @@ fn tui_footer_defaults_to_compact_on_all_seven_screens() {
         (Some('d'), &["Esc 戻る", "O ノート"]),
         (Some('2'), &["Enter 詳細", "x 完了済み", "[] スプリント"]),
         (Some('3'), &["Space 印", "[] スプリント", "Enter 詳細"]),
-        (Some('4'), &["Enter 詳細", "[] 7日移動", "+/- 拡大縮小", "t 今日"]),
+        (Some('4'), &["Enter 詳細", "[] 7日移動", "+/- 拡大縮小", "t/T 今日"]),
         (Some('5'), &["Enter 詳細", "m 月⇄週", "[] 前/次", "v 保存ビュー"]),
         (Some('6'), &["Enter/e 変更"]),
     ];
@@ -376,5 +377,68 @@ fn tui_footer_full_japanese_shared_line_has_no_undo_key() {
     for lang in [Lang::Ja, Lang::En] {
         let screen = render(&open(&db, lang), 200, 30);
         assert!(!screen.contains("取消") && !screen.contains(" u "), "{screen}");
+    }
+}
+
+#[test]
+fn tui_layout_config_cli_sets_gets_unsets_and_rejects_unknown_layouts() {
+    let (_directory, db) = create_database(0);
+    let set = support::json(&support::run(&db, &["config", "set", "tui.layout", "dvorak"]));
+    assert_eq!(set["value"], "dvorak");
+    let get = support::json(&support::run(&db, &["config", "get", "tui.layout"]));
+    assert_eq!(get["value"], "dvorak");
+
+    let invalid = support::run(&db, &["config", "set", "tui.layout", "colemak"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&invalid.stderr);
+    assert!(error.contains("qwerty") && error.contains("dvorak"), "{error}");
+
+    let unset = support::json(&support::run(&db, &["config", "unset", "tui.layout"]));
+    assert!(unset["value"].is_null());
+}
+
+#[test]
+fn invalid_tui_layout_and_key_report_a_warning_while_using_fallback_keys() {
+    let (_directory, db) = create_database(1);
+    let path = db.with_file_name("config.toml");
+    fs::write(&path, "[tui]\nlayout = \"colemak\"\n").unwrap();
+    let invalid_layout = open(&db, Lang::En);
+    assert_eq!(config::load(&db).unwrap().tui.keymap().up, 'k');
+    assert!(
+        invalid_layout.status_message().is_some_and(|message| message.contains("colemak")),
+        "{:?}",
+        invalid_layout.status_message()
+    );
+
+    fs::write(&path, "[tui]\nlayout = \"dvorak\"\n\n[tui.keys]\nup = \"q\"\n").unwrap();
+    let invalid_key = open(&db, Lang::En);
+    assert_eq!(config::load(&db).unwrap().tui.keymap().up, 't');
+    assert!(
+        invalid_key.status_message().is_some_and(|message| message.contains('q')),
+        "{:?}",
+        invalid_key.status_message()
+    );
+}
+
+#[test]
+fn configured_keys_are_shown_in_english_and_japanese_help_and_footers() {
+    let (_directory, db) = create_database(1);
+    fs::write(
+        db.with_file_name("config.toml"),
+        "[tui]\nlayout = \"dvorak\"\n\n[tui.keys]\ntransition = \"u\"\n",
+    )
+    .unwrap();
+
+    for (lang, status) in [(Lang::En, "u status"), (Lang::Ja, "u ステータス")] {
+        let mut app = open(&db, lang);
+        let footer = render(&app, 160, 30);
+        assert_in_order(last_line(&footer), &[status]);
+
+        app.handle_key(Key::Char('3')).unwrap();
+        app.handle_key(Key::Char('?')).unwrap();
+        let help = render(&app, 160, 30);
+        assert!(help.contains("↑↓/th"), "{help}");
+        assert!(help.contains("←→/dn"), "{help}");
+        assert!(help.contains(status), "{help}");
     }
 }

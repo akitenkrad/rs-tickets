@@ -1447,9 +1447,9 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
             let mut help = screen_help_groups(app, &labels).to_vec();
             help.resize(4, ("", &[]));
             if area.height < 4 {
-                lines.push(compact_key_help_line(&help, width));
+                lines.push(compact_key_help_line(app, &help, width));
             } else {
-                lines.extend(grouped_key_help_lines(&help, width));
+                lines.extend(grouped_key_help_lines(app, &help, width));
             }
             lines.push(shared_key_line(app, &labels, width));
         }
@@ -1506,7 +1506,7 @@ fn compact_footer_line(app: &App, labels: &i18n::TuiLabels, width: usize) -> Lin
             .iter()
             .take(screen_count)
             .chain(shared.iter())
-            .map(|pair| key_help_pair_width(*pair))
+            .map(|pair| key_help_pair_width(app, *pair))
             .sum::<usize>()
             + pair_count.saturating_sub(1) * 2
             + usize::from(screen_count < screen.len()) * 3
@@ -1521,7 +1521,7 @@ fn compact_footer_line(app: &App, labels: &i18n::TuiLabels, width: usize) -> Lin
             if !spans.is_empty() {
                 spans.push(Span::raw("  "));
             }
-            spans.extend(key_help_pair_spans(pair));
+            spans.extend(key_help_pair_spans(app, pair));
             if visible < screen.len() && pair == screen[visible.saturating_sub(1)] {
                 spans.push(Span::styled("  …", Style::new().fg(Color::DarkGray)));
             }
@@ -1531,16 +1531,20 @@ fn compact_footer_line(app: &App, labels: &i18n::TuiLabels, width: usize) -> Lin
 
     let mut keys = screen
         .iter()
-        .map(|(key, _)| *key)
-        .chain(shared.iter().map(|(key, _)| *key))
+        .map(|(key, _)| i18n::tui_key_hint(key, app.keymap()))
+        .chain(shared.iter().map(|(key, _)| i18n::tui_key_hint(key, app.keymap())))
         .collect::<Vec<_>>();
-    let keys_width =
-        |keys: &[&str]| keys.iter().map(|key| unicode_width::UnicodeWidthStr::width(*key) + 2).sum::<usize>() + keys.len().saturating_sub(1);
+    let keys_width = |keys: &[String]| {
+        keys.iter()
+            .map(|key| unicode_width::UnicodeWidthStr::width(key.as_str()) + 2)
+            .sum::<usize>()
+            + keys.len().saturating_sub(1)
+    };
     while keys_width(&keys) > width && keys.len() > 2 {
         let removable = keys.len().saturating_sub(shared.len());
         if removable > 0 {
             keys.remove(removable - 1);
-        } else if let Some(tab) = keys.iter().position(|key| *key == "Tab") {
+        } else if let Some(tab) = keys.iter().position(|key| key == "Tab") {
             keys.remove(tab);
         } else {
             break;
@@ -1566,7 +1570,7 @@ fn shared_key_line(app: &App, labels: &i18n::TuiLabels, width: usize) -> Line<'s
     let full = shared_pairs(app, labels, labels.shared_help);
     let short = shared_pairs(app, labels, labels.shared_help_short);
     let pairs_width =
-        |pairs: &[i18n::KeyHelpPair]| pairs.iter().map(|pair| key_help_pair_width(*pair)).sum::<usize>() + pairs.len().saturating_sub(1) * 2;
+        |pairs: &[i18n::KeyHelpPair]| pairs.iter().map(|pair| key_help_pair_width(app, *pair)).sum::<usize>() + pairs.len().saturating_sub(1) * 2;
     let heading = format!("{} ", labels.shared_heading);
     let heading_width = unicode_width::UnicodeWidthStr::width(heading.as_str());
     for (with_heading, pairs) in [(true, &full), (false, &full), (true, &short), (false, &short)] {
@@ -1580,21 +1584,25 @@ fn shared_key_line(app: &App, labels: &i18n::TuiLabels, width: usize) -> Line<'s
                 if index > 0 {
                     spans.push(Span::raw("  "));
                 }
-                spans.extend(key_help_pair_spans(*pair));
+                spans.extend(key_help_pair_spans(app, *pair));
             }
             return Line::from(spans);
         }
     }
     // The keys alone. Should even they not fit, `r`, `Tab`, and `q` go in turn;
     // `?` stays.
-    let mut keys = short.iter().map(|(key, _)| *key).collect::<Vec<_>>();
-    let keys_width =
-        |keys: &[&str]| keys.iter().map(|key| unicode_width::UnicodeWidthStr::width(*key) + 2).sum::<usize>() + keys.len().saturating_sub(1);
+    let mut keys = short.iter().map(|(key, _)| i18n::tui_key_hint(key, app.keymap())).collect::<Vec<_>>();
+    let keys_width = |keys: &[String]| {
+        keys.iter()
+            .map(|key| unicode_width::UnicodeWidthStr::width(key.as_str()) + 2)
+            .sum::<usize>()
+            + keys.len().saturating_sub(1)
+    };
     for drop in ["r", "Tab", "q"] {
         if keys_width(&keys) <= width {
             break;
         }
-        keys.retain(|key| *key != drop);
+        keys.retain(|key| key != drop);
     }
     let mut spans = Vec::new();
     for key in keys {
@@ -1634,16 +1642,16 @@ fn shared_pairs(app: &App, labels: &i18n::TuiLabels, pairs: &[i18n::KeyHelpPair]
 /// A group of the footer: its heading and its pairs.
 type HelpGroup<'a> = (&'static str, &'a [i18n::KeyHelpPair]);
 
-fn compact_key_help_line(groups: &[HelpGroup<'_>], width: usize) -> Line<'static> {
+fn compact_key_help_line(app: &App, groups: &[HelpGroup<'_>], width: usize) -> Line<'static> {
     let pairs = groups.iter().flat_map(|(_, pairs)| pairs.iter().copied()).collect::<Vec<_>>();
     // `?` is kept to the end when the screen's own keys hold it; the shared line holds it now.
     let help = pairs.iter().copied().find(|(key, _)| *key == "?");
     let optional = pairs.into_iter().filter(|pair| Some(*pair) != help);
-    let help_width = help.map_or(0, |help| key_help_pair_width(help) + 2);
+    let help_width = help.map_or(0, |help| key_help_pair_width(app, help) + 2);
     let mut prefix_width = 0;
     let mut visible = Vec::new();
     for pair in optional {
-        let pair_width = key_help_pair_width(pair);
+        let pair_width = key_help_pair_width(app, pair);
         let candidate = prefix_width + usize::from(!visible.is_empty()) * 2 + pair_width + help_width;
         if candidate > width {
             break;
@@ -1658,7 +1666,7 @@ fn compact_key_help_line(groups: &[HelpGroup<'_>], width: usize) -> Line<'static
         if index > 0 {
             spans.push(Span::raw("  "));
         }
-        spans.extend(key_help_pair_spans(pair));
+        spans.extend(key_help_pair_spans(app, pair));
     }
     Line::from(spans)
 }
@@ -1699,7 +1707,7 @@ impl VisibleHelpGroup<'_> {
     }
 }
 
-fn grouped_key_help_lines(groups: &[HelpGroup<'_>], width: usize) -> [Line<'static>; 2] {
+fn grouped_key_help_lines(app: &App, groups: &[HelpGroup<'_>], width: usize) -> [Line<'static>; 2] {
     let mut visible = [VisibleHelpGroup::EMPTY; 4];
     for (slot, (heading, pairs)) in visible.iter_mut().zip(groups.iter().copied()) {
         *slot = VisibleHelpGroup {
@@ -1711,8 +1719,8 @@ fn grouped_key_help_lines(groups: &[HelpGroup<'_>], width: usize) -> [Line<'stat
         };
     }
 
-    while footer_max_width(&visible) > width {
-        let current = footer_max_width(&visible);
+    while footer_max_width(app, &visible) > width {
+        let current = footer_max_width(app, &visible);
         let mut best: Option<(usize, usize)> = None;
         for index in 0..visible.len() {
             if visible[index].dropped || visible[index].visible <= 1 {
@@ -1725,7 +1733,7 @@ fn grouped_key_help_lines(groups: &[HelpGroup<'_>], width: usize) -> [Line<'stat
             if candidate[index].pair_indices() == before {
                 continue;
             }
-            let candidate_width = footer_max_width(&candidate);
+            let candidate_width = footer_max_width(app, &candidate);
             if best.is_none_or(|(_, best_width)| candidate_width < best_width) {
                 best = Some((index, candidate_width));
             }
@@ -1750,7 +1758,7 @@ fn grouped_key_help_lines(groups: &[HelpGroup<'_>], width: usize) -> [Line<'stat
         break;
     }
 
-    [render_grouped_help_row(&visible, 0), render_grouped_help_row(&visible, 1)]
+    [render_grouped_help_row(app, &visible, 0), render_grouped_help_row(app, &visible, 1)]
 }
 
 /// Pairs shown in one cell of the 2 x 2 footer grid (`column` 0 = left, 1 = right).
@@ -1782,7 +1790,7 @@ struct FooterColumn {
 }
 
 impl FooterColumn {
-    fn new(groups: &[VisibleHelpGroup<'_>; 4], column: usize) -> Self {
+    fn new(app: &App, groups: &[VisibleHelpGroup<'_>; 4], column: usize) -> Self {
         let heading = (0..2)
             .map(|row| unicode_width::UnicodeWidthStr::width(cell_heading(groups, row, column)))
             .max()
@@ -1790,7 +1798,7 @@ impl FooterColumn {
         let mut slots: Vec<usize> = Vec::new();
         for row in 0..2 {
             for (index, pair) in cell_pairs(groups, row, column).into_iter().enumerate() {
-                let width = key_help_pair_width(pair);
+                let width = key_help_pair_width(app, pair);
                 match slots.get_mut(index) {
                     Some(slot) => *slot = (*slot).max(width),
                     None => slots.push(width),
@@ -1805,7 +1813,7 @@ impl FooterColumn {
         heading + self.slots.iter().sum::<usize>() + self.slots.len().saturating_sub(1) * 2
     }
 
-    fn spans(&self, heading: &'static str, pairs: &[i18n::KeyHelpPair]) -> Vec<Span<'static>> {
+    fn spans(&self, app: &App, heading: &'static str, pairs: &[i18n::KeyHelpPair]) -> Vec<Span<'static>> {
         let mut spans = Vec::new();
         if self.heading > 0 {
             spans.push(Span::styled(
@@ -1819,8 +1827,8 @@ impl FooterColumn {
             }
             match pairs.get(index) {
                 Some(pair) => {
-                    spans.extend(key_help_pair_spans(*pair));
-                    let padding = slot.saturating_sub(key_help_pair_width(*pair));
+                    spans.extend(key_help_pair_spans(app, *pair));
+                    let padding = slot.saturating_sub(key_help_pair_width(app, *pair));
                     if padding > 0 {
                         spans.push(Span::raw(" ".repeat(padding)));
                     }
@@ -1837,9 +1845,9 @@ fn right_cell_visible(groups: &[VisibleHelpGroup<'_>; 4], row: usize) -> bool {
     right.has_content() && !right.dropped
 }
 
-fn footer_max_width(groups: &[VisibleHelpGroup<'_>; 4]) -> usize {
-    let left = FooterColumn::new(groups, 0).width();
-    let right = FooterColumn::new(groups, 1).width();
+fn footer_max_width(app: &App, groups: &[VisibleHelpGroup<'_>; 4]) -> usize {
+    let left = FooterColumn::new(app, groups, 0).width();
+    let right = FooterColumn::new(app, groups, 1).width();
     (0..2)
         .map(|row| {
             let content = if right_cell_visible(groups, row) { left + 4 + right } else { left };
@@ -1855,15 +1863,15 @@ fn relocated_help(groups: &[VisibleHelpGroup<'_>; 4], row: usize) -> Option<i18n
     right.dropped.then(|| right.pairs.iter().copied().find(|(key, _)| *key == "?")).flatten()
 }
 
-fn render_grouped_help_row(groups: &[VisibleHelpGroup<'_>; 4], row: usize) -> Line<'static> {
-    let left_column = FooterColumn::new(groups, 0);
-    let mut spans = left_column.spans(cell_heading(groups, row, 0), &cell_pairs(groups, row, 0));
+fn render_grouped_help_row(app: &App, groups: &[VisibleHelpGroup<'_>; 4], row: usize) -> Line<'static> {
+    let left_column = FooterColumn::new(app, groups, 0);
+    let mut spans = left_column.spans(app, cell_heading(groups, row, 0), &cell_pairs(groups, row, 0));
     if right_cell_visible(groups, row) {
         spans.push(Span::raw("  "));
         spans.push(Span::styled("│", Style::new().fg(Color::DarkGray)));
         spans.push(Span::raw(" "));
-        let right_column = FooterColumn::new(groups, 1);
-        spans.extend(right_column.spans(cell_heading(groups, row, 1), &cell_pairs(groups, row, 1)));
+        let right_column = FooterColumn::new(app, groups, 1);
+        spans.extend(right_column.spans(app, cell_heading(groups, row, 1), &cell_pairs(groups, row, 1)));
     }
     if groups[row * 2].omitted || groups[row * 2 + 1].omitted {
         spans.push(Span::styled("  …", Style::new().fg(Color::DarkGray)));
@@ -1871,7 +1879,8 @@ fn render_grouped_help_row(groups: &[VisibleHelpGroup<'_>; 4], row: usize) -> Li
     Line::from(spans)
 }
 
-fn key_help_pair_spans((key, description): i18n::KeyHelpPair) -> [Span<'static>; 2] {
+fn key_help_pair_spans(app: &App, (key, description): i18n::KeyHelpPair) -> [Span<'static>; 2] {
+    let key = i18n::tui_key_hint(key, app.keymap());
     [
         Span::styled(
             format!(" {key} "),
@@ -1881,8 +1890,8 @@ fn key_help_pair_spans((key, description): i18n::KeyHelpPair) -> [Span<'static>;
     ]
 }
 
-fn key_help_pair_width((key, description): (&str, &str)) -> usize {
-    unicode_width::UnicodeWidthStr::width(key) + unicode_width::UnicodeWidthStr::width(description) + 3
+fn key_help_pair_width(app: &App, (key, description): (&str, &str)) -> usize {
+    unicode_width::UnicodeWidthStr::width(i18n::tui_key_hint(key, app.keymap()).as_str()) + unicode_width::UnicodeWidthStr::width(description) + 3
 }
 
 fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
@@ -2039,7 +2048,7 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                 Some(PropertyEditor::Choice { .. }) => labels.property_choice_hint,
                 Some(PropertyEditor::Parent { .. }) => unreachable!("parent picker returned above"),
             };
-            lines.push(Line::styled(hint, Style::new().fg(Color::DarkGray)));
+            lines.push(Line::styled(i18n::tui_key_hint(hint, app.keymap()), Style::new().fg(Color::DarkGray)));
             let height = lines.len() as u16 + 2;
             (labels.properties, lines, height)
         }
@@ -2076,7 +2085,10 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                     })
                     .collect::<Vec<_>>()
             };
-            lines.push(Line::styled(labels.views_hint, Style::new().fg(Color::DarkGray)));
+            lines.push(Line::styled(
+                i18n::tui_key_hint(labels.views_hint, app.keymap()),
+                Style::new().fg(Color::DarkGray),
+            ));
             let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX).clamp(4, 16);
             (labels.views, lines, height)
         }
@@ -2106,7 +2118,10 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                     })
                     .collect::<Vec<_>>()
             };
-            lines.push(Line::styled(labels.calendar_views_hint, Style::new().fg(Color::DarkGray)));
+            lines.push(Line::styled(
+                i18n::tui_key_hint(labels.calendar_views_hint, app.keymap()),
+                Style::new().fg(Color::DarkGray),
+            ));
             let height = (lines.len() as u16 + 2).clamp(5, 18);
             (labels.views, lines, height)
         }
@@ -2130,7 +2145,10 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                     }
                 })
                 .collect::<Vec<_>>();
-            lines.push(Line::styled(labels.calendar_issue_choice_hint, Style::new().fg(Color::DarkGray)));
+            lines.push(Line::styled(
+                i18n::tui_key_hint(labels.calendar_issue_choice_hint, app.keymap()),
+                Style::new().fg(Color::DarkGray),
+            ));
             let height = (lines.len() as u16 + 2).clamp(5, 18);
             (labels.calendar_issue_choice, lines, height)
         }
@@ -2213,7 +2231,10 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                     }
                 })
                 .collect::<Vec<_>>();
-            lines.push(Line::styled(labels.footer_setting_hint, Style::new().fg(Color::DarkGray)));
+            lines.push(Line::styled(
+                i18n::tui_key_hint(labels.footer_setting_hint, app.keymap()),
+                Style::new().fg(Color::DarkGray),
+            ));
             (labels.key_guide, lines, 6)
         }
         Modal::ObsidianSetting { field, value } => (
@@ -2256,7 +2277,10 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                     let marker = if index == *selected { ">" } else { " " };
                     Line::raw(format!("{marker} {}", app.ledger_choice_label(option.as_deref())))
                 })
-                .chain(std::iter::once(Line::styled("↑↓/jk · Enter · Esc", Style::new().fg(Color::DarkGray))))
+                .chain(std::iter::once(Line::styled(
+                    i18n::tui_key_hint("↑↓/jk · Enter · Esc", app.keymap()),
+                    Style::new().fg(Color::DarkGray),
+                )))
                 .collect(),
             (options.len() as u16 + 3).clamp(4, 14),
         ),
@@ -2270,7 +2294,7 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                     Line::raw(format!("{marker} {}. {}", index + 1, note.path))
                 })
                 .chain(std::iter::once(Line::styled(
-                    "↑↓/jk · 1-9 · Enter · Esc",
+                    i18n::tui_key_hint("↑↓/jk · 1-9 · Enter · Esc", app.keymap()),
                     Style::new().fg(Color::DarkGray),
                 )))
                 .collect(),
@@ -2608,11 +2632,11 @@ fn help_modal_lines(app: &App, labels: &i18n::TuiLabels, width: usize, target: O
     let heading_style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
     let mut lines = vec![Line::styled(labels.keys_heading, heading_style)];
     for (heading, pairs) in &screen {
-        lines.extend(help_section_lines(heading, pairs, heading_width, width));
+        lines.extend(help_section_lines(app, heading, pairs, heading_width, width));
     }
     lines.push(Line::default());
     for (heading, pairs) in &common {
-        lines.extend(help_section_lines(heading, pairs, heading_width, width));
+        lines.extend(help_section_lines(app, heading, pairs, heading_width, width));
     }
     lines.push(Line::styled(labels.commands_heading, heading_style));
     let current = match app.screen() {
@@ -2653,13 +2677,13 @@ fn help_modal_lines(app: &App, labels: &i18n::TuiLabels, width: usize, target: O
     lines
 }
 
-fn help_section_lines(heading: &'static str, pairs: &[i18n::KeyHelpPair], heading_width: usize, width: usize) -> Vec<Line<'static>> {
+fn help_section_lines(app: &App, heading: &'static str, pairs: &[i18n::KeyHelpPair], heading_width: usize, width: usize) -> Vec<Line<'static>> {
     let heading_style = Style::new().fg(Color::DarkGray).add_modifier(Modifier::BOLD);
     let mut lines = Vec::new();
     let mut spans = vec![Span::styled(pad_to_width(heading, heading_width), heading_style)];
     let mut used = heading_width;
     for (key, description) in pairs.iter().copied() {
-        let pair_width = key_help_pair_width((key, description));
+        let pair_width = key_help_pair_width(app, (key, description));
         if used > heading_width && used + pair_width > width {
             lines.push(Line::from(std::mem::take(&mut spans)));
             spans.push(Span::raw(" ".repeat(heading_width)));
@@ -2667,7 +2691,7 @@ fn help_section_lines(heading: &'static str, pairs: &[i18n::KeyHelpPair], headin
         }
         spans.push(Span::raw("  "));
         spans.push(Span::styled(
-            key,
+            i18n::tui_key_hint(key, app.keymap()),
             Style::new().fg(Color::Gray).add_modifier(Modifier::REVERSED | Modifier::BOLD),
         ));
         spans.push(Span::raw(format!(" {description}")));

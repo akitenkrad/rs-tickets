@@ -20,16 +20,18 @@ enum Kind {
     Bool,
     Count,
     Footer,
+    Layout,
 }
 
 /// The settings `config` reads and writes: (section, key, kind, only in a ledger, shared file).
-const SETTINGS: [(&str, &str, Kind, bool, bool); 6] = [
+const SETTINGS: [(&str, &str, Kind, bool, bool); 7] = [
     ("snapshot", "path", Kind::Text, false, false),
     ("sync", "auto", Kind::Bool, true, false),
     ("sync", "tui_fetch_minutes", Kind::Count, true, false),
     ("sync", "tui_import_inbox", Kind::Bool, true, false),
     ("sync", "create_fetch_timeout_ms", Kind::Count, true, false),
     ("tui", "footer", Kind::Footer, false, true),
+    ("tui", "layout", Kind::Layout, false, true),
 ];
 
 #[derive(Serialize)]
@@ -64,7 +66,7 @@ pub fn config(database: &Path, command: &ConfigCommand, json: bool, lang: Lang) 
                 let table = document[section]
                     .as_table_mut()
                     .ok_or_else(|| AppError::Invalid(format!("invalid {}: {section} must be a table", file.display())))?;
-                table.insert(name, item);
+                insert_preserving_decor(table, name, item);
             }
             None => {
                 if let Some(table) = document.get_mut(section).and_then(toml_edit::Item::as_table_mut) {
@@ -155,5 +157,16 @@ fn parse(kind: Kind, key: &str, text: &str) -> AppResult<toml_edit::Item> {
             "full" | "compact" | "hidden" => Ok(toml_edit::value(text)),
             _ => Err(AppError::Invalid(format!("{key} must be full, compact, or hidden"))),
         },
+        Kind::Layout => match text {
+            "qwerty" | "dvorak" => Ok(toml_edit::value(text)),
+            _ => Err(AppError::Invalid(format!("{key} must be qwerty or dvorak"))),
+        },
     }
+}
+
+fn insert_preserving_decor(table: &mut toml_edit::Table, name: &str, mut replacement: toml_edit::Item) {
+    if let (Some(current), Some(next)) = (table.get(name).and_then(toml_edit::Item::as_value), replacement.as_value_mut()) {
+        next.decor_mut().clone_from(current.decor());
+    }
+    table.insert(name, replacement);
 }

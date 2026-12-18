@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `sync.tui_import_inbox` lets the TUI import a ledger's inbox automatically when opening or switching ledgers, in the same locked background process that pushes the imported issues.
 - `:inbox` explicitly starts a background inbox import for every ledger shown in the TUI.
+- The TUI supports QWERTY and Dvorak movement-key presets, per-key overrides in
+  `[tui.keys]`, and dynamically displays the resolved keys in its footer and
+  help.
+- A configurable transition shortcut (`s` by default) opens the status chooser
+  on issue-selection screens and the detail view. `T` always returns WBS and
+  Calendar to today, including when Dvorak assigns lowercase `t` to movement.
 
 ## [0.3.0] - 2026-12-14
 

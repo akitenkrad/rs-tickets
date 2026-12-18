@@ -2,6 +2,11 @@ use std::fs;
 
 use rs_tickets::config;
 
+fn keymap_tuple(config: &config::Config) -> (char, char, char, char, char) {
+    let keys = config.tui.keymap();
+    (keys.up, keys.down, keys.left, keys.right, keys.transition)
+}
+
 #[test]
 fn config_is_loaded_beside_the_selected_database_and_missing_config_uses_defaults() {
     let first = tempfile::tempdir().unwrap();
@@ -118,4 +123,98 @@ fn config_write_round_trips_windows_paths_and_editor_commands() {
     assert_eq!(loaded.snapshot.path, configured.snapshot.path);
     assert_eq!(loaded.tui.editor, configured.tui.editor);
     assert_eq!(loaded.render.font, configured.render.font);
+}
+
+#[test]
+fn tui_keymap_defaults_to_qwerty_when_layout_and_keys_are_absent() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+
+    let loaded = config::load(&db).unwrap();
+
+    assert_eq!(loaded.tui.layout, config::TuiLayout::Qwerty);
+    assert_eq!(keymap_tuple(&loaded), ('k', 'j', 'h', 'l', 's'));
+}
+
+#[test]
+fn tui_keymap_dvorak_layout_uses_the_physical_hjkl_positions() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    fs::write(directory.path().join("config.toml"), "[tui]\nlayout = \"dvorak\"\n").unwrap();
+
+    let loaded = config::load(&db).unwrap();
+
+    assert_eq!(loaded.tui.layout, config::TuiLayout::Dvorak);
+    assert_eq!(keymap_tuple(&loaded), ('t', 'h', 'd', 'n', 's'));
+}
+
+#[test]
+fn each_tui_key_override_replaces_only_its_dvorak_preset_binding() {
+    let cases = [
+        ("up", ('u', 'h', 'd', 'n', 's')),
+        ("down", ('t', 'u', 'd', 'n', 's')),
+        ("left", ('t', 'h', 'u', 'n', 's')),
+        ("right", ('t', 'h', 'd', 'u', 's')),
+        ("transition", ('t', 'h', 'd', 'n', 'u')),
+    ];
+    for (name, expected) in cases {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("tickets.db");
+        fs::write(
+            directory.path().join("config.toml"),
+            format!("[tui]\nlayout = \"dvorak\"\n\n[tui.keys]\n{name} = \"u\"\n"),
+        )
+        .unwrap();
+
+        let loaded = config::load(&db).unwrap();
+
+        assert_eq!(keymap_tuple(&loaded), expected, "override {name}");
+    }
+}
+
+#[test]
+fn invalid_layout_falls_back_to_the_qwerty_keymap() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    fs::write(directory.path().join("config.toml"), "[tui]\nlayout = \"colemak\"\n").unwrap();
+
+    let loaded = config::load(&db).unwrap();
+
+    assert_eq!(loaded.tui.layout, config::TuiLayout::Qwerty);
+    assert_eq!(keymap_tuple(&loaded), ('k', 'j', 'h', 'l', 's'));
+}
+
+#[test]
+fn invalid_tui_key_values_fall_back_to_the_selected_layout_binding() {
+    let invalid_values = ["", " ", ":", "1", "2", "3", "4", "5", "6", "?", "q", "ab", "\\t", "\\n"];
+    for value in invalid_values {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("tickets.db");
+        fs::write(
+            directory.path().join("config.toml"),
+            format!("[tui]\nlayout = \"dvorak\"\n\n[tui.keys]\nup = \"{value}\"\n"),
+        )
+        .unwrap();
+
+        let loaded = config::load(&db).unwrap();
+
+        assert_eq!(keymap_tuple(&loaded), ('t', 'h', 'd', 'n', 's'), "accepted {value:?}");
+    }
+}
+
+#[test]
+fn duplicate_tui_key_overrides_fall_back_without_leaving_a_duplicate_keymap() {
+    let cases = [
+        "[tui]\nlayout = \"dvorak\"\n\n[tui.keys]\nup = \"x\"\ndown = \"x\"\n",
+        "[tui]\nlayout = \"dvorak\"\n\n[tui.keys]\ntransition = \"t\"\n",
+    ];
+    for text in cases {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("tickets.db");
+        fs::write(directory.path().join("config.toml"), text).unwrap();
+
+        let loaded = config::load(&db).unwrap();
+
+        assert_eq!(keymap_tuple(&loaded), ('t', 'h', 'd', 'n', 's'), "config:\n{text}");
+    }
 }
