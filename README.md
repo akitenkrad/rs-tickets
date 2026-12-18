@@ -11,7 +11,7 @@
 - Epics, tasks, bugs, and subtasks in a three-level hierarchy, with configurable issue types, statuses, workflows, and required fields
 - A JQL-like query language for listing, counting, and sorting issues
 - Project-local named views shared by the TUI and CLI, including filters, sorting, completed, and backlog state
-- A terminal UI with issue list, detail, sprint, WBS, and settings screens, including filters, sorting, and terminal-image charts
+- A terminal UI with issue list, detail, sprint, WBS, and settings screens, including filters, sorting, and terminal-image charts, with QWERTY or Dvorak movement keys and a one-key status change
 - Sprints with start, completion, carry-over, and burndown
 - Two-table sprint planning with completed-point velocity
 - Obsidian links and vault frontmatter reverse lookup

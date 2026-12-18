@@ -56,7 +56,7 @@ Leaving the detail view with a number or `Tab` does not come back to it. In ever
 
 ### Movement
 
-The tables in this guide show the QWERTY defaults. `[tui] layout = "dvorak"` changes up / down / left / right from `k` / `j` / `h` / `l` to `t` / `h` / `d` / `n`; `[tui.keys]` can override any one of them. Arrow keys always work. See [Configuration](configuration.md#tui).
+The tables in this guide show the QWERTY defaults. `[tui] layout = "dvorak"` changes up / down / left / right from `k` / `j` / `h` / `l` to `t` / `h` / `d` / `n`; `[tui.keys]` can override any one of them. Arrow keys always work. See [Keyboard layouts](#keyboard-layouts) for what changes, and [Configuration](configuration.md#tui) for the settings.
 
 Resolved movement keys are used on every screen and in every dialog that uses that direction. If a configured movement letter collides with another action in that context, movement takes priority; a letter for a direction that the context does not use keeps its existing action. While a text field is active—search, the command line, creation fields, parent filtering, and similar inputs—letters are inserted and are not interpreted as movement.
 
@@ -68,6 +68,29 @@ Resolved movement keys are used on every screen and in every dialog that uses th
 | `Enter` | Show the details of the selected issue |
 | `Esc` | Go back from the details; on Issues, leave a search, or else clear the filter; on Planning, clear the filter; otherwise nothing |
 | `←` `→`, `h` `l` | The arrows always mean the same as `h` / `l`: on Issues and WBS fold / open (or select the parent); on Planning switch tables; on Calendar move one day |
+
+### Keyboard layouts
+
+Choose the preset with `rs-tickets config set tui.layout dvorak` (or `qwerty`), or write `layout` under `[tui]` in `config.toml`; reopen the TUI to apply it. The Dvorak preset puts movement on the keys where QWERTY has `h` `j` `k` `l`.
+
+| Action | `qwerty` (default) | `dvorak` | Override |
+|---|---|---|---|
+| Up | `k` | `t` | `[tui.keys] up` |
+| Down | `j` | `h` | `[tui.keys] down` |
+| Left (fold, previous table, previous day, back from details) | `h` | `d` | `[tui.keys] left` |
+| Right (open, next table, next day) | `l` | `n` | `[tui.keys] right` |
+| Open the status chooser | `s` | `s` | `[tui.keys] transition` |
+
+With `dvorak`, these letters change meaning:
+
+| Where | Key | With `dvorak` |
+|---|---|---|
+| Issues, Detail, Planning, WBS, Calendar | `h` | Moves down. Fold, back, and the previous table or day are on `d` (Detail also returns with `Esc` or `q`) |
+| WBS, Calendar | `t` | Moves up. Use `T` to go to today; `T` works with every layout |
+| Saved views dialog | `d` | Still deletes the view: the dialog only moves up and down |
+| Confirmation dialogs | `n` | Still answers no: the dialogs do not move left or right |
+
+Arrow keys, `g` / `G`, and `Ctrl+d` / `Ctrl+u` are the same with every layout. The footer and help always show the keys in effect.
 
 ### Status shortcut
 

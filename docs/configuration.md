@@ -124,7 +124,7 @@ Every command prints the key, its value, and the file, for example `snapshot.pat
 
 `footer` stores the key-guide level. A missing or unknown value uses `compact`; the TUI reports an unknown value in its status line. Pressing `F`, changing Key guide on the Settings screen, or `config set tui.footer VALUE` writes the shared configuration immediately.
 
-`layout` selects the letter-key preset. `qwerty` uses `k` / `j` / `h` / `l` for up / down / left / right. `dvorak` uses the letters on the same physical keys: `t` / `h` / `d` / `n`. The transition shortcut is `s` in both presets. Arrow keys remain available with either layout.
+`layout` selects the letter-key preset. `qwerty` uses `k` / `j` / `h` / `l` for up / down / left / right. `dvorak` uses the letters on the same physical keys: `t` / `h` / `d` / `n`. The transition shortcut is `s` in both presets. Arrow keys remain available with either layout. Switch with `rs-tickets config set tui.layout dvorak` and reopen the TUI. The keys whose meaning changes are listed in [Keyboard layouts](tui.md#keyboard-layouts).
 
 Each value under `[tui.keys]` overrides one preset key. It must be exactly one printable character other than space, `:`, `1` through `6`, `?`, or `q`, and the five resolved keys must be distinct. An invalid layout falls back to `qwerty`, and an invalid individual override falls back to that key from the selected preset. If the resolved keys contain a duplicate, all `[tui.keys]` overrides are ignored and the selected preset is used. Each case is reported in the TUI status line instead of preventing the TUI from opening. Letter keys are not interpreted as movement while text is being entered, such as in search, the command line, creation fields, or a parent-picker filter.
 
