@@ -312,8 +312,22 @@ fn transition_shortcut_matches_the_command_in_all_ledgers() {
 
 #[test]
 fn g_and_shift_g_and_half_pages_move_on_every_screen() {
-    for (screen_key, rows) in [('2', SPRINT_ISSUES), ('3', ISSUES - SPRINT_ISSUES), ('4', ISSUES), ('6', 5)] {
-        let (_temp, mut app) = fixture(Lang::En);
+    for (screen_key, fixed_rows) in [
+        ('2', Some(SPRINT_ISSUES)),
+        ('3', Some(ISSUES - SPRINT_ISSUES)),
+        ('4', Some(ISSUES)),
+        ('6', None),
+    ] {
+        let (temp, mut app) = fixture(Lang::En);
+        let rows = fixed_rows.unwrap_or_else(|| {
+            let issue_types = Store::open(&temp.path().join("tickets.db"))
+                .unwrap()
+                .project("MYTASK")
+                .unwrap()
+                .issue_types
+                .len();
+            7 + issue_types
+        });
         press(&mut app, &[Key::Char(screen_key)]);
         render(&app, 110, 28);
         assert_eq!(app.cursor(), 0, "screen {screen_key}");
@@ -324,7 +338,9 @@ fn g_and_shift_g_and_half_pages_move_on_every_screen() {
         press(&mut app, &[Key::Ctrl('d')]);
         let half = app.cursor();
         assert!(half > 0, "screen {screen_key}");
-        assert!(rows < 8 || half < rows - 1, "screen {screen_key}: {half}");
+        // Settings can have more than eight dynamic rows while the whole list still fits in the
+        // viewport, so a half-page move correctly reaches its last row.
+        assert!(screen_key == '6' || rows < 8 || half < rows - 1, "screen {screen_key}: {half}");
         press(&mut app, &[Key::Ctrl('u')]);
         assert_eq!(app.cursor(), 0, "screen {screen_key}");
         // The same keys move without having been drawn.

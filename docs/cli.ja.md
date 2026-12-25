@@ -667,15 +667,19 @@ rs-tickets --store work sync status
 rs-tickets config get <KEY>
 rs-tickets config set <KEY> <VALUE>
 rs-tickets config unset <KEY>
+rs-tickets --store work config set --ledger create.default_due none
 ```
 
-キーは `snapshot.path`，`sync.auto`，`sync.tui_fetch_minutes`，`sync.tui_import_inbox`，`sync.create_fetch_timeout_ms`，`tui.footer` です．`sync.*` は台帳にだけあります．台帳固有のキーはその `local/config.toml` に書き，`tui.footer` はデータディレクトリの `config.toml` に書きます．[`rs-tickets config`](configuration.ja.md#rs-tickets-config) を参照してください．
+キーは `snapshot.path`，文書に載せた `sync.*`，`tui.footer`，`tui.layout`，`create.default_start`，`create.default_due`，`create.templates.<TYPE>` です．Start は `today`，`+Nd`，`none`，Due は `+Nd`，`none` を受け付けます．`sync.*` は台帳にだけあります．起票設定は項目ごとに この台帳 → 共有 → 組み込み既定 の順で解決します．`--ledger` の無い起票設定の `set` と `unset` は共有側のデータディレクトリにある `config.toml` を書き，`get` は有効な設定値と出所ファイルを返します．`--ledger` は台帳の `create.*` だけで使え，その台帳の `local/config.toml` を対象にします．単一ファイルやほかのキーでは拒否します．台帳側の空テンプレートは共有テンプレートを打ち消します．[`rs-tickets config`](configuration.ja.md#rs-tickets-config)を参照してください．
 
 ```sh
 rs-tickets config set snapshot.path ~/dashboard/rs-tickets.snapshot.json
 rs-tickets --store work config set sync.auto false
 rs-tickets config get sync.tui_fetch_minutes
 rs-tickets config set tui.footer compact
+rs-tickets config set create.default_start today
+rs-tickets config set create.templates.Task "## 背景"
+rs-tickets --store work config set --ledger create.templates.Task ""
 ```
 
 ## スプリント velocity

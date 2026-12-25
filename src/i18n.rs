@@ -230,6 +230,7 @@ pub struct TuiLabels {
     pub create_type_hint: &'static str,
     pub create_priority_hint: &'static str,
     pub create_parent_hint: &'static str,
+    pub create_description_hint: &'static str,
     pub create_confirm: &'static str,
     pub create_confirm_hint: &'static str,
     pub create_ledger: &'static str,
@@ -463,10 +464,11 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             none: "None",
             search_hint: "Enter: apply · Esc: cancel",
             sprint_search_hint: "↑↓: select · Enter: open · Esc: cancel",
-            create_hint: "Tab: field · Enter: create · Esc: cancel",
-            create_type_hint: "←/→: type · Space: next · Tab: field · Enter: create · Esc: cancel",
-            create_priority_hint: "←/→: priority · Space: next · Tab: field · Enter: create · Esc: cancel",
-            create_parent_hint: "↑/↓: choose · Enter: pick · Tab: field · Esc: cancel",
+            create_hint: "Tab: field · Shift+Tab: previous · Enter: create · Esc: cancel",
+            create_type_hint: "←/→: type · Space: next · Tab: field · Shift+Tab: previous · Enter: create · Esc: cancel",
+            create_priority_hint: "←/→: priority · Space: next · Tab: field · Shift+Tab: previous · Enter: create · Esc: cancel",
+            create_parent_hint: "↑/↓: choose · Enter: pick · Tab: field · Shift+Tab: previous · Esc: cancel",
+            create_description_hint: "e/Space: edit · Tab: field · Shift+Tab: previous · Enter: create · Esc: cancel",
             create_confirm: "Confirm issue creation",
             create_confirm_hint: "y/Enter: create · n/Esc: back",
             create_ledger: "Ledger",
@@ -574,7 +576,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             settings_help: &[("Move", &[("↑↓/jk", "move")]), ("Settings", &[("Enter/e", "change")]), ("", &[])],
             sprint_create: "Create sprint",
             sprint_edit: "Edit sprint",
-            edit_hint: "Tab: field · Enter: save · Esc: cancel",
+            edit_hint: "Tab: field · Shift+Tab: previous · Enter: save · Esc: cancel",
             closed_sprint_edit: "Closed sprints cannot be edited",
             sprint_delete: "Delete sprint",
             sprint_delete_hint: "y: delete · n/Esc: cancel",
@@ -750,10 +752,11 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             none: "なし",
             search_hint: "Enter: 適用 · Esc: 中止",
             sprint_search_hint: "↑↓: 選択 · Enter: 開く · Esc: 中止",
-            create_hint: "Tab: 項目切替 · Enter: 作成 · Esc: 中止",
-            create_type_hint: "←/→: 種類 · Space: 次へ · Tab: 項目切替 · Enter: 作成 · Esc: 中止",
-            create_priority_hint: "←/→: 優先度 · Space: 次へ · Tab: 項目切替 · Enter: 作成 · Esc: 中止",
-            create_parent_hint: "↑/↓: 選択 · Enter: 決定 · Tab: 項目切替 · Esc: 中止",
+            create_hint: "Tab: 項目切替 · Shift+Tab: 前へ · Enter: 作成 · Esc: 中止",
+            create_type_hint: "←/→: 種類 · Space: 次へ · Tab: 項目切替 · Shift+Tab: 前へ · Enter: 作成 · Esc: 中止",
+            create_priority_hint: "←/→: 優先度 · Space: 次へ · Tab: 項目切替 · Shift+Tab: 前へ · Enter: 作成 · Esc: 中止",
+            create_parent_hint: "↑/↓: 選択 · Enter: 決定 · Tab: 項目切替 · Shift+Tab: 前へ · Esc: 中止",
+            create_description_hint: "e/Space: 編集 · Tab: 項目切替 · Shift+Tab: 前へ · Enter: 作成 · Esc: 中止",
             create_confirm: "課題作成の確認",
             create_confirm_hint: "y/Enter: 作成 · n/Esc: 戻る",
             create_ledger: "台帳",
@@ -861,7 +864,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             settings_help: &[("移動", &[("↑↓/jk", "移動")]), ("設定", &[("Enter/e", "変更")]), ("", &[])],
             sprint_create: "スプリントの作成",
             sprint_edit: "スプリントの編集",
-            edit_hint: "Tab: 項目切替 · Enter: 保存 · Esc: 中止",
+            edit_hint: "Tab: 項目切替 · Shift+Tab: 前へ · Enter: 保存 · Esc: 中止",
             closed_sprint_edit: "終了したスプリントは編集できません",
             sprint_delete: "スプリントの削除",
             sprint_delete_hint: "y: 削除 · n/Esc: やめる",
@@ -894,6 +897,59 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             col_summary: "件名",
             col_progress: "進捗",
         },
+    }
+}
+
+pub fn tui_settings_help_notes(lang: Lang) -> &'static [&'static str] {
+    match lang {
+        Lang::En => &[
+            "Create values resolve per item: This ledger → Shared → Default.",
+            "Enter on Save create settings to switches the file they are written to.",
+            "Saving an empty field removes that layer; none explicitly means no date.",
+            "An empty ledger template masks the shared template.",
+            "To mask only this ledger, use:",
+            "config set --ledger create.templates.<TYPE> \"\"",
+        ],
+        Lang::Ja => &[
+            "起票設定は項目ごとに この台帳 → 共有 → 既定 の順で決まります．",
+            "保存先の行で Enter を押すと，起票設定を書き込む層を切り替えます．",
+            "空で保存するとその層を消し，none は明示的な日付なしを表します．",
+            "台帳側の空テンプレートは共有テンプレートを打ち消します．",
+            "この台帳だけの打ち消しは次のコマンドで設定します．",
+            "config set --ledger create.templates.<TYPE> \"\"",
+        ],
+    }
+}
+
+pub fn tui_create_help_notes(lang: Lang) -> &'static [&'static str] {
+    match lang {
+        Lang::En => &[
+            "TUI create starts with configured dates and the selected type's template.",
+            "Due follows valid Start changes until Due itself is edited.",
+            "Typing replaces an untouched date; Backspace deletes one character.",
+            "Changing Type swaps an untouched template but keeps edited text.",
+            "Press e or Space on Description to edit it in the external editor.",
+            "Tab moves forward and Shift+Tab moves backward through every field.",
+            "These defaults apply only to TUI create, not the rs-tickets create CLI.",
+        ],
+        Lang::Ja => &[
+            "TUI の起票は，設定された日付と選択した種別のテンプレートで始まります．",
+            "Due は，Due 自体を編集するまで，有効な Start の変更に追従します．",
+            "未編集の日付は最初の 1 文字で置換し，Backspace は 1 文字消します．",
+            "種別変更は未編集のテンプレートを差し替え，編集済み本文は保ちます．",
+            "Description で e または Space を押すと外部エディタで編集します．",
+            "Tab で次へ，Shift+Tab で前へ移動し，全項目を一周します．",
+            "この設定は TUI の起票だけに適用し，CLI の create には適用しません．",
+        ],
+    }
+}
+
+pub fn tui_create_date_setting_invalid(lang: Lang, start: bool) -> &'static str {
+    match (lang, start) {
+        (Lang::En, true) => "Default start must be today, +Nd (N is 0 or more), or none",
+        (Lang::En, false) => "Default due must be +Nd (N is 0 or more), or none",
+        (Lang::Ja, true) => "既定の開始日は today，+Nd（N は 0 以上の整数），none のいずれかです",
+        (Lang::Ja, false) => "既定の期限は +Nd（N は 0 以上の整数），none のいずれかです",
     }
 }
 
@@ -971,7 +1027,7 @@ pub fn tui_command_description(lang: Lang, name: &str) -> &'static str {
         (Lang::En, "reload") => "Reload data",
         (Lang::En, "help") => "Open help",
         (Lang::En, "q") => "Quit",
-        (Lang::Ja, "create") => "課題作成画面を開く（引数で種類と要約を初期入力）",
+        (Lang::Ja, "create") => "課題作成画面を開く（種類と要約は省略可）",
         (Lang::Ja, "transition") => "選択した課題の状態を変更",
         (Lang::Ja, "priority") => "優先度を変更",
         (Lang::Ja, "due") => "期限を変更または解除",

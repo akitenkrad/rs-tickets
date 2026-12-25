@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `[create]` configures TUI issue-creation Start and Due defaults and
+  case-insensitive Markdown description templates per issue type. The same
+  values can be edited from Settings or with `config get/set/unset`. Ledgers
+  can override each date or template independently in `local/config.toml`;
+  `config --ledger` targets that layer, while shared and built-in values remain
+  available through per-item inheritance.
+- The TUI create dialog edits descriptions through the external editor, keeps
+  untouched Due dates relative to Start, and supports reverse field navigation
+  with `Shift+Tab`; sprint creation supports the same reverse navigation. The
+  Settings screen shows each create value's source, switches its save layer,
+  and explains the precedence and editing rules in-screen and in help.
 - `sync.tui_import_inbox` lets the TUI import a ledger's inbox automatically when opening or switching ledgers, in the same locked background process that pushes the imported issues.
 - `:inbox` explicitly starts a background inbox import for every ledger shown in the TUI.
 - The TUI supports QWERTY and Dvorak movement-key presets, per-key overrides in

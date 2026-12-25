@@ -29,7 +29,7 @@ When the program opens a database with an older schema, it first writes a copy t
 
 ## config.toml
 
-For a single file, the configuration file is `config.toml` in the same directory as the database. With `--db ./work/tickets.db`, it is `./work/config.toml`. A ledger splits its configuration into two files; see [Configuration of a ledger](#configuration-of-a-ledger). A missing file means every setting has its default. An invalid file, or a value of the wrong type, makes every command that reads it fail with an `invalid` error that names the key.
+For a single file, the configuration file is `config.toml` in the same directory as the database. With `--db ./work/tickets.db`, it is `./work/config.toml`. A ledger splits its configuration into two files; see [Configuration of a ledger](#configuration-of-a-ledger). A missing file means every setting has its default. An invalid file, or a value of the wrong type, makes every command that reads it fail with an `invalid` error that names the key. Unknown string values for the two `create.default_*` keys are the exception: the TUI reports the bad value and falls back to the next configuration layer, or the built-in default.
 
 All keys are optional:
 
@@ -46,6 +46,15 @@ down = "h"
 left = "d"
 right = "n"
 transition = "s"
+
+[create]
+default_start = "today"
+default_due = "+7d"
+
+[create.templates]
+TASK = """
+## Background
+"""
 
 [snapshot]
 path = "/home/me/dashboard/rs-tickets.snapshot.json"
@@ -64,13 +73,16 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 | `tui.footer` | `full`, `compact`, or `hidden` | TUI key-guide level | `compact` |
 | `tui.layout` | `qwerty` or `dvorak` | Preset for the TUI's letter movement keys | `qwerty` |
 | `tui.keys.up` / `.down` / `.left` / `.right` / `.transition` | one printable character each | Overrides for individual movement keys and the status-transition shortcut | The selected layout's movement keys and `s` |
+| `create.default_start` | `today`, `+Nd`, or `none` | Initial Start in the TUI create dialog | `today` |
+| `create.default_due` | `+Nd` or `none` | Initial Due, relative to Start, in the TUI create dialog | `+7d` |
+| `create.templates.<TYPE>` | Markdown string | Initial TUI description for that issue type | No template |
 | `snapshot.path` | string | `snapshot` without `--out`, and the automatic snapshot after each write | No automatic snapshot |
 | `backup.mirrors` | array of strings | Extra copies made by `backup` | No mirrors |
 | `render.font` | string | Text in `render` PNG files | First usable platform candidate listed below |
 
 Relative paths in `snapshot.path`, `backup.mirrors`, and `render.font` are resolved against the current working directory of the command, not the directory of `config.toml`. Use absolute paths.
 
-The file is read on every command; there is nothing to reload. The program writes settings only from the TUI's settings screen (`tui.editor` and `tui.footer`), the `F` key (`tui.footer`), and [`rs-tickets config`](#rs-tickets-config). These writes keep comments, formatting, and unknown sections.
+The file is read on every command; there is nothing to reload. The program writes settings only from the TUI's settings screen, the `F` key (`tui.footer`), and [`rs-tickets config`](#rs-tickets-config). These writes keep comments, formatting, and unknown sections.
 
 ## Configuration of a ledger
 
@@ -78,12 +90,12 @@ In a [ledger](sync.md), settings that belong to the ledger on this machine and s
 
 | File | Shared through git | Holds |
 |---|:---:|---|
-| `<data directory>/config.toml` | no | `[tui]`, `[render]`, `[obsidian]`: the same for every ledger |
-| `<ledger>/local/config.toml` | no | `[snapshot]`, `[backup]`, `[sync]` of this ledger on this machine |
+| `<data directory>/config.toml` | no | `[tui]`, shared `[create]`, `[render]`, `[obsidian]` |
+| `<ledger>/local/config.toml` | no | `[snapshot]`, `[backup]`, `[sync]`, and optional `[create]` overrides for this ledger |
 | `<data directory>/stores.toml` | no | the registered ledgers and the default (see [Managing ledgers](sync.md#managing-ledgers)) |
 | `<ledger>/ledger.toml` | yes | the ledger's id, name, and format version; written by `store init` |
 
-For a ledger, `[snapshot]` and `[backup]` in the data directory's `config.toml` are not read, and `[tui]`, `[render]`, and `[obsidian]` in the ledger's `local/config.toml` are not read. For a single file, one `config.toml` beside it holds every section; `[sync]` has no meaning there.
+For a ledger, `[snapshot]` and `[backup]` in the data directory's `config.toml` are not read, and `[tui]`, `[render]`, and `[obsidian]` in the ledger's `local/config.toml` are not read. `[create]` resolves separately for each date key and each template type: ledger-local, then shared, then the built-in default. Local `none` explicitly disables a date default, and a local empty template explicitly masks its shared template. An invalid local date value is reported by the TUI and falls back only for that item. For a single file, one `config.toml` beside it holds every section and behaves as before; `[sync]` has no meaning there.
 
 `[sync]` keys:
 
@@ -104,6 +116,7 @@ They are described in [Synchronization](sync.md#settings).
 rs-tickets config get <KEY>
 rs-tickets config set <KEY> <VALUE>
 rs-tickets config unset <KEY>
+rs-tickets config set --ledger <CREATE-KEY> <VALUE>
 ```
 
 | Key | Value | Where it is written |
@@ -115,8 +128,11 @@ rs-tickets config unset <KEY>
 | `sync.create_fetch_timeout_ms` | a whole number, 0 or more | the ledger's `local/config.toml` (ledgers only) |
 | `tui.footer` | `full`, `compact`, or `hidden` | the data directory's `config.toml`, or the `config.toml` beside a single file |
 | `tui.layout` | `qwerty` or `dvorak` | the data directory's `config.toml`, or the `config.toml` beside a single file |
+| `create.default_start` | `today`, `+Nd`, or `none` | shared by default; the ledger's `local/config.toml` with `--ledger` |
+| `create.default_due` | `+Nd` or `none` | shared by default; the ledger's `local/config.toml` with `--ledger` |
+| `create.templates.<TYPE>` | Markdown text, including an empty string | shared by default; the ledger's `local/config.toml` with `--ledger` |
 
-Every command prints the key, its value, and the file, for example `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`. A key that is not set is shown as `(not set)` (`null` in JSON, `rs-tickets.config/v1`); its default then applies. `unset` removes the key. Other keys, such as `tui.editor`, `tui.keys.*`, or `backup.mirrors`, are edited in the file itself; `rs-tickets config` supports `tui.layout`, but not the individual `tui.keys.*` overrides. A `sync.*` key on a single file is an error. The ledger is chosen as for any other command, so `rs-tickets --store work config set sync.auto false` changes the ledger `work`.
+Every command prints the key, its value, and the file, for example `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`. For `create.*`, `get` without `--ledger` returns the effective configured value and the file that supplied it; when neither layer contains the key, it remains `(not set)` (`null` in JSON, `rs-tickets.config/v1`) even though a built-in date default applies. `set` and `unset` without `--ledger` change the shared layer. `--ledger` is valid only for `create.*` on a ledger and targets its `local/config.toml`; it is an error for a single file or another key. Thus `config unset --ledger create.default_due` reveals the shared value, while `config set --ledger create.templates.TASK ""` deliberately masks a shared template. Other keys, such as `tui.editor`, `tui.keys.*`, or `backup.mirrors`, are edited in the file itself; individual `tui.keys.*` overrides are not supported by this command. A `sync.*` key on a single file is an error. The ledger is chosen as for any other command, so `rs-tickets --store work config set sync.auto false` changes the ledger `work`.
 
 ### tui
 
@@ -127,6 +143,14 @@ Every command prints the key, its value, and the file, for example `snapshot.pat
 `layout` selects the letter-key preset. `qwerty` uses `k` / `j` / `h` / `l` for up / down / left / right. `dvorak` uses the letters on the same physical keys: `t` / `h` / `d` / `n`. The transition shortcut is `s` in both presets. Arrow keys remain available with either layout. Switch with `rs-tickets config set tui.layout dvorak` and reopen the TUI. The keys whose meaning changes are listed in [Keyboard layouts](tui.md#keyboard-layouts).
 
 Each value under `[tui.keys]` overrides one preset key. It must be exactly one printable character other than space, `:`, `1` through `6`, `?`, or `q`, and the five resolved keys must be distinct. An invalid layout falls back to `qwerty`, and an invalid individual override falls back to that key from the selected preset. If the resolved keys contain a duplicate, all `[tui.keys]` overrides are ignored and the selected preset is used. Each case is reported in the TUI status line instead of preventing the TUI from opening. Letter keys are not interpreted as movement while text is being entered, such as in search, the command line, creation fields, or a parent-picker filter.
+
+### create
+
+`default_start` is relative to the local date on which the create dialog opens. `today` and `+0d` mean that date; `+Nd` means N calendar days later, where N is a whole number of 0 or more; `none` leaves Start empty. `default_due` accepts `+Nd` or `none` and is relative to Start. Its `+7d` default is exactly seven days after Start.
+
+In a ledger, `default_start`, `default_due`, and every template type resolve independently from the ledger's `local/config.toml`, the shared data-directory `config.toml`, and finally the built-in default. Missing keys inherit; `none` and an empty local template are explicit values that stop inheritance. Saving another setting does not copy effective values between layers, and unchanged template strings retain their TOML representation.
+
+Each key under `[create.templates]` is an issue type and its value is the initial Markdown description. Type matching is case-insensitive, and quoted TOML keys can contain spaces or Japanese text. While the description is unedited, changing Type replaces it with that type's template. These defaults and templates apply only to `:create` / `:new` in the TUI. The CLI `create`, `import`, and `recur` commands do not use them and continue to report omitted required fields.
 
 ### Editor
 

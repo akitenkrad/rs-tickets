@@ -13,7 +13,7 @@ use term_graphics::image_cache::{ImageRegions, place_image};
 
 use super::app::{
     App, CreateDialog, CreateField, CreateView, DateField, DueFilter, FilterEditor, FilterField, ListSortField, Modal, ObsidianSettingField,
-    PlanningFocus, PropertyEditor, Row, Screen, SortEditor, SprintChoiceKind, SprintCreateField, parent_choice_indices,
+    PlanningFocus, PropertyEditor, Row, Screen, SettingsItem, SortEditor, SprintChoiceKind, SprintCreateField, parent_choice_indices,
 };
 use super::calendar::{self, CalendarIssue, CalendarMode, PlacedBand};
 use super::command::{self, CommandId, CommandScreen};
@@ -454,20 +454,77 @@ fn draw_settings(frame: &mut Frame<'_>, app: &App, area: Rect) {
         crate::config::FooterMode::Compact => labels.footer_compact,
         crate::config::FooterMode::Hidden => labels.footer_hidden,
     };
-    let (vault_name_label, vault_path_label, keys_label) = match app.lang {
-        Lang::En => ("Vault name", "Vault path", "Frontmatter keys"),
-        Lang::Ja => ("Vault 名", "Vault パス", "frontmatter キー"),
+    let create = app.create_setting();
+    let settings_items = app.settings_items();
+    let items = settings_items
+        .iter()
+        .cloned()
+        .map(|item| match item {
+            SettingsItem::Editor => (labels.editor.to_owned(), choice.command.clone(), source.to_owned()),
+            SettingsItem::Footer => (labels.key_guide.to_owned(), footer.to_owned(), String::new()),
+            SettingsItem::Obsidian(field) => match (app.lang, field) {
+                (Lang::En, ObsidianSettingField::VaultName) => ("Vault name".into(), vault_name.to_owned(), String::new()),
+                (Lang::En, ObsidianSettingField::VaultPath) => ("Vault path".into(), vault_path.to_owned(), String::new()),
+                (Lang::En, ObsidianSettingField::FrontmatterKeys) => ("Frontmatter keys".into(), frontmatter_keys.clone(), String::new()),
+                (Lang::Ja, ObsidianSettingField::VaultName) => ("Vault 名".into(), vault_name.to_owned(), String::new()),
+                (Lang::Ja, ObsidianSettingField::VaultPath) => ("Vault パス".into(), vault_path.to_owned(), String::new()),
+                (Lang::Ja, ObsidianSettingField::FrontmatterKeys) => ("frontmatter キー".into(), frontmatter_keys.clone(), String::new()),
+            },
+            SettingsItem::CreateDestination => (
+                if app.lang == Lang::Ja {
+                    "起票設定の保存先"
+                } else {
+                    "Save create settings to"
+                }
+                .into(),
+                match (app.lang, app.create_settings_target()) {
+                    (Lang::En, crate::config::CreateConfigTarget::Shared) => "Shared".into(),
+                    (Lang::En, crate::config::CreateConfigTarget::Ledger) => "This ledger".into(),
+                    (Lang::Ja, crate::config::CreateConfigTarget::Shared) => "共有".into(),
+                    (Lang::Ja, crate::config::CreateConfigTarget::Ledger) => "この台帳".into(),
+                },
+                String::new(),
+            ),
+            SettingsItem::DefaultStart => (
+                if app.lang == Lang::Ja { "既定の開始日" } else { "Default start" }.into(),
+                create.effective_start().as_str(),
+                create_source_label(app.lang, create.start_source()),
+            ),
+            SettingsItem::DefaultDue => (
+                if app.lang == Lang::Ja { "既定の期限" } else { "Default due" }.into(),
+                create.effective_due().as_str(),
+                create_source_label(app.lang, create.due_source()),
+            ),
+            SettingsItem::DescriptionTemplate(issue_type) => (
+                match app.lang {
+                    Lang::En => format!("Description template ({issue_type})"),
+                    Lang::Ja => format!("Description テンプレート（{issue_type}）"),
+                },
+                create
+                    .template(&issue_type)
+                    .map(|template| match app.lang {
+                        Lang::En => format!("{} line(s)", template.lines().count().max(1)),
+                        Lang::Ja => format!("{} 行", template.lines().count().max(1)),
+                    })
+                    .unwrap_or_else(|| if app.lang == Lang::Ja { "未設定".into() } else { "not set".into() }),
+                create_source_label(app.lang, create.template_source(&issue_type)),
+            ),
+        })
+        .collect::<Vec<_>>();
+    let description_rows = if area.height >= 16 {
+        3
+    } else if area.height >= 10 {
+        1
+    } else {
+        0
     };
-    let items = [
-        (labels.editor, choice.command.as_str(), source),
-        (labels.key_guide, footer, ""),
-        (vault_name_label, vault_name, ""),
-        (vault_path_label, vault_path, ""),
-        (keys_label, frontmatter_keys.as_str(), ""),
-    ];
+    let visible = usize::from(area.height.saturating_sub(3 + description_rows));
+    let offset = choice_offset(app.settings_selected(), items.len(), visible.max(1));
     let lines = items
         .iter()
         .enumerate()
+        .skip(offset)
+        .take(visible)
         .map(|(index, (name, value, source))| {
             let mark = if index == app.settings_selected() { ">" } else { " " };
             let line = Line::raw(format!("{mark} {name}   {value}   {source}"));
@@ -478,11 +535,20 @@ fn draw_settings(frame: &mut Frame<'_>, app: &App, area: Rect) {
             }
         })
         .collect::<Vec<_>>();
-    app.set_page_rows(usize::from(area.height.saturating_sub(2)));
+    app.set_page_rows(visible);
     frame.render_widget(
-        Paragraph::new(lines).block(Block::new().borders(Borders::ALL).title(terminal_title(format!(" {} ", labels.settings)))),
+        Block::new().borders(Borders::ALL).title(terminal_title(format!(" {} ", labels.settings))),
         area,
     );
+    if visible > 0 {
+        let rows_area = Rect::new(
+            area.x.saturating_add(1),
+            area.y.saturating_add(1),
+            area.width.saturating_sub(2),
+            u16::try_from(visible).unwrap_or(u16::MAX),
+        );
+        frame.render_widget(Paragraph::new(lines), rows_area);
+    }
     if area.height > 2 {
         let path_area = Rect::new(area.x.saturating_add(1), area.bottom().saturating_sub(2), area.width.saturating_sub(2), 1);
         let path = format!("{}: {}", labels.config_path, app.config_path().display());
@@ -490,6 +556,82 @@ fn draw_settings(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Paragraph::new(truncate_to_width(&path, usize::from(path_area.width))).style(Style::new().fg(Color::DarkGray)),
             path_area,
         );
+    }
+    if description_rows > 0
+        && let Some(item) = settings_items.get(app.settings_selected())
+    {
+        let description_area = Rect::new(
+            area.x.saturating_add(1),
+            area.bottom().saturating_sub(2 + description_rows),
+            area.width.saturating_sub(2),
+            description_rows,
+        );
+        frame.render_widget(
+            Paragraph::new(settings_item_description(app, item))
+                .style(Style::new().fg(Color::DarkGray))
+                .wrap(Wrap { trim: true }),
+            description_area,
+        );
+    }
+}
+
+fn create_source_label(lang: Lang, source: crate::config::CreateValueSource) -> String {
+    match (lang, source) {
+        (Lang::En, crate::config::CreateValueSource::Ledger) => "(this ledger)".into(),
+        (Lang::En, crate::config::CreateValueSource::Shared) => "(shared)".into(),
+        (Lang::En, crate::config::CreateValueSource::Default) => "(default)".into(),
+        (Lang::Ja, crate::config::CreateValueSource::Ledger) => "（この台帳）".into(),
+        (Lang::Ja, crate::config::CreateValueSource::Shared) => "（共有）".into(),
+        (Lang::Ja, crate::config::CreateValueSource::Default) => "（既定）".into(),
+    }
+}
+
+fn settings_item_description(app: &App, item: &SettingsItem) -> String {
+    match (app.lang, item) {
+        (Lang::En, SettingsItem::Editor) => {
+            "Editor command used for descriptions, comments, and templates; config overrides $VISUAL and $EDITOR.".into()
+        }
+        (Lang::Ja, SettingsItem::Editor) => {
+            "Description，コメント，テンプレートに使うエディタです．設定は $VISUAL，$EDITOR より優先されます．".into()
+        }
+        (Lang::En, SettingsItem::Footer) => "Choose whether the key guide is full, one line, or hidden.".into(),
+        (Lang::Ja, SettingsItem::Footer) => "キー案内をすべて表示するか，1 行にするか，隠すかを選びます．".into(),
+        (Lang::En, SettingsItem::Obsidian(ObsidianSettingField::VaultName)) => "Name of the Obsidian vault used to find linked notes.".into(),
+        (Lang::Ja, SettingsItem::Obsidian(ObsidianSettingField::VaultName)) => "関連ノートを探す Obsidian Vault の名前です．".into(),
+        (Lang::En, SettingsItem::Obsidian(ObsidianSettingField::VaultPath)) => {
+            "Optional path of the Obsidian vault used to find linked notes.".into()
+        }
+        (Lang::Ja, SettingsItem::Obsidian(ObsidianSettingField::VaultPath)) => "関連ノートを探す Obsidian Vault の任意のパスです．".into(),
+        (Lang::En, SettingsItem::Obsidian(ObsidianSettingField::FrontmatterKeys)) => {
+            "Comma-separated frontmatter keys that link notes to issue keys.".into()
+        }
+        (Lang::Ja, SettingsItem::Obsidian(ObsidianSettingField::FrontmatterKeys)) => {
+            "ノートと課題キーを結び付ける frontmatter キーをカンマ区切りで指定します．".into()
+        }
+        (Lang::En, SettingsItem::CreateDestination) => format!(
+            "Each value resolves This ledger → Shared → Default. Enter switches the save destination. Current destination: {}",
+            app.create_settings_path().display()
+        ),
+        (Lang::Ja, SettingsItem::CreateDestination) => format!(
+            "値ごとに この台帳 → 共有 → 既定 の順で決めます．Enter で保存先を切り替えます．現在の保存先: {}",
+            app.create_settings_path().display()
+        ),
+        (Lang::En, SettingsItem::DefaultStart) => {
+            "Accepts today, +Nd, or none; built-in is today. Empty removes this layer and reveals the lower layer.".into()
+        }
+        (Lang::Ja, SettingsItem::DefaultStart) => {
+            "today，+Nd，none を受け付け，組み込み既定は today です．空で保存するとこの層を消し，下位層へ戻ります．".into()
+        }
+        (Lang::En, SettingsItem::DefaultDue) => "Accepts +Nd or none; counted from Start, and built-in is +7d. Empty reveals the lower layer.".into(),
+        (Lang::Ja, SettingsItem::DefaultDue) => {
+            "+Nd，none を受け付け，Start から数えます．組み込み既定は +7d です．空で保存すると下位層へ戻ります．".into()
+        }
+        (Lang::En, SettingsItem::DescriptionTemplate(issue_type)) => format!(
+            "Inserted into Description when creating {issue_type}; Enter/e edits externally. Empty reveals the lower layer. To mask only here: config set --ledger create.templates.{issue_type} \"\""
+        ),
+        (Lang::Ja, SettingsItem::DescriptionTemplate(issue_type)) => format!(
+            "{issue_type} の起票時に Description へ入ります．Enter/e で外部編集し，空なら下位層へ戻ります．この台帳だけ打ち消すには config set --ledger create.templates.{issue_type} \"\" を使います．"
+        ),
     }
 }
 
@@ -2217,6 +2359,28 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             ],
             4,
         ),
+        Modal::CreateDateSetting { start, value } => (
+            match (lang, start) {
+                (Lang::En, true) => "Default start",
+                (Lang::En, false) => "Default due",
+                (Lang::Ja, true) => "既定の開始日",
+                (Lang::Ja, false) => "既定の期限",
+            },
+            vec![
+                Line::raw(value.clone()),
+                Line::styled(
+                    match (lang, start) {
+                        (Lang::En, true) => "today | +Nd | none · empty: remove from this layer",
+                        (Lang::En, false) => "+Nd | none · empty: remove from this layer",
+                        (Lang::Ja, true) => "today | +Nd | none · 空: この層の設定を消す",
+                        (Lang::Ja, false) => "+Nd | none · 空: この層の設定を消す",
+                    },
+                    Style::new().fg(Color::DarkGray),
+                ),
+                Line::styled(labels.editor_setting_hint, Style::new().fg(Color::DarkGray)),
+            ],
+            5,
+        ),
         Modal::FooterSetting { selected } => {
             let values = [labels.footer_full, labels.footer_compact, labels.footer_hidden];
             let mut lines = values
@@ -2312,20 +2476,20 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             end,
             goal,
             field,
-        } => (
-            if editing.is_some() { labels.sprint_edit } else { labels.sprint_create },
-            vec![
+        } => {
+            let mut lines = vec![
                 modal_field(labels.sprint_name, name, matches!(field, SprintCreateField::Name)),
                 modal_field(i18n::issue_labels(lang).start, start, matches!(field, SprintCreateField::Start)),
                 modal_field(i18n::issue_labels(lang).due, end, matches!(field, SprintCreateField::End)),
                 modal_field(labels.goal, goal, matches!(field, SprintCreateField::Goal)),
-                Line::styled(
-                    if editing.is_some() { labels.edit_hint } else { labels.create_hint },
-                    Style::new().fg(Color::DarkGray),
-                ),
-            ],
-            7,
-        ),
+            ];
+            lines.extend(filter_hint_lines(
+                if editing.is_some() { labels.edit_hint } else { labels.create_hint },
+                60,
+            ));
+            let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
+            (if editing.is_some() { labels.sprint_edit } else { labels.sprint_create }, lines, height)
+        }
         Modal::SprintDelete { name, issue_count, .. } => (
             labels.sprint_delete,
             vec![
@@ -2606,6 +2770,12 @@ fn draw_modal_content(frame: &mut Frame<'_>, title: &str, lines: Vec<Line<'_>>, 
 /// The help of the current screen: its own keys (every group of its footer), then the movement
 /// and the keys every screen shares. Pairs flow onto further lines within `width`.
 fn help_modal_lines(app: &App, labels: &i18n::TuiLabels, width: usize, target: Option<CommandId>) -> Vec<Line<'static>> {
+    if target == Some(CommandId::Create) {
+        return create_command_help_lines(app, labels);
+    }
+    if target.is_none() && app.screen() == Screen::Settings {
+        return settings_help_lines(app, labels, width);
+    }
     let screen = screen_help_groups(app, labels)
         .iter()
         .copied()
@@ -2677,6 +2847,67 @@ fn help_modal_lines(app: &App, labels: &i18n::TuiLabels, width: usize, target: O
     lines
 }
 
+fn create_command_help_lines(app: &App, labels: &i18n::TuiLabels) -> Vec<Line<'static>> {
+    let heading_style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+    let spec = command::COMMANDS
+        .iter()
+        .find(|spec| spec.id == CommandId::Create)
+        .expect("create command");
+    let mut lines = vec![
+        Line::styled(labels.commands_heading, heading_style),
+        Line::from(vec![
+            Span::styled(format!(":{} (:new)", spec.usage), Style::new().fg(Color::Green)),
+            Span::raw(format!("  {}", i18n::tui_command_description(app.lang, spec.name))),
+        ]),
+        Line::default(),
+        Line::styled(if app.lang == Lang::Ja { "動作" } else { "Behavior" }, heading_style),
+    ];
+    lines.extend(i18n::tui_create_help_notes(app.lang).iter().map(|note| Line::raw(format!("• {note}"))));
+    lines
+}
+
+fn settings_help_lines(app: &App, labels: &i18n::TuiLabels, width: usize) -> Vec<Line<'static>> {
+    let heading_style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+    let shared = shared_pairs(app, labels, labels.shared_help)
+        .into_iter()
+        .filter(|(key, _)| !matches!(*key, "Tab" | "L" | "A"))
+        .collect::<Vec<_>>();
+    let heading_width = labels
+        .settings_help
+        .iter()
+        .chain(std::iter::once(&(labels.shared_heading, shared.as_slice())))
+        .map(|(heading, _)| unicode_width::UnicodeWidthStr::width(*heading))
+        .max()
+        .unwrap_or(0);
+    let mut lines = vec![Line::styled(labels.keys_heading, heading_style)];
+    for (heading, pairs) in labels.settings_help {
+        if !heading.is_empty() || !pairs.is_empty() {
+            lines.extend(help_section_lines(app, heading, pairs, heading_width, width));
+        }
+    }
+    lines.extend(help_section_lines(app, labels.shared_heading, &shared, heading_width, width));
+    lines.extend([
+        Line::default(),
+        Line::styled(if app.lang == Lang::Ja { "起票設定" } else { "Create settings" }, heading_style),
+    ]);
+    lines.extend(i18n::tui_settings_help_notes(app.lang).iter().map(|note| Line::raw(format!("• {note}"))));
+    lines.extend([
+        Line::default(),
+        Line::styled(labels.commands_heading, heading_style),
+        Line::raw(if app.lang == Lang::Ja {
+            ":set default-start/-due VALUE  選択中の保存先を変更"
+        } else {
+            ":set default-start/-due VALUE  edit selected destination"
+        }),
+        Line::raw(if app.lang == Lang::Ja {
+            ":reload  再読込   :quit  終了"
+        } else {
+            ":reload  refresh   :quit  quit"
+        }),
+    ]);
+    lines
+}
+
 fn help_section_lines(app: &App, heading: &'static str, pairs: &[i18n::KeyHelpPair], heading_width: usize, width: usize) -> Vec<Line<'static>> {
     let heading_style = Style::new().fg(Color::DarkGray).add_modifier(Modifier::BOLD);
     let mut lines = Vec::new();
@@ -2734,11 +2965,24 @@ fn create_modal_lines(dialog: &CreateDialog, labels: &i18n::TuiLabels, lang: Lan
                     issue_labels.due,
                     if dialog.due.is_empty() { labels.none } else { &dialog.due }
                 )),
+                Line::raw(format!(
+                    "{}: {}",
+                    issue_labels.description,
+                    create_description_summary(dialog, labels, lang)
+                )),
                 Line::styled(labels.create_confirm_hint, Style::new().fg(Color::DarkGray)),
             ],
         );
     }
 
+    let hint = match dialog.field {
+        CreateField::Type => labels.create_type_hint,
+        CreateField::Priority => labels.create_priority_hint,
+        CreateField::Parent if dialog.candidates_open => labels.create_parent_hint,
+        CreateField::Description => labels.create_description_hint,
+        _ => labels.create_hint,
+    };
+    let hint_lines = filter_hint_lines(hint, 74);
     let mut lines = vec![
         modal_field(labels.summary, &dialog.summary, dialog.field == CreateField::Summary),
         modal_field(issue_labels.issue_type, &dialog.issue_type().name, dialog.field == CreateField::Type),
@@ -2751,7 +2995,7 @@ fn create_modal_lines(dialog: &CreateDialog, labels: &i18n::TuiLabels, lang: Lan
     ];
     if dialog.field == CreateField::Parent && dialog.candidates_open {
         let choices = dialog.filtered_candidate_indices();
-        let fixed_lines = 6 + dialog.warnings.len() + 1;
+        let fixed_lines = 7 + dialog.warnings.len() + hint_lines.len();
         let visible = usize::from(frame_height.saturating_sub(u16::try_from(fixed_lines + 2).unwrap_or(u16::MAX))).min(8);
         let offset = choice_offset(dialog.candidate_selected, choices.len(), visible.max(1));
         if choices.is_empty() {
@@ -2779,20 +3023,34 @@ fn create_modal_lines(dialog: &CreateDialog, labels: &i18n::TuiLabels, lang: Lan
     }
     lines.push(modal_field(issue_labels.start, &dialog.start, dialog.field == CreateField::Start));
     lines.push(modal_field(issue_labels.due, &dialog.due, dialog.field == CreateField::Due));
+    lines.push(modal_field(
+        issue_labels.description,
+        &create_description_summary(dialog, labels, lang),
+        dialog.field == CreateField::Description,
+    ));
     lines.extend(
         dialog
             .warnings
             .iter()
             .map(|warning| Line::styled(format!("! {}", warning.message), Style::new().fg(Color::Red))),
     );
-    let hint = match dialog.field {
-        CreateField::Type => labels.create_type_hint,
-        CreateField::Priority => labels.create_priority_hint,
-        CreateField::Parent if dialog.candidates_open => labels.create_parent_hint,
-        _ => labels.create_hint,
-    };
-    lines.push(Line::styled(hint, Style::new().fg(Color::DarkGray)));
+    lines.extend(hint_lines);
     (labels.create, lines)
+}
+
+fn create_description_summary(dialog: &CreateDialog, labels: &i18n::TuiLabels, lang: Lang) -> String {
+    if dialog.description.trim().is_empty() {
+        return labels.none.to_owned();
+    }
+    let lines = dialog.description.lines().count().max(1);
+    match (lang, lines, dialog.description_edited) {
+        (Lang::En, 1, false) => "1 line · template".to_owned(),
+        (Lang::En, 1, true) => "1 line · edited".to_owned(),
+        (Lang::En, lines, false) => format!("{lines} lines · template"),
+        (Lang::En, lines, true) => format!("{lines} lines · edited"),
+        (Lang::Ja, lines, false) => format!("{lines} 行・テンプレート"),
+        (Lang::Ja, lines, true) => format!("{lines} 行・編集済み"),
+    }
 }
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {

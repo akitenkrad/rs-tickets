@@ -116,11 +116,19 @@ pub enum Command {
     Store(StoreArgs),
     /// Synchronize a ledger through git, or check or rebuild its database from its operation log.
     Sync(SyncArgs),
-    /// Read or change a setting of the configuration file of the current ledger or file.
+    /// Read or change configuration, including create defaults and templates.
+    ///
+    /// create.* resolves each value in this order: this ledger, shared, built-in default.
+    #[command(
+        long_about = "Read or change configuration. Create keys are create.default_start (today | +Nd | none), create.default_due (+Nd | none), and create.templates.<TYPE> (Markdown). Each create value resolves independently in this order: this ledger, shared, built-in default. Use --ledger on get/set/unset to target this ledger's local/config.toml; without it, set and unset target the shared config.toml."
+    )]
     Config(ConfigArgs),
 }
 
 #[derive(Debug, Args)]
+#[command(
+    long_about = "Read or change configuration. Create keys are create.default_start (today | +Nd | none), create.default_due (+Nd | none), and create.templates.<TYPE> (Markdown). Each create value resolves independently in this order: this ledger, shared, built-in default. Use --ledger on get/set/unset to target this ledger's local/config.toml; without it, set and unset target the shared config.toml."
+)]
 pub struct ConfigArgs {
     #[command(subcommand)]
     pub command: ConfigCommand,
@@ -128,12 +136,31 @@ pub struct ConfigArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
-    /// Print a setting (snapshot.path and the documented sync.* and tui.* keys).
-    Get { key: String },
-    /// Change a setting. For a ledger they are written to its local/config.toml.
-    Set { key: String, value: String },
+    /// Print a documented snapshot.*, sync.*, tui.*, or create.* setting and its source file.
+    Get {
+        /// Read the raw create.* value in this ledger's local/config.toml.
+        #[arg(long)]
+        ledger: bool,
+        key: String,
+    },
+    /// Change a setting. create.default_start accepts today, +Nd, or none; default_due accepts +Nd or none.
+    #[command(
+        long_about = "Set KEY to VALUE. Create keys are create.default_start (today | +Nd | none), create.default_due (+Nd | none), and create.templates.<TYPE> (Markdown). Create values resolve per item in this order: this ledger, shared, built-in default. The shared config is written by default; --ledger writes this ledger's local/config.toml."
+    )]
+    Set {
+        /// Write create.* to this ledger's local/config.toml instead of the shared config.toml.
+        #[arg(long)]
+        ledger: bool,
+        key: String,
+        value: String,
+    },
     /// Remove a setting, so that its default applies.
-    Unset { key: String },
+    Unset {
+        /// Remove create.* from this ledger's local/config.toml, revealing the shared value.
+        #[arg(long)]
+        ledger: bool,
+        key: String,
+    },
 }
 
 #[derive(Debug, Args)]

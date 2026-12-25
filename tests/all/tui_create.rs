@@ -1,13 +1,18 @@
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tempfile::TempDir;
 use term_graphics::graphics::GraphicsPreference;
 
+use rs_tickets::error::{AppError, AppResult};
 use rs_tickets::i18n::Lang;
 use rs_tickets::store::Store;
 use rs_tickets::store::issues::CreateIssueInput;
-use rs_tickets::tui::app::{App, Key};
-use rs_tickets::tui::editor::NoopEditor;
+use rs_tickets::tui::app::{App, EditorEnvironment, Key, LedgerEntry, SyncLauncher, TuiLedgers};
+use rs_tickets::tui::editor::{Editor, NoopEditor};
 
 const PROJECT: &str = "NTTTASK";
 
@@ -60,10 +65,100 @@ fn issue(store: &mut Store, issue_type: &str, summary: &str, parent: Option<&str
 fn fixture(required_dates: bool, lang: Lang) -> (TempDir, std::path::PathBuf, App) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
+    std::fs::write(
+        temp.path().join("config.toml"),
+        "[create]\ndefault_start = \"none\"\ndefault_due = \"none\"\n",
+    )
+    .unwrap();
     let mut store = Store::open(&db).unwrap();
     configure_project(&mut store, required_dates);
     drop(store);
     let app = open(&db, "key = NTTTASK-999", lang);
+    (temp, db, app)
+}
+
+enum CreateEditOutcome {
+    Append(&'static str),
+    Failed,
+}
+
+struct CreateEditor(CreateEditOutcome);
+
+impl Editor for CreateEditor {
+    fn edit(&mut self, initial: &str) -> AppResult<Option<String>> {
+        match self.0 {
+            CreateEditOutcome::Append(text) => Ok(Some(format!("{initial}{text}"))),
+            CreateEditOutcome::Failed => Err(AppError::Internal("test editor failed".into())),
+        }
+    }
+}
+
+struct CaptureEditor(Rc<RefCell<Vec<String>>>);
+
+impl Editor for CaptureEditor {
+    fn edit(&mut self, initial: &str) -> AppResult<Option<String>> {
+        self.0.borrow_mut().push(initial.to_owned());
+        Ok(None)
+    }
+}
+
+struct NoSync;
+
+impl SyncLauncher for NoSync {
+    fn launch(&mut self, _root: &Path, _selector: &[std::ffi::OsString]) -> bool {
+        false
+    }
+}
+
+fn create_ledger_database(data: &Path, name: &str) -> PathBuf {
+    let root = data.join("stores").join(name);
+    std::fs::create_dir_all(root.join("local")).unwrap();
+    std::fs::create_dir_all(root.join("ops")).unwrap();
+    std::fs::write(
+        root.join("ledger.toml"),
+        format!("ledger_id = \"{name}-id\"\nname = \"{name}\"\nformat = 1\n"),
+    )
+    .unwrap();
+    let db = root.join("local/tickets.db");
+    let mut store = Store::open(&db).unwrap();
+    configure_project(&mut store, false);
+    issue(&mut store, "TASK", &format!("{name} row"), None);
+    db
+}
+
+fn ledger_app(data: &Path, current: &str, editor: Box<dyn Editor>) -> App {
+    let ledgers = TuiLedgers {
+        current: Some(current.into()),
+        default: Some("personal".into()),
+        ledgers: ["personal", "work"]
+            .into_iter()
+            .map(|name| LedgerEntry {
+                name: name.into(),
+                database: data.join("stores").join(name).join("local/tickets.db"),
+            })
+            .collect(),
+    };
+    App::open_with_ledgers(
+        &data.join("stores").join(current).join("local/tickets.db"),
+        None,
+        GraphicsPreference::Off,
+        Lang::En,
+        editor,
+        EditorEnvironment::new(None, None, None),
+        ledgers,
+        Box::new(NoSync),
+    )
+    .unwrap()
+}
+
+fn configured_fixture(config_text: &str, required_dates: bool, editor: Box<dyn Editor>) -> (TempDir, std::path::PathBuf, App) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    std::fs::write(temp.path().join("config.toml"), config_text).unwrap();
+    let mut store = Store::open(&db).unwrap();
+    configure_project(&mut store, required_dates);
+    drop(store);
+    let app = App::open_with_editor(&db, Some("key = NTTTASK-999".into()), GraphicsPreference::Off, Lang::En, editor).unwrap();
     (temp, db, app)
 }
 
@@ -108,6 +203,291 @@ fn screen(app: &App, width: u16, height: u16) -> String {
 
 fn open_create(app: &mut App) {
     super::support::tui_command(app, "create");
+}
+
+#[test]
+fn create_defaults_use_local_today_and_due_is_exactly_seven_days_after_start() {
+    let (_temp, _db, mut app) = configured_fixture("", false, Box::new(NoopEditor));
+    open_create(&mut app);
+
+    let today = rs_tickets::clock::today().unwrap();
+    let due = rs_tickets::time::checked_add_days(today, 7).unwrap();
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains(&format!("Start: {today}")), "{shown}");
+    assert!(shown.contains(&format!("Due: {due}")), "{shown}");
+}
+
+#[test]
+fn create_reads_today_when_the_dialog_opens_instead_of_when_the_tui_started() {
+    let _guard = super::support::environment_lock();
+    let previous = std::env::var_os("RS_TICKETS_NOW");
+    unsafe { std::env::set_var("RS_TICKETS_NOW", "2026-12-25T23:59:00+09:00") };
+    let (_temp, _db, mut app) = configured_fixture("", false, Box::new(NoopEditor));
+    unsafe { std::env::set_var("RS_TICKETS_NOW", "2026-12-26T00:01:00+09:00") };
+
+    open_create(&mut app);
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains("Start: 2026-12-26"), "{shown}");
+    assert!(shown.contains("Due: 2027-01-02"), "{shown}");
+
+    match previous {
+        Some(value) => unsafe { std::env::set_var("RS_TICKETS_NOW", value) },
+        None => unsafe { std::env::remove_var("RS_TICKETS_NOW") },
+    }
+}
+
+#[test]
+fn every_create_field_hint_keeps_esc_visible_at_eighty_columns_in_both_languages() {
+    for lang in [Lang::En, Lang::Ja] {
+        let (_temp, _db, mut app) = fixture(false, lang);
+        open_create(&mut app);
+        for field in 0..7 {
+            let shown = screen(&app, 80, 24);
+            assert!(
+                shown.lines().any(|line| line.contains("Esc")),
+                "field {field} in {lang:?} clipped Esc:\n{shown}"
+            );
+            app.handle_key(Key::Tab).unwrap();
+        }
+    }
+}
+
+#[test]
+fn create_uses_the_destination_ledgers_itemwise_defaults_after_switching_and_in_all_ledgers() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path();
+    let _personal = create_ledger_database(data, "personal");
+    let _work = create_ledger_database(data, "work");
+    std::fs::write(
+        data.join("config.toml"),
+        "[create]\ndefault_start = \"today\"\ndefault_due = \"+8d\"\n\n[create.templates]\nTASK = \"shared task\"\nBUG = \"shared bug\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        data.join("stores/personal/local/config.toml"),
+        "[create]\ndefault_start = \"+1d\"\n\n[create.templates]\nTASK = \"personal task\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        data.join("stores/work/local/config.toml"),
+        "[create]\ndefault_due = \"none\"\n\n[create.templates]\nTASK = \"\"\n",
+    )
+    .unwrap();
+    let captured = Rc::new(RefCell::new(Vec::new()));
+    let mut app = ledger_app(data, "personal", Box::new(CaptureEditor(captured.clone())));
+    let today = rs_tickets::clock::today().unwrap();
+    let personal_start = rs_tickets::time::checked_add_days(today, 1).unwrap();
+    let personal_due = rs_tickets::time::checked_add_days(personal_start, 8).unwrap();
+
+    open_create(&mut app);
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains(&format!("Start: {personal_start}")), "{shown}");
+    assert!(shown.contains(&format!("Due: {personal_due}")), "{shown}");
+    for _ in 0..6 {
+        app.handle_key(Key::Tab).unwrap();
+    }
+    app.handle_key(Key::Char('e')).unwrap();
+    assert_eq!(captured.borrow().as_slice(), ["personal task"]);
+    app.handle_key(Key::Esc).unwrap();
+
+    app.switch_ledger("work").unwrap();
+    open_create(&mut app);
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains(&format!("Start: {today}")), "{shown}");
+    assert!(shown.contains("Due: "), "{shown}");
+    assert!(shown.contains("Description: None"), "{shown}");
+    app.handle_key(Key::Esc).unwrap();
+    super::support::tui_command(&mut app, "create BUG inherited");
+    for _ in 0..6 {
+        app.handle_key(Key::Tab).unwrap();
+    }
+    app.handle_key(Key::Char('e')).unwrap();
+    assert_eq!(captured.borrow().last().map(String::as_str), Some("shared bug"));
+    app.handle_key(Key::Esc).unwrap();
+
+    app.set_all_stores(true).unwrap();
+    super::support::tui_command(&mut app, "create");
+    let shown = screen(&app, 80, 24);
+    assert_eq!(app.active_store(), Some("personal"));
+    assert!(shown.contains(&format!("Start: {personal_start}")), "{shown}");
+}
+
+#[test]
+fn invalid_ledger_date_warns_and_falls_back_to_the_shared_item() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path();
+    create_ledger_database(data, "personal");
+    create_ledger_database(data, "work");
+    std::fs::write(data.join("config.toml"), "[create]\ndefault_start = \"+4d\"\n").unwrap();
+    std::fs::write(data.join("stores/personal/local/config.toml"), "[create]\ndefault_start = \"tomorrow\"\n").unwrap();
+    let mut app = ledger_app(data, "personal", Box::new(NoopEditor));
+    assert!(
+        app.status_message()
+            .is_some_and(|message| message.contains("tomorrow") && message.contains("+4d") && message.contains("lower layer"))
+    );
+    open_create(&mut app);
+    let expected = rs_tickets::time::checked_add_days(rs_tickets::clock::today().unwrap(), 4).unwrap();
+    assert!(screen(&app, 80, 24).contains(&format!("Start: {expected}")));
+}
+
+#[test]
+fn invalid_or_out_of_range_create_defaults_warn_without_stopping_the_tui() {
+    for (value, expected) in [("tomorrow", "tomorrow"), ("+9223372036854775807d", "supported range")] {
+        let config = format!("[create]\ndefault_start = \"{value}\"\ndefault_due = \"+7d\"\n");
+        let (_temp, _db, mut app) = configured_fixture(&config, false, Box::new(NoopEditor));
+        if value == "tomorrow" {
+            assert!(app.status_message().is_some_and(|message| message.contains(expected)));
+        }
+        open_create(&mut app);
+        assert!(app.status_message().is_some_and(|message| message.contains(expected)));
+        assert!(screen(&app, 80, 24).contains("Create issue"));
+    }
+}
+
+#[test]
+fn pristine_dates_replace_on_first_character_and_due_tracks_start_until_edited() {
+    let (_temp, _db, mut app) = configured_fixture("", false, Box::new(NoopEditor));
+    open_create(&mut app);
+    press(&mut app, &[Key::Tab, Key::Tab, Key::Tab, Key::Tab]);
+
+    app.handle_key(Key::Char('2')).unwrap();
+    let replaced = screen(&app, 80, 24);
+    assert!(replaced.contains("> Start: 2"), "{replaced}");
+    app.handle_key(Key::Backspace).unwrap();
+    type_text(&mut app, "2026-12-20");
+    let tracked_due = rs_tickets::time::checked_add_days(rs_tickets::time::parse_date("2026-12-20").unwrap(), 7).unwrap();
+    let tracked = screen(&app, 80, 24);
+    assert!(tracked.contains(&format!("Due: {tracked_due}")), "{tracked}");
+
+    app.handle_key(Key::Tab).unwrap();
+    app.handle_key(Key::Char('9')).unwrap();
+    assert!(screen(&app, 80, 24).contains("> Due: 9"));
+    app.handle_key(Key::BackTab).unwrap();
+    app.handle_key(Key::Backspace).unwrap();
+    app.handle_key(Key::Char('1')).unwrap();
+    let stopped = screen(&app, 80, 24);
+    assert!(stopped.contains("Due: 9"), "{stopped}");
+}
+
+#[test]
+fn template_follows_type_until_description_is_edited_and_prefilled_type_uses_its_template() {
+    let config =
+        "[create]\ndefault_start = \"none\"\ndefault_due = \"none\"\n\n[create.templates]\nTASK = \"Task template\\n\"\nBUG = \"Bug template\\n\"\n";
+    let (_temp, db, mut app) = configured_fixture(config, false, Box::new(CreateEditor(CreateEditOutcome::Append("edited"))));
+    super::support::tui_command(&mut app, "create BUG Prefilled bug");
+    let prefilled = screen(&app, 80, 24);
+    assert!(prefilled.contains("Type: BUG"), "{prefilled}");
+    assert!(prefilled.contains("Description: 1 line · template"), "{prefilled}");
+
+    press(&mut app, &[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Tab]);
+    app.handle_key(Key::Char('e')).unwrap();
+    assert!(app.take_full_redraw());
+    let edited = screen(&app, 80, 24);
+    assert!(edited.contains("Description: 2 lines · edited"), "{edited}");
+
+    for _ in 0..5 {
+        app.handle_key(Key::BackTab).unwrap();
+    }
+    app.handle_key(Key::Left).unwrap();
+    for _ in 0..5 {
+        app.handle_key(Key::Tab).unwrap();
+    }
+    assert!(screen(&app, 80, 24).contains("Description: 2 lines · edited"));
+    app.handle_key(Key::Enter).unwrap();
+    assert!(screen(&app, 80, 24).contains("Description: 2 lines · edited"));
+    app.handle_key(Key::Char('y')).unwrap();
+    assert_eq!(
+        Store::open(&db).unwrap().issue("NTTTASK-1", false, false).unwrap().description,
+        "Bug template\nedited"
+    );
+}
+
+#[test]
+fn changing_type_replaces_an_unedited_template() {
+    let config = "[create]\ndefault_start = \"none\"\ndefault_due = \"none\"\n\n[create.templates]\nTASK = \"one\"\nBUG = \"first\\nsecond\"\n";
+    let (_temp, _db, mut app) = configured_fixture(config, false, Box::new(NoopEditor));
+    open_create(&mut app);
+    assert!(screen(&app, 80, 24).contains("Description: 1 line · template"));
+    app.handle_key(Key::Tab).unwrap();
+    app.handle_key(Key::Right).unwrap();
+    assert!(screen(&app, 80, 24).contains("Description: 2 lines · template"));
+}
+
+#[test]
+fn description_editor_failure_keeps_the_dialog_and_all_values() {
+    let config = "[create]\ndefault_start = \"none\"\ndefault_due = \"none\"\n\n[create.templates]\nTASK = \"template\"\n";
+    let (_temp, _db, mut app) = configured_fixture(config, false, Box::new(CreateEditor(CreateEditOutcome::Failed)));
+    open_create(&mut app);
+    type_text(&mut app, "Kept summary");
+    for _ in 0..6 {
+        app.handle_key(Key::Tab).unwrap();
+    }
+    app.handle_key(Key::Char('e')).unwrap();
+    assert!(app.take_full_redraw());
+    assert!(app.status_message().is_some_and(|message| message.contains("test editor failed")));
+    let shown = screen(&app, 80, 24);
+    assert!(
+        shown.contains("Kept summary") && shown.contains("> Description: 1 line · template"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn required_description_warns_only_when_blank_and_focuses_description() {
+    let (_temp, db, _app) = fixture(false, Lang::En);
+    Store::open(&db)
+        .unwrap()
+        .set_required_fields(PROJECT, "TASK", &["description".into()], true, "test")
+        .unwrap();
+    let mut blank = App::open_with_editor(
+        &db,
+        Some("key = NTTTASK-999".into()),
+        GraphicsPreference::Off,
+        Lang::En,
+        Box::new(NoopEditor),
+    )
+    .unwrap();
+    open_create(&mut blank);
+    type_text(&mut blank, "Needs body");
+    blank.handle_key(Key::Enter).unwrap();
+    let shown = screen(&blank, 80, 24);
+    assert!(shown.contains("Description is required"), "{shown}");
+    assert!(shown.contains("> Description: None"), "{shown}");
+}
+
+#[test]
+fn required_description_treats_whitespace_only_template_as_blank() {
+    let config = "[create]\ndefault_start = \"none\"\ndefault_due = \"none\"\n\n[create.templates]\nTASK = \" \\n\\t\"\n";
+    let (_temp, db, _app) = configured_fixture(config, false, Box::new(NoopEditor));
+    Store::open(&db)
+        .unwrap()
+        .set_required_fields(PROJECT, "TASK", &["description".into()], true, "test")
+        .unwrap();
+    let mut app = open(&db, "key = NTTTASK-999", Lang::En);
+    open_create(&mut app);
+    type_text(&mut app, "Whitespace body");
+    app.handle_key(Key::Enter).unwrap();
+    let shown = screen(&app, 80, 24);
+    assert!(
+        shown.contains("Description is required") && shown.contains("> Description: None"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn shift_tab_visits_every_create_field_and_wraps_to_summary() {
+    let (_temp, _db, mut app) = fixture(false, Lang::En);
+    open_create(&mut app);
+    for expected in ["Description", "Due", "Start", "Parent", "Priority", "Type", "Summary"] {
+        app.handle_key(Key::BackTab).unwrap();
+        let shown = screen(&app, 100, 28);
+        assert!(shown.contains(&format!("> {expected}:")), "expected {expected}:\n{shown}");
+        if expected == "Parent" {
+            assert!(shown.contains("No matches"), "parent candidates did not open:\n{shown}");
+        } else if expected == "Priority" {
+            assert!(!shown.contains("No matches"), "parent candidates stayed open:\n{shown}");
+        }
+    }
 }
 
 #[test]
@@ -203,10 +583,7 @@ fn parent_search_filters_and_reloads_for_the_selected_type() {
     assert!(key_match.contains(&format!("{}  Roadmap Alpha", keys[0])), "{key_match}");
 
     press(&mut app, &[Key::Backspace, Key::Backspace]);
-    press(
-        &mut app,
-        &[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Right, Key::Right, Key::Tab, Key::Tab],
-    );
+    press(&mut app, &[Key::BackTab, Key::BackTab, Key::Right, Key::Right, Key::Tab, Key::Tab]);
     let subtask_parents = screen(&app, 100, 28);
     assert!(
         subtask_parents.contains("Implementation Alpha") && subtask_parents.contains("Beta regression"),
@@ -238,6 +615,18 @@ fn parent_arrows_and_enter_pick_without_creating() {
         .unwrap()
         .total;
     assert_eq!(after, before);
+}
+
+#[test]
+fn parent_candidates_and_warning_leave_the_full_hint_visible_at_eighty_by_twenty_four() {
+    let (_temp, _db, mut app, _keys) = candidate_fixture();
+    focus_parent(&mut app);
+    type_text(&mut app, "NTTTASK-404");
+    app.handle_key(Key::Enter).unwrap();
+    let shown = screen(&app, 80, 24);
+    assert!(shown.contains("Parent does not exist"), "{shown}");
+    assert!(shown.lines().any(|line| line.contains("Esc")), "{shown}");
+    assert!(shown.contains('└') && shown.contains('┘'), "{shown}");
 }
 
 #[test]

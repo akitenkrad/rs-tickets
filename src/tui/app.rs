@@ -179,12 +179,14 @@ pub(crate) enum CreateField {
     Parent,
     Start,
     Due,
+    Description,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct CreateIssueType {
     pub(crate) name: String,
     pub(crate) hierarchy: i64,
+    pub(crate) description_template: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -212,6 +214,11 @@ pub(crate) struct CreateDialog {
     pub(crate) parent_summary: Option<String>,
     pub(crate) start: String,
     pub(crate) due: String,
+    pub(crate) description: String,
+    pub(crate) description_edited: bool,
+    pub(crate) start_pristine: bool,
+    pub(crate) due_pristine: bool,
+    pub(crate) due_default: config::CreateDateDefault,
     pub(crate) field: CreateField,
     pub(crate) candidates: Vec<CreateParentCandidate>,
     pub(crate) candidate_selected: usize,
@@ -488,6 +495,17 @@ pub(crate) enum ObsidianSettingField {
     FrontmatterKeys,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum SettingsItem {
+    Editor,
+    Footer,
+    Obsidian(ObsidianSettingField),
+    CreateDestination,
+    DefaultStart,
+    DefaultDue,
+    DescriptionTemplate(String),
+}
+
 impl SprintCreateField {
     fn next(self) -> Self {
         match self {
@@ -495,6 +513,15 @@ impl SprintCreateField {
             Self::Start => Self::End,
             Self::End => Self::Goal,
             Self::Goal => Self::Name,
+        }
+    }
+
+    fn previous(self) -> Self {
+        match self {
+            Self::Name => Self::Goal,
+            Self::Start => Self::Name,
+            Self::End => Self::Start,
+            Self::Goal => Self::End,
         }
     }
 }
@@ -518,7 +545,20 @@ impl CreateField {
             Self::Priority => Self::Parent,
             Self::Parent => Self::Start,
             Self::Start => Self::Due,
-            Self::Due => Self::Summary,
+            Self::Due => Self::Description,
+            Self::Description => Self::Summary,
+        }
+    }
+
+    fn previous(self) -> Self {
+        match self {
+            Self::Summary => Self::Description,
+            Self::Type => Self::Summary,
+            Self::Priority => Self::Type,
+            Self::Parent => Self::Priority,
+            Self::Start => Self::Parent,
+            Self::Due => Self::Start,
+            Self::Description => Self::Due,
         }
     }
 }
@@ -604,6 +644,10 @@ pub(crate) enum Modal {
         selected: usize,
     },
     EditorSetting {
+        value: String,
+    },
+    CreateDateSetting {
+        start: bool,
         value: String,
     },
     FooterSetting {
@@ -828,6 +872,7 @@ pub struct App {
     editor: Box<dyn Editor>,
     editor_environment: EditorEnvironment,
     settings_selected: usize,
+    create_settings_target: config::CreateConfigTarget,
     footer_mode: config::FooterMode,
     keymap: config::TuiKeyMap,
     full_redraw: bool,
@@ -956,7 +1001,7 @@ impl App {
         let today = crate::clock::today()?;
         let status_ranks = load_status_ranks(&store)?;
         let keymap = loaded_config.tui.keymap();
-        let status = config_warnings(&loaded_config.tui, lang);
+        let status = config_warnings(&loaded_config, lang);
         let mut app = Self {
             store,
             database: database.to_owned(),
@@ -997,6 +1042,11 @@ impl App {
             editor,
             editor_environment,
             settings_selected: 0,
+            create_settings_target: if loaded_config.create.ledger.as_ref().is_some_and(config::CreateLayerConfig::has_any_value) {
+                config::CreateConfigTarget::Ledger
+            } else {
+                config::CreateConfigTarget::Shared
+            },
             footer_mode: loaded_config.tui.footer,
             keymap,
             full_redraw: false,
@@ -1439,6 +1489,13 @@ impl App {
         config::shared_path(&self.database).unwrap_or_else(|_| config::path(&self.database))
     }
 
+    pub(crate) fn create_settings_path(&self) -> PathBuf {
+        match self.create_settings_target {
+            config::CreateConfigTarget::Shared => self.config_path(),
+            config::CreateConfigTarget::Ledger => config::path(&self.database),
+        }
+    }
+
     pub(crate) fn footer_mode(&self) -> config::FooterMode {
         self.footer_mode
     }
@@ -1449,6 +1506,37 @@ impl App {
 
     pub(crate) fn settings_selected(&self) -> usize {
         self.settings_selected
+    }
+
+    pub(crate) fn create_settings_target(&self) -> config::CreateConfigTarget {
+        self.create_settings_target
+    }
+
+    pub(crate) fn settings_items(&self) -> Vec<SettingsItem> {
+        let mut items = vec![
+            SettingsItem::Editor,
+            SettingsItem::Footer,
+            SettingsItem::Obsidian(ObsidianSettingField::VaultName),
+            SettingsItem::Obsidian(ObsidianSettingField::VaultPath),
+            SettingsItem::Obsidian(ObsidianSettingField::FrontmatterKeys),
+        ];
+        if config::load(&self.database).is_ok_and(|config| config.create.ledger.is_some()) {
+            items.push(SettingsItem::CreateDestination);
+        }
+        items.extend([SettingsItem::DefaultStart, SettingsItem::DefaultDue]);
+        if let Ok(project) = self.current_project().and_then(|project| self.store.project(&project)) {
+            items.extend(
+                project
+                    .issue_types
+                    .into_iter()
+                    .map(|issue_type| SettingsItem::DescriptionTemplate(issue_type.name)),
+            );
+        }
+        items
+    }
+
+    pub(crate) fn create_setting(&self) -> config::CreateConfig {
+        config::load(&self.database).map(|config| config.create).unwrap_or_default()
     }
 
     pub(crate) fn obsidian_setting(&self) -> config::ObsidianConfig {
@@ -1723,10 +1811,18 @@ impl App {
         }
         values.ledgers = self.ledger_names().into_iter().map(str::to_owned).collect();
         values.sprint_numbers = self.sprints.iter().map(|sprint| sprint.id.to_string()).collect();
-        values.settings = ["editor", "footer", "vault-name", "vault-path", "frontmatter-keys"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        values.settings = [
+            "editor",
+            "footer",
+            "vault-name",
+            "vault-path",
+            "frontmatter-keys",
+            "default-start",
+            "default-due",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
         if let Ok(project) = self.current_project() {
             values.views = self.store.views(&project)?.into_iter().map(|view| view.name).collect();
         }
@@ -1772,12 +1868,7 @@ impl App {
             self.command_unavailable();
             return Ok(());
         }
-        if self.all_stores
-            && matches!(
-                parsed.id,
-                CommandId::Create | CommandId::Filter | CommandId::Sort | CommandId::View | CommandId::ViewSave
-            )
-        {
+        if self.all_stores && matches!(parsed.id, CommandId::Filter | CommandId::Sort | CommandId::View | CommandId::ViewSave) {
             self.not_in_all_stores();
             return Ok(());
         }
@@ -1785,7 +1876,8 @@ impl App {
             && self.screen == Screen::List
             && matches!(
                 parsed.id,
-                CommandId::Transition
+                CommandId::Create
+                    | CommandId::Transition
                     | CommandId::Priority
                     | CommandId::Due
                     | CommandId::Start
@@ -2132,6 +2224,12 @@ impl App {
             "vault-path" | "obsidian.vault_path" => self.save_obsidian_command(ObsidianSettingField::VaultPath, &value)?,
             "frontmatter-keys" | "obsidian.frontmatter_keys" => {
                 self.save_obsidian_command(ObsidianSettingField::FrontmatterKeys, &value)?;
+            }
+            "default-start" | "create.default_start" => {
+                self.save_create_date_setting(true, &value)?;
+            }
+            "default-due" | "create.default_due" => {
+                self.save_create_date_setting(false, &value)?;
             }
             _ => return Err(AppError::Invalid(i18n::tui_command_unknown_setting(self.lang, item))),
         }
@@ -2584,38 +2682,62 @@ impl App {
     }
 
     fn handle_settings_key(&mut self, key: Key) -> AppResult<()> {
-        const SETTING_COUNT: usize = 5;
+        let items = self.settings_items();
         if let Some(step) = self.movement(key) {
-            self.settings_selected = moved(self.settings_selected, step, SETTING_COUNT);
+            self.settings_selected = moved(self.settings_selected, step, items.len());
             return Ok(());
         }
         match key {
             Key::Enter | Key::Char('e') => {
                 let loaded = config::load(&self.database)?;
-                self.modal = Some(match self.settings_selected {
-                    0 => Modal::EditorSetting {
+                let Some(item) = items.get(self.settings_selected).cloned() else {
+                    return Ok(());
+                };
+                self.modal = match item {
+                    SettingsItem::Editor => Some(Modal::EditorSetting {
                         value: loaded.tui.editor.unwrap_or_default(),
-                    },
-                    1 => Modal::FooterSetting {
+                    }),
+                    SettingsItem::Footer => Some(Modal::FooterSetting {
                         selected: match self.footer_mode {
                             config::FooterMode::Full => 0,
                             config::FooterMode::Compact => 1,
                             config::FooterMode::Hidden => 2,
                         },
-                    },
-                    2 => Modal::ObsidianSetting {
-                        field: ObsidianSettingField::VaultName,
-                        value: loaded.obsidian.vault_name.unwrap_or_default(),
-                    },
-                    3 => Modal::ObsidianSetting {
-                        field: ObsidianSettingField::VaultPath,
-                        value: loaded.obsidian.vault_path.unwrap_or_default(),
-                    },
-                    _ => Modal::ObsidianSetting {
-                        field: ObsidianSettingField::FrontmatterKeys,
-                        value: loaded.obsidian.frontmatter_keys.join(", "),
-                    },
-                });
+                    }),
+                    SettingsItem::Obsidian(field) => Some(Modal::ObsidianSetting {
+                        value: match field {
+                            ObsidianSettingField::VaultName => loaded.obsidian.vault_name.unwrap_or_default(),
+                            ObsidianSettingField::VaultPath => loaded.obsidian.vault_path.unwrap_or_default(),
+                            ObsidianSettingField::FrontmatterKeys => loaded.obsidian.frontmatter_keys.join(", "),
+                        },
+                        field,
+                    }),
+                    SettingsItem::CreateDestination => {
+                        self.create_settings_target = match self.create_settings_target {
+                            config::CreateConfigTarget::Shared => config::CreateConfigTarget::Ledger,
+                            config::CreateConfigTarget::Ledger => config::CreateConfigTarget::Shared,
+                        };
+                        self.status = Some(match (self.lang, self.create_settings_target) {
+                            (Lang::En, config::CreateConfigTarget::Shared) => "Create settings will be saved in the shared config".to_owned(),
+                            (Lang::En, config::CreateConfigTarget::Ledger) => "Create settings will be saved for this ledger".to_owned(),
+                            (Lang::Ja, config::CreateConfigTarget::Shared) => "起票設定の保存先を共有にしました".to_owned(),
+                            (Lang::Ja, config::CreateConfigTarget::Ledger) => "起票設定の保存先をこの台帳にしました".to_owned(),
+                        });
+                        None
+                    }
+                    SettingsItem::DefaultStart => Some(Modal::CreateDateSetting {
+                        start: true,
+                        value: create_date_editor_value(&loaded.create, self.create_settings_target, true),
+                    }),
+                    SettingsItem::DefaultDue => Some(Modal::CreateDateSetting {
+                        start: false,
+                        value: create_date_editor_value(&loaded.create, self.create_settings_target, false),
+                    }),
+                    SettingsItem::DescriptionTemplate(issue_type) => {
+                        self.edit_create_template(&issue_type)?;
+                        None
+                    }
+                };
             }
             Key::Char('r') => {
                 self.restart_note_index()?;
@@ -3224,6 +3346,18 @@ impl App {
                 Key::Enter => !self.save_editor_setting(value)?,
                 _ => true,
             },
+            Modal::CreateDateSetting { start, value } => match key {
+                Key::Backspace => {
+                    value.pop();
+                    true
+                }
+                Key::Char(character) => {
+                    value.push(character);
+                    true
+                }
+                Key::Enter => !self.save_create_date_setting(*start, value)?,
+                _ => true,
+            },
             Modal::FooterSetting { selected } => match key {
                 key if is_direction_key(key, Key::Up, up_key) => {
                     *selected = selected.saturating_sub(1);
@@ -3380,6 +3514,10 @@ impl App {
             } => match key {
                 Key::Tab => {
                     *field = field.next();
+                    true
+                }
+                Key::BackTab => {
+                    *field = field.previous();
                     true
                 }
                 Key::Backspace => {
@@ -3614,6 +3752,84 @@ impl App {
         config::save(&self.database, &loaded)?;
         self.status = Some(i18n::tui_labels(self.lang).settings_saved.to_owned());
         Ok(true)
+    }
+
+    fn save_create_date_setting(&mut self, start: bool, value: &str) -> AppResult<bool> {
+        let value = value.trim();
+        let parsed = if value.is_empty() {
+            None
+        } else {
+            let result = if start {
+                config::CreateDateDefault::parse_start(value)
+            } else {
+                config::CreateDateDefault::parse_due(value)
+            };
+            match result {
+                Ok(value) => Some(value),
+                Err(_) => {
+                    self.status = Some(i18n::tui_create_date_setting_invalid(self.lang, start).to_owned());
+                    return Ok(false);
+                }
+            }
+        };
+        let mut loaded = config::load(&self.database)?;
+        let layer = loaded
+            .create
+            .layer_mut(self.create_settings_target)
+            .ok_or_else(|| AppError::Invalid("this database has no ledger-local create settings".to_owned()))?;
+        if start {
+            layer.default_start = parsed;
+            layer.invalid_default_start = None;
+        } else {
+            layer.default_due = parsed;
+            layer.invalid_default_due = None;
+        }
+        config::save(&self.database, &loaded)?;
+        self.status = Some(create_setting_saved_message(
+            self.lang,
+            self.create_settings_target,
+            if start {
+                loaded.create.start_source()
+            } else {
+                loaded.create.due_source()
+            },
+        ));
+        Ok(true)
+    }
+
+    fn edit_create_template(&mut self, issue_type: &str) -> AppResult<()> {
+        let loaded = config::load(&self.database)?;
+        let current = loaded
+            .create
+            .layer(self.create_settings_target)
+            .and_then(|layer| layer.template(issue_type))
+            .or_else(|| loaded.create.template(issue_type))
+            .unwrap_or_default()
+            .to_owned();
+        let edited = self.editor.edit(&current);
+        self.request_full_redraw();
+        match edited {
+            Ok(Some(template)) => {
+                let mut loaded = config::load(&self.database)?;
+                let template = (!template.trim().is_empty()).then_some(template);
+                loaded
+                    .create
+                    .layer_mut(self.create_settings_target)
+                    .ok_or_else(|| AppError::Invalid("this database has no ledger-local create settings".to_owned()))?
+                    .set_template(issue_type, template);
+                config::save(&self.database, &loaded)?;
+                self.status = Some(create_setting_saved_message(
+                    self.lang,
+                    self.create_settings_target,
+                    loaded.create.template_source(issue_type),
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.status = Some(format!("{}: {error}", i18n::tui_labels(self.lang).editor_failed));
+            }
+        }
+        Ok(())
     }
 
     fn set_footer_mode(&mut self, mode: config::FooterMode) {
@@ -4494,11 +4710,17 @@ impl App {
             self.status = Some(i18n::tui_labels(self.lang).no_items.to_owned());
             return Ok(());
         }
+        let loaded_config = config::load(&self.database)?;
+        if let Some(warning) = config_warnings(&loaded_config, self.lang) {
+            self.status = Some(warning);
+        }
+        let create_config = loaded_config.create;
         let configured = self.store.project(&project)?;
         let issue_types = configured
             .issue_types
             .into_iter()
             .map(|issue_type| CreateIssueType {
+                description_template: create_config.template(&issue_type.name).map(ToOwned::to_owned),
                 name: issue_type.name,
                 hierarchy: issue_type.hierarchy,
             })
@@ -4517,8 +4739,28 @@ impl App {
             .map_or_else(String::new, |row| row.key);
         let priorities = configured.priorities.into_iter().map(|priority| priority.name).collect();
         let candidates = self.store.create_parent_candidates(&project, default_hierarchy)?;
+        let creation_day = crate::clock::today()?;
+        let start_date = match create_config.effective_start().resolve(creation_day) {
+            Ok(start) => start,
+            Err(_) => {
+                self.status = Some(crate::time::SUPPORTED_DATE_RANGE.to_owned());
+                None
+            }
+        };
+        let due_default = create_config.effective_due();
+        let due_date = match start_date {
+            Some(start) => match due_default.resolve(start) {
+                Ok(due) => due,
+                Err(_) => {
+                    self.status = Some(crate::time::SUPPORTED_DATE_RANGE.to_owned());
+                    None
+                }
+            },
+            None => None,
+        };
+        let description = issue_types[issue_type_index].description_template.clone().unwrap_or_default();
         self.modal = Some(Modal::Create(CreateDialog {
-            ledger: self.current_store().map(str::to_owned),
+            ledger: self.active_store().map(str::to_owned),
             project,
             issue_types,
             issue_type_index,
@@ -4527,8 +4769,13 @@ impl App {
             summary: String::new(),
             parent,
             parent_summary: None,
-            start: String::new(),
-            due: String::new(),
+            start: start_date.map(|date| date.to_string()).unwrap_or_default(),
+            due: due_date.map(|date| date.to_string()).unwrap_or_default(),
+            description,
+            description_edited: false,
+            start_pristine: true,
+            due_pristine: true,
+            due_default,
             field: CreateField::Summary,
             candidates,
             candidate_selected: 0,
@@ -4552,6 +4799,7 @@ impl App {
                 .ok_or_else(|| AppError::Invalid(i18n::tui_command_unknown_issue_type(self.lang, issue_type)))?;
             dialog.issue_type_index = index;
             dialog.candidates = self.store.create_parent_candidates(&dialog.project, dialog.issue_type().hierarchy)?;
+            dialog.description = dialog.issue_type().description_template.clone().unwrap_or_default();
         }
         if arguments.len() > 1 {
             dialog.summary = arguments[1..].join(" ");
@@ -4572,9 +4820,9 @@ impl App {
         }
 
         match key {
-            Key::Tab => {
+            Key::Tab | Key::BackTab => {
                 dialog.candidates_open = false;
-                dialog.field = dialog.field.next();
+                dialog.field = if key == Key::Tab { dialog.field.next() } else { dialog.field.previous() };
                 if dialog.field == CreateField::Parent {
                     dialog.candidates_open = true;
                     dialog.candidate_selected = 0;
@@ -4597,7 +4845,53 @@ impl App {
                 let count = dialog.filtered_candidate_indices().len();
                 dialog.candidate_selected = (dialog.candidate_selected + 1).min(count.saturating_sub(1));
             }
-            Key::Backspace if !matches!(dialog.field, CreateField::Type | CreateField::Priority) => {
+            Key::Char('e' | ' ') if dialog.field == CreateField::Description => {
+                let edited = self.editor.edit(&dialog.description);
+                self.request_full_redraw();
+                match edited {
+                    Ok(Some(description)) => {
+                        dialog.description = description;
+                        dialog.description_edited = true;
+                        dialog.clear_warnings();
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.status = Some(format!("{}: {error}", i18n::tui_labels(self.lang).editor_failed));
+                    }
+                }
+            }
+            Key::Backspace if dialog.field == CreateField::Start => {
+                dialog.start_pristine = false;
+                dialog.start.pop();
+                dialog.clear_warnings();
+                self.update_create_due(dialog);
+            }
+            Key::Char(character) if dialog.field == CreateField::Start => {
+                if std::mem::take(&mut dialog.start_pristine) {
+                    dialog.start.clear();
+                }
+                dialog.start.push(character);
+                dialog.clear_warnings();
+                self.update_create_due(dialog);
+            }
+            Key::Backspace if dialog.field == CreateField::Due => {
+                dialog.due_pristine = false;
+                dialog.due.pop();
+                dialog.clear_warnings();
+            }
+            Key::Char(character) if dialog.field == CreateField::Due => {
+                if std::mem::take(&mut dialog.due_pristine) {
+                    dialog.due.clear();
+                }
+                dialog.due.push(character);
+                dialog.clear_warnings();
+            }
+            Key::Backspace
+                if !matches!(
+                    dialog.field,
+                    CreateField::Type | CreateField::Priority | CreateField::Start | CreateField::Due | CreateField::Description
+                ) =>
+            {
                 active_create(dialog).pop();
                 dialog.clear_warnings();
                 if dialog.field == CreateField::Parent {
@@ -4605,7 +4899,12 @@ impl App {
                     dialog.candidate_selected = 0;
                 }
             }
-            Key::Char(character) if !matches!(dialog.field, CreateField::Type | CreateField::Priority) => {
+            Key::Char(character)
+                if !matches!(
+                    dialog.field,
+                    CreateField::Type | CreateField::Priority | CreateField::Start | CreateField::Due | CreateField::Description
+                ) =>
+            {
                 active_create(dialog).push(character);
                 dialog.clear_warnings();
                 if dialog.field == CreateField::Parent {
@@ -4636,9 +4935,26 @@ impl App {
     fn cycle_create_type(&mut self, dialog: &mut CreateDialog, step: isize) -> AppResult<()> {
         dialog.issue_type_index = wrapped_index(dialog.issue_type_index, dialog.issue_types.len(), step);
         dialog.candidates = self.store.create_parent_candidates(&dialog.project, dialog.issue_type().hierarchy)?;
+        if !dialog.description_edited {
+            dialog.description = dialog.issue_type().description_template.clone().unwrap_or_default();
+        }
         dialog.candidate_selected = 0;
         dialog.clear_warnings();
         Ok(())
+    }
+
+    fn update_create_due(&mut self, dialog: &mut CreateDialog) {
+        if !dialog.due_pristine {
+            return;
+        }
+        let Some(start) = crate::time::parse_date(dialog.start.trim()) else {
+            return;
+        };
+        match dialog.due_default.resolve(start) {
+            Ok(Some(due)) => dialog.due = due.to_string(),
+            Ok(None) => dialog.due.clear(),
+            Err(_) => self.status = Some(crate::time::SUPPORTED_DATE_RANGE.to_owned()),
+        }
     }
 
     fn validate_create_dialog(&self, dialog: &mut CreateDialog) -> AppResult<bool> {
@@ -4719,15 +5035,19 @@ impl App {
         if required.contains("due_date") && dialog.due.trim().is_empty() {
             push_create_warning(&mut dialog.warnings, CreateField::Due, labels.create_due_required);
         }
-        for field in ["story_points", "description"] {
-            if required.contains(field) {
-                let label = if field == "story_points" {
-                    issue_labels.points
-                } else {
-                    issue_labels.description
-                };
-                push_create_warning(&mut dialog.warnings, CreateField::Summary, &i18n::tui_create_required(self.lang, label));
-            }
+        if required.contains("story_points") {
+            push_create_warning(
+                &mut dialog.warnings,
+                CreateField::Summary,
+                &i18n::tui_create_required(self.lang, issue_labels.points),
+            );
+        }
+        if required.contains("description") && dialog.description.trim().is_empty() {
+            push_create_warning(
+                &mut dialog.warnings,
+                CreateField::Description,
+                &i18n::tui_create_required(self.lang, issue_labels.description),
+            );
         }
         if let Some(warning) = dialog.warnings.first() {
             dialog.field = warning.field;
@@ -4749,7 +5069,7 @@ impl App {
                 due: (!dialog.due.trim().is_empty()).then(|| dialog.due.trim().to_owned()),
                 points: None,
                 labels: Vec::new(),
-                description: String::new(),
+                description: dialog.description.clone(),
             },
             "tui",
         );
@@ -5195,7 +5515,24 @@ impl App {
             }
         }
         self.revision = self.combined_revision()?;
+        self.clamp_settings_selection();
         Ok(())
+    }
+
+    fn clamp_settings_selection(&mut self) {
+        self.settings_selected = self.settings_selected.min(self.settings_items().len().saturating_sub(1));
+    }
+
+    fn reset_create_settings_target(&mut self) {
+        self.create_settings_target = if config::load(&self.database)
+            .ok()
+            .and_then(|config| config.create.ledger)
+            .is_some_and(|layer| layer.has_any_value())
+        {
+            config::CreateConfigTarget::Ledger
+        } else {
+            config::CreateConfigTarget::Shared
+        };
     }
 
     fn reload_calendar(&mut self) -> AppResult<()> {
@@ -5828,6 +6165,8 @@ impl App {
         if let Some(database) = self.ledgers.database_of(name) {
             self.database = database.to_owned();
         }
+        self.reset_create_settings_target();
+        self.clamp_settings_selection();
         self.editor.set_database(&self.database);
         self.restart_note_index()?;
         Ok(())
@@ -6148,27 +6487,94 @@ fn is_direction_key(key: Key, arrow: Key, configured: char) -> bool {
     key == arrow || key == Key::Char(configured)
 }
 
-fn config_warnings(config: &config::TuiConfig, lang: Lang) -> Option<String> {
+fn config_warnings(config: &config::Config, lang: Lang) -> Option<String> {
     let mut warnings = Vec::new();
-    if let Some(value) = config.invalid_footer.as_deref() {
+    if let Some(value) = config.tui.invalid_footer.as_deref() {
         warnings.push(match lang {
             Lang::En => format!("Unknown key guide setting {value:?}; using 1 line"),
             Lang::Ja => format!("案内の設定値 {value:?} は不明です．1 行を使います"),
         });
     }
-    if let Some(value) = config.invalid_layout.as_deref() {
+    if let Some(value) = config.tui.invalid_layout.as_deref() {
         warnings.push(match lang {
             Lang::En => format!("Unknown keyboard layout {value:?}; using qwerty"),
             Lang::Ja => format!("キーボード配列 {value:?} は不明です．qwerty を使います"),
         });
     }
-    if let Some(value) = config.invalid_keys.as_deref() {
+    if let Some(value) = config.tui.invalid_keys.as_deref() {
         warnings.push(match lang {
             Lang::En => format!("Invalid TUI key setting {value}; using layout defaults"),
             Lang::Ja => format!("TUI キー設定 {value} は不正です．配列の既定値を使います"),
         });
     }
+    if let Some(value) = config.create.invalid_ledger_default_start() {
+        warnings.push(match lang {
+            Lang::En => format!(
+                "Invalid ledger create.default_start {value:?}; using {} from the lower layer",
+                config.create.effective_start().as_str()
+            ),
+            Lang::Ja => format!(
+                "台帳の create.default_start の値 {value:?} は不正です．下位層の {} を使います",
+                config.create.effective_start().as_str()
+            ),
+        });
+    }
+    if let Some(value) = config.create.invalid_ledger_default_due() {
+        warnings.push(match lang {
+            Lang::En => format!(
+                "Invalid ledger create.default_due {value:?}; using {} from the lower layer",
+                config.create.effective_due().as_str()
+            ),
+            Lang::Ja => format!(
+                "台帳の create.default_due の値 {value:?} は不正です．下位層の {} を使います",
+                config.create.effective_due().as_str()
+            ),
+        });
+    }
+    if let Some(value) = config.create.shared.invalid_default_start.as_deref() {
+        warnings.push(match lang {
+            Lang::En => format!("Invalid create.default_start {value:?}; using today"),
+            Lang::Ja => format!("create.default_start の値 {value:?} は不正です．today を使います"),
+        });
+    }
+    if let Some(value) = config.create.shared.invalid_default_due.as_deref() {
+        warnings.push(match lang {
+            Lang::En => format!("Invalid create.default_due {value:?}; using +7d"),
+            Lang::Ja => format!("create.default_due の値 {value:?} は不正です．+7d を使います"),
+        });
+    }
     (!warnings.is_empty()).then(|| warnings.join(" · "))
+}
+
+fn create_date_editor_value(create: &config::CreateConfig, target: config::CreateConfigTarget, start: bool) -> String {
+    let layer = create.layer(target);
+    let (configured, invalid, effective) = if start {
+        (
+            layer.and_then(|layer| layer.default_start),
+            layer.and_then(|layer| layer.invalid_default_start.as_deref()),
+            create.effective_start(),
+        )
+    } else {
+        (
+            layer.and_then(|layer| layer.default_due),
+            layer.and_then(|layer| layer.invalid_default_due.as_deref()),
+            create.effective_due(),
+        )
+    };
+    invalid
+        .map(str::to_owned)
+        .or_else(|| configured.map(config::CreateDateDefault::as_str))
+        .unwrap_or_else(|| effective.as_str())
+}
+
+fn create_setting_saved_message(lang: Lang, target: config::CreateConfigTarget, effective_source: config::CreateValueSource) -> String {
+    if target == config::CreateConfigTarget::Shared && effective_source == config::CreateValueSource::Ledger {
+        return match lang {
+            Lang::En => "Saved in the shared config; this ledger's value still takes precedence".to_owned(),
+            Lang::Ja => "共有設定に保存しましたが，この台帳の値が引き続き優先されます".to_owned(),
+        };
+    }
+    i18n::tui_labels(lang).settings_saved.to_owned()
 }
 
 fn append_calendar_issues(output: &mut Vec<CalendarIssue>, undated: &mut usize, issues: Vec<ListIssue>, ledger: Option<&str>) {
@@ -6510,7 +6916,9 @@ fn active_create(dialog: &mut CreateDialog) -> &mut String {
         CreateField::Parent => &mut dialog.parent,
         CreateField::Start => &mut dialog.start,
         CreateField::Due => &mut dialog.due,
-        CreateField::Type | CreateField::Priority => unreachable!("choice fields are not text editable"),
+        CreateField::Type | CreateField::Priority | CreateField::Description => {
+            unreachable!("choice and editor fields are not text editable")
+        }
     }
 }
 

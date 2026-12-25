@@ -212,9 +212,10 @@ fn the_view_of_every_ledger_names_keys_with_their_ledger_and_is_left_again() {
     assert!(app.is_all_stores());
     assert_eq!(app.visible_keys(), ["personal:TASK-1", "work:TASK-1"]);
 
-    // What only makes sense for one ledger is refused there.
+    // Create targets the ledger of the selected row even while every ledger is shown.
     super::support::tui_command(&mut app, "create");
-    assert!(app.status_message().unwrap().contains("every ledger"), "{:?}", app.status_message());
+    assert_eq!(app.active_store(), Some("personal"));
+    assert!(screen(&app, 110, 30).contains("Create issue"));
 }
 
 #[test]

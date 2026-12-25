@@ -21,10 +21,13 @@ enum Kind {
     Count,
     Footer,
     Layout,
+    CreateStart,
+    CreateDue,
+    Template,
 }
 
 /// The settings `config` reads and writes: (section, key, kind, only in a ledger, shared file).
-const SETTINGS: [(&str, &str, Kind, bool, bool); 7] = [
+const SETTINGS: [(&str, &str, Kind, bool, bool); 9] = [
     ("snapshot", "path", Kind::Text, false, false),
     ("sync", "auto", Kind::Bool, true, false),
     ("sync", "tui_fetch_minutes", Kind::Count, true, false),
@@ -32,7 +35,18 @@ const SETTINGS: [(&str, &str, Kind, bool, bool); 7] = [
     ("sync", "create_fetch_timeout_ms", Kind::Count, true, false),
     ("tui", "footer", Kind::Footer, false, true),
     ("tui", "layout", Kind::Layout, false, true),
+    ("create", "default_start", Kind::CreateStart, false, true),
+    ("create", "default_due", Kind::CreateDue, false, true),
 ];
+
+struct Setting<'a> {
+    section: &'static str,
+    nested: Option<&'static str>,
+    name: &'a str,
+    kind: Kind,
+    shared: bool,
+    create: bool,
+}
 
 #[derive(Serialize)]
 struct ConfigValue {
@@ -44,44 +58,51 @@ struct ConfigValue {
 
 /// Runs `config` for the configuration of `database` without opening it.
 pub fn config(database: &Path, command: &ConfigCommand, json: bool, lang: Lang) -> AppResult<String> {
-    let (key, change) = match command {
-        ConfigCommand::Get { key } => (key, None),
-        ConfigCommand::Set { key, value } => (key, Some(Some(value.as_str()))),
-        ConfigCommand::Unset { key } => (key, Some(None)),
+    let (key, change, ledger_target) = match command {
+        ConfigCommand::Get { key, ledger } => (key, None, *ledger),
+        ConfigCommand::Set { key, value, ledger } => (key, Some(Some(value.as_str())), *ledger),
+        ConfigCommand::Unset { key, ledger } => (key, Some(None), *ledger),
     };
-    let (section, name, kind, shared) = setting(database, key)?;
-    let file = if shared {
+    let setting = setting(database, key, ledger_target)?;
+    let target_file = if setting.shared {
         config::shared_path(database)?
     } else {
         config::path(database)
     };
-    let mut document = read(&file)?;
+    let mut document = read(&target_file)?;
     if let Some(change) = change {
         match change {
             Some(text) => {
-                let item = parse(kind, key, text)?;
-                if !document.contains_key(section) {
-                    document.insert(section, toml_edit::Item::Table(toml_edit::Table::new()));
-                }
-                let table = document[section]
-                    .as_table_mut()
-                    .ok_or_else(|| AppError::Invalid(format!("invalid {}: {section} must be a table", file.display())))?;
-                insert_preserving_decor(table, name, item);
+                let item = parse(setting.kind, key, text)?;
+                let table = setting_table_mut(&mut document, &setting, &target_file, true)?.expect("created setting table");
+                let name = existing_name(table, setting.name).unwrap_or(setting.name).to_owned();
+                insert_preserving_decor(table, &name, item);
             }
             None => {
-                if let Some(table) = document.get_mut(section).and_then(toml_edit::Item::as_table_mut) {
-                    table.remove(name);
+                if let Some(table) = setting_table_mut(&mut document, &setting, &target_file, false)?
+                    && let Some(name) = existing_name(table, setting.name).map(ToOwned::to_owned)
+                {
+                    table.remove(&name);
                 }
             }
         }
-        if let Some(parent) = file.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        if let Some(parent) = target_file.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&file, document.to_string())?;
+        std::fs::write(&target_file, document.to_string())?;
     }
-    let value = document
-        .get(section)
-        .and_then(|table| table.get(name))
+    let (file, document, force_null) = if change.is_none() && setting.create && !ledger_target {
+        let (file, force_null) = effective_create_file(database, &setting)?;
+        let document = read(&file)?;
+        (file, document, force_null)
+    } else {
+        (target_file, document, false)
+    };
+    let value = (!force_null)
+        .then(|| setting_table(&document, &setting, &file))
+        .transpose()?
+        .flatten()
+        .and_then(|table| existing_name(table, setting.name).and_then(|name| table.get(name)))
         .and_then(toml_edit::Item::as_value)
         .map_or(Value::Null, |value| match value {
             toml_edit::Value::String(text) => Value::from(text.value().as_str()),
@@ -108,26 +129,127 @@ pub fn config(database: &Path, command: &ConfigCommand, json: bool, lang: Lang) 
     Ok(format!("{key} = {shown}  ({})", file.display()))
 }
 
-fn setting(database: &Path, key: &str) -> AppResult<(&'static str, &'static str, Kind, bool)> {
-    let known = SETTINGS
-        .iter()
-        .find(|(section, name, _, _, _)| format!("{section}.{name}") == key)
-        .ok_or_else(|| {
-            let names = SETTINGS
-                .iter()
-                .map(|(section, name, _, _, _)| format!("{section}.{name}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            AppError::Invalid(format!("unknown setting {key}: use one of {names}"))
-        })?;
-    let (section, name, kind, ledger_only, shared) = *known;
+fn setting<'a>(database: &Path, key: &'a str, ledger_target: bool) -> AppResult<Setting<'a>> {
+    if ledger_target && ledger::root_of_database(database).is_none() {
+        return Err(AppError::Invalid(format!(
+            "--ledger can only be used with create.* for a ledger database; {} is a single file",
+            database.display()
+        )));
+    }
+    if let Some(name) = key.strip_prefix("create.templates.") {
+        if name.is_empty() {
+            return Err(AppError::Invalid("create.templates.<TYPE> requires a type name".to_owned()));
+        }
+        return Ok(Setting {
+            section: "create",
+            nested: Some("templates"),
+            name,
+            kind: Kind::Template,
+            shared: !ledger_target,
+            create: true,
+        });
+    }
+    let known = SETTINGS.iter().find(|(section, name, _, _, _)| format!("{section}.{name}") == key);
+    let Some(&(section, name, kind, ledger_only, shared)) = known else {
+        let names = SETTINGS
+            .iter()
+            .map(|(section, name, _, _, _)| format!("{section}.{name}"))
+            .chain(std::iter::once("create.templates.<TYPE>".to_owned()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AppError::Invalid(format!("unknown setting {key}: use one of {names}")));
+    };
     if ledger_only && ledger::root_of_database(database).is_none() {
         return Err(AppError::Invalid(format!(
             "{key} is a setting of a ledger; {} is a single file that does not sync",
             database.display()
         )));
     }
-    Ok((section, name, kind, shared))
+    let create = section == "create";
+    if ledger_target && (!create || ledger::root_of_database(database).is_none()) {
+        return Err(AppError::Invalid(format!(
+            "--ledger can only be used with create.* for a ledger database; {} is not an eligible target for {key}",
+            database.display()
+        )));
+    }
+    Ok(Setting {
+        section,
+        nested: None,
+        name,
+        kind,
+        shared: if ledger_target { false } else { shared },
+        create,
+    })
+}
+
+fn effective_create_file(database: &Path, setting: &Setting<'_>) -> AppResult<(PathBuf, bool)> {
+    let loaded = config::load(database)?;
+    let source = match setting.kind {
+        Kind::CreateStart => loaded.create.start_source(),
+        Kind::CreateDue => loaded.create.due_source(),
+        Kind::Template => loaded.create.template_source(setting.name),
+        _ => config::CreateValueSource::Default,
+    };
+    let file = match source {
+        config::CreateValueSource::Ledger => config::path(database),
+        config::CreateValueSource::Shared | config::CreateValueSource::Default => config::shared_path(database)?,
+    };
+    Ok((file, source == config::CreateValueSource::Default))
+}
+
+fn setting_table<'a>(document: &'a toml_edit::DocumentMut, setting: &Setting<'_>, file: &Path) -> AppResult<Option<&'a toml_edit::Table>> {
+    let Some(section) = document.get(setting.section) else {
+        return Ok(None);
+    };
+    let section = section
+        .as_table()
+        .ok_or_else(|| AppError::Invalid(format!("invalid {}: {} must be a table", file.display(), setting.section)))?;
+    match setting.nested {
+        None => Ok(Some(section)),
+        Some(nested) => section
+            .get(nested)
+            .map(|item| {
+                item.as_table()
+                    .ok_or_else(|| AppError::Invalid(format!("invalid {}: {}.{nested} must be a table", file.display(), setting.section)))
+            })
+            .transpose(),
+    }
+}
+
+fn setting_table_mut<'a>(
+    document: &'a mut toml_edit::DocumentMut,
+    setting: &Setting<'_>,
+    file: &Path,
+    create: bool,
+) -> AppResult<Option<&'a mut toml_edit::Table>> {
+    if !document.contains_key(setting.section) {
+        if !create {
+            return Ok(None);
+        }
+        document.insert(setting.section, toml_edit::Item::Table(toml_edit::Table::new()));
+    }
+    let section = document
+        .get_mut(setting.section)
+        .and_then(toml_edit::Item::as_table_mut)
+        .ok_or_else(|| AppError::Invalid(format!("invalid {}: {} must be a table", file.display(), setting.section)))?;
+    let Some(nested) = setting.nested else {
+        return Ok(Some(section));
+    };
+    if !section.contains_key(nested) {
+        if !create {
+            return Ok(None);
+        }
+        section.insert(nested, toml_edit::Item::Table(toml_edit::Table::new()));
+    }
+    section
+        .get_mut(nested)
+        .and_then(toml_edit::Item::as_table_mut)
+        .map(Some)
+        .ok_or_else(|| AppError::Invalid(format!("invalid {}: {}.{nested} must be a table", file.display(), setting.section)))
+}
+
+fn existing_name<'a>(table: &'a toml_edit::Table, name: &str) -> Option<&'a str> {
+    table.iter().map(|(name, _)| name).find(|candidate| candidate.eq_ignore_ascii_case(name))
 }
 
 fn read(file: &Path) -> AppResult<toml_edit::DocumentMut> {
@@ -161,6 +283,13 @@ fn parse(kind: Kind, key: &str, text: &str) -> AppResult<toml_edit::Item> {
             "qwerty" | "dvorak" => Ok(toml_edit::value(text)),
             _ => Err(AppError::Invalid(format!("{key} must be qwerty or dvorak"))),
         },
+        Kind::CreateStart => config::CreateDateDefault::parse_start(text)
+            .map(|value| toml_edit::value(value.as_str()))
+            .map_err(|reason| AppError::Invalid(format!("{key} {reason}"))),
+        Kind::CreateDue => config::CreateDateDefault::parse_due(text)
+            .map(|value| toml_edit::value(value.as_str()))
+            .map_err(|reason| AppError::Invalid(format!("{key} {reason}"))),
+        Kind::Template => Ok(toml_edit::value(text)),
     }
 }
 

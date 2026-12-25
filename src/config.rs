@@ -1,10 +1,12 @@
 //! Editable configuration loaded beside the selected database.
 //!
 //! For a ledger (05 §9.6) the configuration is split: `local/config.toml` of the ledger holds what
-//! belongs to the ledger on this machine (`[snapshot]`, `[backup]`, and `[sync]`, which
-//! `store::git_sync` reads), and the data directory's `config.toml` holds what does not depend on
-//! the ledger (`[tui]`, `[render]`, `[obsidian]`). A single file keeps everything beside it.
+//! belongs to the ledger on this machine (`[snapshot]`, `[backup]`, `[create]`, and `[sync]`, which
+//! `store::git_sync` reads), and the data directory's `config.toml` holds shared `[create]` values
+//! and the other settings (`[tui]`, `[render]`, `[obsidian]`). A single file keeps everything beside it.
 
+use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 
 use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
@@ -15,9 +17,275 @@ use crate::error::{AppError, AppResult};
 pub struct Config {
     pub backup: BackupConfig,
     pub snapshot: SnapshotConfig,
+    pub create: CreateConfig,
     pub tui: TuiConfig,
     pub render: RenderConfig,
     pub obsidian: ObsidianConfig,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CreateDateDefault {
+    None,
+    Today,
+    OffsetDays(i64),
+}
+
+impl CreateDateDefault {
+    pub fn parse_start(value: &str) -> Result<Self, String> {
+        Self::parse(value, true)
+    }
+
+    pub fn parse_due(value: &str) -> Result<Self, String> {
+        Self::parse(value, false)
+    }
+
+    fn parse(value: &str, allow_today: bool) -> Result<Self, String> {
+        match value {
+            "none" => return Ok(Self::None),
+            "today" if allow_today => return Ok(Self::Today),
+            _ => {}
+        }
+        let Some(days) = value.strip_prefix('+').and_then(|value| value.strip_suffix('d')) else {
+            return Err(if allow_today {
+                "must be today, +Nd (N is 0 or more), or none".to_owned()
+            } else {
+                "must be +Nd (N is 0 or more) or none".to_owned()
+            });
+        };
+        if days.is_empty() || !days.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("N must be a whole number of 0 or more".to_owned());
+        }
+        days.parse::<i64>()
+            .map(Self::OffsetDays)
+            .map_err(|_| "N must be a whole number of 0 or more within the supported range".to_owned())
+    }
+
+    pub fn as_str(self) -> String {
+        match self {
+            Self::None => "none".to_owned(),
+            Self::Today => "today".to_owned(),
+            Self::OffsetDays(days) => format!("+{days}d"),
+        }
+    }
+
+    pub fn resolve(self, base: jiff::civil::Date) -> Result<Option<jiff::civil::Date>, jiff::Error> {
+        match self {
+            Self::None => Ok(None),
+            Self::Today => Ok(Some(base)),
+            Self::OffsetDays(days) => crate::time::checked_add_days(base, days).map(Some),
+        }
+    }
+
+    pub const fn offset_days(self) -> Option<i64> {
+        match self {
+            Self::OffsetDays(days) => Some(days),
+            Self::Today => Some(0),
+            Self::None => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CreateValueSource {
+    Ledger,
+    Shared,
+    Default,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CreateConfigTarget {
+    Shared,
+    Ledger,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct CreateLayerSnapshot {
+    default_start: Option<CreateDateDefault>,
+    default_due: Option<CreateDateDefault>,
+    templates: BTreeMap<String, String>,
+    invalid_default_start: Option<String>,
+    invalid_default_due: Option<String>,
+}
+
+/// Values stored in one physical `config.toml`.
+#[derive(Clone, Debug, Default)]
+pub struct CreateLayerConfig {
+    /// `None` means the key is absent and the effective value is `today`.
+    pub default_start: Option<CreateDateDefault>,
+    /// `None` means the key is absent and the effective value is `+7d`.
+    pub default_due: Option<CreateDateDefault>,
+    pub templates: BTreeMap<String, String>,
+    pub invalid_default_start: Option<String>,
+    pub invalid_default_due: Option<String>,
+    original: CreateLayerSnapshot,
+}
+
+impl CreateLayerConfig {
+    fn loaded(
+        default_start: Option<CreateDateDefault>,
+        default_due: Option<CreateDateDefault>,
+        templates: BTreeMap<String, String>,
+        invalid_default_start: Option<String>,
+        invalid_default_due: Option<String>,
+    ) -> Self {
+        let original = CreateLayerSnapshot {
+            default_start,
+            default_due,
+            templates: templates.clone(),
+            invalid_default_start: invalid_default_start.clone(),
+            invalid_default_due: invalid_default_due.clone(),
+        };
+        Self {
+            default_start,
+            default_due,
+            templates,
+            invalid_default_start,
+            invalid_default_due,
+            original,
+        }
+    }
+
+    pub fn template(&self, issue_type: &str) -> Option<&str> {
+        template_entry(&self.templates, issue_type).map(|(_, template)| template.as_str())
+    }
+
+    pub fn set_template(&mut self, issue_type: &str, template: Option<String>) {
+        let existing = self.templates.keys().find(|name| name.eq_ignore_ascii_case(issue_type)).cloned();
+        self.templates
+            .retain(|name, _| !name.eq_ignore_ascii_case(issue_type) || existing.as_deref() == Some(name.as_str()));
+        match (existing, template) {
+            (Some(name), Some(template)) => {
+                self.templates.insert(name, template);
+            }
+            (None, Some(template)) => {
+                self.templates.insert(issue_type.to_owned(), template);
+            }
+            (Some(name), None) => {
+                self.templates.remove(&name);
+            }
+            (None, None) => {}
+        }
+    }
+
+    pub fn has_any_value(&self) -> bool {
+        self.default_start.is_some()
+            || self.default_due.is_some()
+            || !self.templates.is_empty()
+            || self.invalid_default_start.is_some()
+            || self.invalid_default_due.is_some()
+    }
+}
+
+/// The two raw configuration layers. Effective values are obtained through the resolving methods,
+/// so saving cannot accidentally copy a value from one file into the other.
+#[derive(Clone, Debug, Default)]
+pub struct CreateConfig {
+    pub shared: CreateLayerConfig,
+    pub ledger: Option<CreateLayerConfig>,
+}
+
+impl Deref for CreateConfig {
+    type Target = CreateLayerConfig;
+
+    fn deref(&self) -> &Self::Target {
+        &self.shared
+    }
+}
+
+impl DerefMut for CreateConfig {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.shared
+    }
+}
+
+impl CreateConfig {
+    pub fn effective_start(&self) -> CreateDateDefault {
+        self.resolved_start().0
+    }
+
+    pub fn effective_due(&self) -> CreateDateDefault {
+        self.resolved_due().0
+    }
+
+    pub fn template(&self, issue_type: &str) -> Option<&str> {
+        self.resolved_template(issue_type).0.filter(|template| !template.is_empty())
+    }
+
+    pub fn set_template(&mut self, issue_type: &str, template: Option<String>) {
+        self.shared.set_template(issue_type, template);
+    }
+
+    pub fn layer(&self, target: CreateConfigTarget) -> Option<&CreateLayerConfig> {
+        match target {
+            CreateConfigTarget::Shared => Some(&self.shared),
+            CreateConfigTarget::Ledger => self.ledger.as_ref(),
+        }
+    }
+
+    pub fn layer_mut(&mut self, target: CreateConfigTarget) -> Option<&mut CreateLayerConfig> {
+        match target {
+            CreateConfigTarget::Shared => Some(&mut self.shared),
+            CreateConfigTarget::Ledger => self.ledger.as_mut(),
+        }
+    }
+
+    pub fn start_source(&self) -> CreateValueSource {
+        self.resolved_start().1
+    }
+
+    pub fn due_source(&self) -> CreateValueSource {
+        self.resolved_due().1
+    }
+
+    pub fn template_source(&self, issue_type: &str) -> CreateValueSource {
+        self.resolved_template(issue_type).1
+    }
+
+    pub fn invalid_ledger_default_start(&self) -> Option<&str> {
+        self.ledger.as_ref()?.invalid_default_start.as_deref()
+    }
+
+    pub fn invalid_ledger_default_due(&self) -> Option<&str> {
+        self.ledger.as_ref()?.invalid_default_due.as_deref()
+    }
+
+    fn resolved_start(&self) -> (CreateDateDefault, CreateValueSource) {
+        if let Some(value) = self.ledger.as_ref().and_then(|layer| layer.default_start) {
+            return (value, CreateValueSource::Ledger);
+        }
+        self.shared
+            .default_start
+            .map_or((CreateDateDefault::Today, CreateValueSource::Default), |value| {
+                (value, CreateValueSource::Shared)
+            })
+    }
+
+    fn resolved_due(&self) -> (CreateDateDefault, CreateValueSource) {
+        if let Some(value) = self.ledger.as_ref().and_then(|layer| layer.default_due) {
+            return (value, CreateValueSource::Ledger);
+        }
+        self.shared
+            .default_due
+            .map_or((CreateDateDefault::OffsetDays(7), CreateValueSource::Default), |value| {
+                (value, CreateValueSource::Shared)
+            })
+    }
+
+    fn resolved_template<'a>(&'a self, issue_type: &str) -> (Option<&'a str>, CreateValueSource) {
+        if let Some(value) = self.ledger.as_ref().and_then(|layer| layer.template(issue_type)) {
+            return (Some(value), CreateValueSource::Ledger);
+        }
+        self.shared
+            .template(issue_type)
+            .map_or((None, CreateValueSource::Default), |value| (Some(value), CreateValueSource::Shared))
+    }
+}
+
+fn template_entry<'a>(templates: &'a BTreeMap<String, String>, issue_type: &str) -> Option<(&'a str, &'a String)> {
+    templates
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(issue_type))
+        .map(|(name, template)| (name.as_str(), template))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -180,9 +448,9 @@ impl Default for ObsidianConfig {
 /// Which sections a file of the configuration holds.
 #[derive(Clone, Copy)]
 struct Sections {
-    /// `[backup]` and `[snapshot]`.
+    /// `[backup]`, `[snapshot]`, and the ledger layer of `[create]`.
     ledger: bool,
-    /// `[tui]`, `[render]` and `[obsidian]`.
+    /// `[tui]`, the shared layer of `[create]`, `[render]` and `[obsidian]`.
     shared: bool,
 }
 
@@ -203,7 +471,7 @@ fn files(database: &Path) -> AppResult<Vec<(PathBuf, Sections)>> {
     }
 }
 
-/// The file that holds `[tui]`, `[render]` and `[obsidian]` for `database`: beside a single file,
+/// The file that holds `[tui]`, `[create]`, `[render]` and `[obsidian]` for `database`: beside a single file,
 /// the data directory's `config.toml` for a ledger.
 pub fn shared_path(database: &Path) -> AppResult<PathBuf> {
     Ok(files(database)?
@@ -222,9 +490,12 @@ pub fn load(database: &Path) -> AppResult<Config> {
             config.snapshot = loaded.snapshot;
         }
         if sections.shared {
+            config.create.shared = loaded.create.shared;
             config.tui = loaded.tui;
             config.render = loaded.render;
             config.obsidian = loaded.obsidian;
+        } else if sections.ledger {
+            config.create.ledger = Some(loaded.create.shared);
         }
     }
     Ok(config)
@@ -265,6 +536,32 @@ fn load_file(path: &Path) -> AppResult<Config> {
                 .ok_or_else(|| AppError::Invalid(format!("invalid {}: snapshot.path must be a string", path.display())))?,
         ),
     };
+    let create_table = table(&document, "create", &path)?;
+    let (default_start, invalid_default_start) = create_date_default(create_table, "default_start", &path, true)?;
+    let (default_due, invalid_default_due) = create_date_default(create_table, "default_due", &path, false)?;
+    let template_table = match create_table.and_then(|table| table.get("templates")) {
+        None => None,
+        Some(item) => Some(
+            item.as_table()
+                .ok_or_else(|| AppError::Invalid(format!("invalid {}: create.templates must be a table", path.display())))?,
+        ),
+    };
+    let templates = template_table
+        .map(|table| {
+            table
+                .iter()
+                .map(|(name, item)| {
+                    let template = item
+                        .as_value()
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .ok_or_else(|| AppError::Invalid(format!("invalid {}: create.templates.{name} must be a string", path.display())))?;
+                    Ok((name.to_owned(), template))
+                })
+                .collect::<AppResult<BTreeMap<_, _>>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
     let tui = table(&document, "tui", &path)?;
     let default_jql = match tui.and_then(|table| table.get("default_jql")) {
         None => None,
@@ -357,6 +654,10 @@ fn load_file(path: &Path) -> AppResult<Config> {
     Ok(Config {
         backup: BackupConfig { mirrors },
         snapshot: SnapshotConfig { path: snapshot_path },
+        create: CreateConfig {
+            shared: CreateLayerConfig::loaded(default_start, default_due, templates, invalid_default_start, invalid_default_due),
+            ledger: None,
+        },
         tui: TuiConfig {
             default_jql,
             editor,
@@ -409,6 +710,16 @@ fn save_file(path: &Path, config: &Config, sections: Sections) -> AppResult<()> 
             }
         }
     }
+    let create = if sections.shared {
+        Some(&config.create.shared)
+    } else if sections.ledger {
+        config.create.ledger.as_ref()
+    } else {
+        None
+    };
+    if let Some(create) = create {
+        save_create_layer(&mut document, create, &path)?;
+    }
     if !sections.shared {
         if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
@@ -458,6 +769,96 @@ fn save_file(path: &Path, config: &Config, sections: Sections) -> AppResult<()> 
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(path, document.to_string())?;
+    Ok(())
+}
+
+fn create_date_default(table: Option<&Table>, key: &str, path: &Path, start: bool) -> AppResult<(Option<CreateDateDefault>, Option<String>)> {
+    let Some(item) = table.and_then(|table| table.get(key)) else {
+        return Ok((None, None));
+    };
+    let text = item
+        .as_value()
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::Invalid(format!("invalid {}: create.{key} must be a string", path.display())))?;
+    let parsed = if start {
+        CreateDateDefault::parse_start(text)
+    } else {
+        CreateDateDefault::parse_due(text)
+    };
+    Ok(match parsed {
+        Ok(value) => (Some(value), None),
+        Err(_) => (None, Some(text.to_owned())),
+    })
+}
+
+fn save_create_layer(document: &mut DocumentMut, create: &CreateLayerConfig, path: &Path) -> AppResult<()> {
+    save_create_date_default(
+        document,
+        "default_start",
+        create.default_start,
+        create.invalid_default_start.as_deref(),
+        create.original.default_start,
+        create.original.invalid_default_start.as_deref(),
+        path,
+    )?;
+    save_create_date_default(
+        document,
+        "default_due",
+        create.default_due,
+        create.invalid_default_due.as_deref(),
+        create.original.default_due,
+        create.original.invalid_default_due.as_deref(),
+        path,
+    )?;
+    save_create_templates(document, &create.templates, &create.original.templates, path)
+}
+
+fn save_create_date_default(
+    document: &mut DocumentMut,
+    key: &str,
+    configured: Option<CreateDateDefault>,
+    invalid: Option<&str>,
+    original: Option<CreateDateDefault>,
+    original_invalid: Option<&str>,
+    path: &Path,
+) -> AppResult<()> {
+    if configured == original && invalid == original_invalid {
+        return Ok(());
+    }
+    match configured {
+        Some(configured) => replace_preserving_decor(table_key_mut(document, "create", key, path)?, value(configured.as_str())),
+        None if invalid.is_none() => {
+            if let Some(table) = document.get_mut("create").and_then(Item::as_table_mut) {
+                table.remove(key);
+            }
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+fn save_create_templates(
+    document: &mut DocumentMut,
+    templates: &BTreeMap<String, String>,
+    original: &BTreeMap<String, String>,
+    path: &Path,
+) -> AppResult<()> {
+    for name in original.keys().filter(|name| !templates.contains_key(*name)) {
+        if let Some(table) = document
+            .get_mut("create")
+            .and_then(Item::as_table_mut)
+            .and_then(|table| table.get_mut("templates"))
+            .and_then(Item::as_table_mut)
+        {
+            table.remove(name);
+        }
+    }
+    for (name, template) in templates {
+        if original.get(name) == Some(template) {
+            continue;
+        }
+        replace_preserving_decor(nested_table_key_mut(document, "create", "templates", name, path)?, value(template));
+    }
     Ok(())
 }
 

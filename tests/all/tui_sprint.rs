@@ -741,6 +741,20 @@ fn new_sprint_modal_is_prefilled_and_goal_is_empty() {
 }
 
 #[test]
+fn shift_tab_visits_every_sprint_create_field_and_wraps() {
+    let (_temp, _db, mut app, _id) = fixture(Lang::En);
+    app.handle_key(Key::Char('2')).unwrap();
+    super::support::tui_command(&mut app, "sprint new");
+
+    for expected in ["Goal", "Due", "Start", "Name"] {
+        app.handle_key(Key::BackTab).unwrap();
+        let shown = render(&app, 80, 24);
+        assert!(shown.contains(&format!("> {expected}:")), "expected {expected}:\n{shown}");
+        assert!(shown.contains("Shift+Tab"), "{shown}");
+    }
+}
+
+#[test]
 fn completing_a_sprint_by_default_creates_the_next_week_and_carries_open_issues() {
     let (_temp, db, mut app, id) = fixture(Lang::Ja);
     {

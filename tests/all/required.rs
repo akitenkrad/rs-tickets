@@ -1,4 +1,5 @@
 use serde_json::json;
+use std::fs;
 use tempfile::TempDir;
 
 use crate::support::{create_project, error_json, json, run};
@@ -37,6 +38,41 @@ fn missing_required_fields_are_reported_in_canonical_order() {
         error["details"]["fields"],
         json!(["due_date", "start_date", "priority", "story_points", "description"])
     );
+}
+
+#[test]
+fn cli_create_does_not_apply_tui_create_defaults_or_templates() {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    create_project(&db, "MYTASK");
+    fs::write(
+        temp.path().join("config.toml"),
+        "[create]\ndefault_start = \"today\"\ndefault_due = \"+7d\"\n\n[create.templates]\nTask = \"configured body\"\n",
+    )
+    .unwrap();
+    json(&run(
+        &db,
+        &[
+            "project",
+            "require",
+            "MYTASK",
+            "--type",
+            "Task",
+            "--field",
+            "start_date",
+            "--field",
+            "due_date",
+            "--field",
+            "description",
+        ],
+    ));
+
+    let error = error_json(
+        &run(&db, &["create", "--project", "MYTASK", "--type", "Task", "--summary", "Still incomplete"]),
+        1,
+    );
+    assert_eq!(error["code"], "missing_fields");
+    assert_eq!(error["details"]["fields"], json!(["due_date", "start_date", "description"]));
 }
 
 #[test]

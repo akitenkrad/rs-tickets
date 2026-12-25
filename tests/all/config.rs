@@ -2,6 +2,19 @@ use std::fs;
 
 use rs_tickets::config;
 
+use super::support;
+
+fn ledger_database(data: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let root = data.join("stores").join(name);
+    fs::create_dir_all(root.join("local")).unwrap();
+    fs::write(
+        root.join("ledger.toml"),
+        format!("ledger_id = \"{name}-id\"\nname = \"{name}\"\nformat = 1\n"),
+    )
+    .unwrap();
+    root.join("local/tickets.db")
+}
+
 fn keymap_tuple(config: &config::Config) -> (char, char, char, char, char) {
     let keys = config.tui.keymap();
     (keys.up, keys.down, keys.left, keys.right, keys.transition)
@@ -28,6 +41,251 @@ fn config_is_loaded_beside_the_selected_database_and_missing_config_uses_default
     assert!(defaults.snapshot.path.is_none());
     assert!(defaults.tui.editor.is_none());
     assert!(defaults.render.font.is_none());
+    assert_eq!(defaults.create.effective_start().as_str(), "today");
+    assert_eq!(defaults.create.effective_due().as_str(), "+7d");
+}
+
+#[test]
+fn create_date_defaults_parse_format_and_reject_invalid_boundaries() {
+    use config::CreateDateDefault;
+
+    assert_eq!(CreateDateDefault::parse_start("today").unwrap().as_str(), "today");
+    assert_eq!(CreateDateDefault::parse_start("+0d").unwrap().as_str(), "+0d");
+    assert_eq!(CreateDateDefault::parse_due("+0d").unwrap().as_str(), "+0d");
+    assert_eq!(CreateDateDefault::parse_start("none").unwrap().as_str(), "none");
+    assert_eq!(CreateDateDefault::parse_due("none").unwrap().as_str(), "none");
+    for invalid in ["", "0d", "+d", "+-1d", "+1", "Today", "+18446744073709551616d"] {
+        assert!(CreateDateDefault::parse_start(invalid).is_err(), "accepted start {invalid:?}");
+    }
+    assert!(CreateDateDefault::parse_due("today").is_err());
+}
+
+#[test]
+fn create_config_loads_defaults_templates_and_invalid_strings_without_aborting() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    let path = directory.path().join("config.toml");
+    fs::write(
+        &path,
+        "[create]\ndefault_start = \"tomorrow\"\ndefault_due = \"later\"\n\n[create.templates]\nTASK = \"## Background\\n\"\n\"技術 調査\" = \"本文\"\n",
+    )
+    .unwrap();
+
+    let loaded = config::load(&db).unwrap();
+    assert_eq!(loaded.create.effective_start().as_str(), "today");
+    assert_eq!(loaded.create.effective_due().as_str(), "+7d");
+    assert_eq!(loaded.create.invalid_default_start.as_deref(), Some("tomorrow"));
+    assert_eq!(loaded.create.invalid_default_due.as_deref(), Some("later"));
+    assert_eq!(loaded.create.template("task"), Some("## Background\n"));
+    assert_eq!(loaded.create.template("技術 調査"), Some("本文"));
+
+    for invalid in [
+        "create = \"not a table\"\n",
+        "[create]\ndefault_start = 1\n",
+        "[create]\ndefault_due = false\n",
+        "[create]\ntemplates = \"not a table\"\n",
+        "[create.templates]\nTASK = 1\n",
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert!(config::load(&db).is_err(), "accepted invalid create config: {invalid}");
+    }
+}
+
+#[test]
+fn save_does_not_materialize_create_defaults_or_rewrite_invalid_unchanged_values() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    let path = directory.path().join("config.toml");
+    fs::write(
+        &path,
+        "# keep\n[create]\ndefault_start = \"tomorrow\" # keep invalid\nunknown = 42\n\n[custom]\nvalue = true\n",
+    )
+    .unwrap();
+
+    let mut loaded = config::load(&db).unwrap();
+    loaded.snapshot.path = Some("snapshot.json".into());
+    config::save(&db, &loaded).unwrap();
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(written.contains("default_start = \"tomorrow\" # keep invalid"), "{written}");
+    assert!(written.contains("unknown = 42"), "{written}");
+    assert!(written.contains("[custom]\nvalue = true"), "{written}");
+
+    fs::write(&path, "[tui]\nfooter = \"compact\"\n").unwrap();
+    let loaded = config::load(&db).unwrap();
+    config::save(&db, &loaded).unwrap();
+    let written = fs::read_to_string(path).unwrap();
+    assert!(!written.contains("[create]"), "{written}");
+}
+
+#[test]
+fn ledger_create_settings_resolve_each_item_across_local_shared_and_builtin_layers() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = ledger_database(directory.path(), "work");
+    fs::write(
+        directory.path().join("config.toml"),
+        "[create]\ndefault_start = \"+2d\"\ndefault_due = \"+9d\"\n\n[create.templates]\nTASK = \"shared task\"\nBUG = \"shared bug\"\n",
+    )
+    .unwrap();
+    fs::write(
+        directory.path().join("stores/work/local/config.toml"),
+        "[create]\ndefault_start = \"bad\"\ndefault_due = \"none\"\n\n[create.templates]\nTASK = \"\"\nEpic = \"local epic\"\n",
+    )
+    .unwrap();
+
+    let loaded = config::load(&db).unwrap();
+    assert_eq!(loaded.create.effective_start().as_str(), "+2d");
+    assert_eq!(loaded.create.start_source(), config::CreateValueSource::Shared);
+    assert_eq!(loaded.create.effective_due().as_str(), "none");
+    assert_eq!(loaded.create.due_source(), config::CreateValueSource::Ledger);
+    assert_eq!(loaded.create.template("TASK"), None, "an empty local template masks the shared template");
+    assert_eq!(loaded.create.template_source("task"), config::CreateValueSource::Ledger);
+    assert_eq!(loaded.create.template("bug"), Some("shared bug"));
+    assert_eq!(loaded.create.template_source("BUG"), config::CreateValueSource::Shared);
+    assert_eq!(loaded.create.template("EPIC"), Some("local epic"));
+    assert_eq!(loaded.create.invalid_ledger_default_start(), Some("bad"));
+}
+
+#[test]
+fn saving_an_unrelated_setting_preserves_both_create_layers_and_literal_string_formatting() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = ledger_database(directory.path(), "work");
+    let shared = directory.path().join("config.toml");
+    let local = directory.path().join("stores/work/local/config.toml");
+    let shared_text = "[create.templates]\nTASK = '''shared\ntext'''\n";
+    let local_text = "[create.templates]\nBUG = \"\"\"local\ntext\"\"\"\n";
+    fs::write(&shared, shared_text).unwrap();
+    fs::write(&local, local_text).unwrap();
+
+    let mut loaded = config::load(&db).unwrap();
+    loaded.tui.footer = config::FooterMode::Full;
+    config::save(&db, &loaded).unwrap();
+
+    let written_local = fs::read_to_string(&local).unwrap();
+    assert!(written_local.contains("BUG = \"\"\"local\ntext\"\"\""), "{written_local}");
+    assert!(!written_local.contains("shared\ntext"), "{written_local}");
+    let written_shared = fs::read_to_string(&shared).unwrap();
+    assert!(written_shared.starts_with(shared_text), "{written_shared}");
+    assert!(written_shared.contains("TASK = '''shared\ntext'''"), "{written_shared}");
+    assert!(!written_shared.contains("local\ntext"), "{written_shared}");
+}
+
+#[test]
+fn config_cli_ledger_create_values_override_and_unset_back_to_shared() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = ledger_database(directory.path(), "work");
+    fs::write(directory.path().join("config.toml"), "[create]\ndefault_due = \"+8d\"\n").unwrap();
+
+    let set = support::json(&support::run(&db, &["config", "set", "--ledger", "create.default_due", "none"]));
+    assert_eq!(set["value"], "none");
+    assert!(set["file"].as_str().unwrap().ends_with("stores/work/local/config.toml"));
+    let effective = support::json(&support::run(&db, &["config", "get", "create.default_due"]));
+    assert_eq!(effective["value"], "none");
+    assert!(effective["file"].as_str().unwrap().ends_with("stores/work/local/config.toml"));
+
+    let masked = support::json(&support::run(&db, &["config", "set", "--ledger", "create.templates.TASK", ""]));
+    assert_eq!(masked["value"], "");
+    let raw_mask = support::json(&support::run(&db, &["config", "get", "--ledger", "create.templates.task"]));
+    assert_eq!(raw_mask["value"], "");
+    assert!(raw_mask["file"].as_str().unwrap().ends_with("stores/work/local/config.toml"));
+
+    support::json(&support::run(&db, &["config", "unset", "--ledger", "create.default_due"]));
+    let inherited = support::json(&support::run(&db, &["config", "get", "create.default_due"]));
+    assert_eq!(inherited["value"], "+8d");
+    assert!(inherited["file"].as_str().unwrap().ends_with("config.toml"));
+    assert!(!inherited["file"].as_str().unwrap().contains("stores/work/local"));
+}
+
+#[test]
+fn config_cli_rejects_ledger_for_single_files_and_non_create_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let single = directory.path().join("single.db");
+    let output = support::run(&single, &["config", "set", "--ledger", "create.default_start", "today"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--ledger"));
+
+    let db = ledger_database(directory.path(), "work");
+    let output = support::run(&db, &["config", "set", "--ledger", "tui.footer", "full"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--ledger"));
+}
+
+#[test]
+fn config_help_documents_create_keys_values_precedence_and_ledger_target() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    for args in [["config", "--help"].as_slice(), ["config", "set", "--help"].as_slice()] {
+        let output = support::run(&db, args);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(help.contains("create.default_start"), "{help}");
+        assert!(help.contains("create.default_due"), "{help}");
+        assert!(help.contains("create.templates.<TYPE>"), "{help}");
+        assert!(help.contains("today") && help.contains("+Nd") && help.contains("none"), "{help}");
+        assert!(help.contains("ledger") && help.contains("shared") && help.contains("default"), "{help}");
+        assert!(help.contains("--ledger"), "{help}");
+    }
+}
+
+#[test]
+fn template_updates_reuse_case_insensitive_keys() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    let path = directory.path().join("config.toml");
+    fs::write(&path, "[create.templates]\nTask = \"old\"\n").unwrap();
+
+    let mut loaded = config::load(&db).unwrap();
+    loaded.create.set_template("TASK", Some("new".into()));
+    config::save(&db, &loaded).unwrap();
+
+    let written = fs::read_to_string(path).unwrap();
+    assert_eq!(written.matches("Task =").count(), 1, "{written}");
+    assert!(!written.contains("TASK ="), "{written}");
+    assert_eq!(config::load(&db).unwrap().create.template("task"), Some("new"));
+}
+
+#[test]
+fn config_cli_handles_create_dates_and_nested_template_keys() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+
+    for (key, value) in [("create.default_start", "+2d"), ("create.default_due", "+0d")] {
+        let set = support::json(&support::run(&db, &["config", "set", key, value]));
+        assert_eq!(set["value"], value);
+        assert_eq!(support::json(&support::run(&db, &["config", "get", key]))["value"], value);
+    }
+    let key = "create.templates.技術 調査";
+    assert_eq!(
+        support::json(&support::run(&db, &["config", "set", key, "## 背景\n"]))["value"],
+        "## 背景\n"
+    );
+    assert_eq!(
+        support::json(&support::run(&db, &["config", "get", "create.templates.技術 調査"]))["value"],
+        "## 背景\n"
+    );
+    support::json(&support::run(&db, &["config", "set", "create.templates.技術 調査", "更新"]));
+    let written = fs::read_to_string(directory.path().join("config.toml")).unwrap();
+    assert_eq!(written.matches("技術 調査").count(), 1, "{written}");
+
+    support::json(&support::run(&db, &["config", "set", "create.templates.Task", "first"]));
+    support::json(&support::run(&db, &["config", "set", "create.templates.TASK", "second"]));
+    let loaded = config::load(&db).unwrap();
+    assert_eq!(loaded.create.template("task"), Some("second"));
+    assert_eq!(loaded.create.templates.keys().filter(|name| name.eq_ignore_ascii_case("task")).count(), 1);
+
+    assert_eq!(
+        support::json(&support::run(&db, &["config", "unset", "create.templates.技術 調査"]))["value"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        support::json(&support::run(&db, &["config", "unset", "create.default_start"]))["value"],
+        serde_json::Value::Null
+    );
+
+    for (key, value) in [("create.default_start", "tomorrow"), ("create.default_due", "today")] {
+        let output = support::run(&db, &["config", "set", key, value]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(key));
+    }
 }
 
 #[test]

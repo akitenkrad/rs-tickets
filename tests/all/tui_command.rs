@@ -99,13 +99,17 @@ fn type_command(app: &mut App, command: &str) {
 }
 
 fn render(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    render_size(app, 100, 30)
+}
+
+fn render_size(app: &App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| ui::draw(frame, app)).unwrap();
-    (0..30)
+    (0..height)
         .map(|y| {
             let mut line = String::new();
             let mut skip = 0;
-            for x in 0..100 {
+            for x in 0..width {
                 if skip > 0 {
                     skip -= 1;
                     continue;
@@ -148,6 +152,7 @@ fn completion_covers_commands_and_context_values() {
         ledgers: vec!["personal".into(), "work".into()],
         sprint_numbers: vec!["12".into(), "13".into()],
         issue_keys: vec!["MYTASK-1".into(), "MYTASK-2".into()],
+        settings: vec!["editor".into(), "default-start".into(), "default-due".into()],
         ..CompletionValues::default()
     };
 
@@ -161,6 +166,8 @@ fn completion_covers_commands_and_context_values() {
     assert_eq!(complete("inb", &values)[0].value, "inbox");
     assert_eq!(complete("goto MYTASK-2", &values)[0].value, "goto MYTASK-2");
     assert_eq!(complete("sprint add 1", &values)[0].value, "sprint add 12");
+    assert_eq!(complete("set default-s", &values)[0].value, "set default-start");
+    assert_eq!(complete("set default-d", &values)[0].value, "set default-due");
 
     assert_eq!(
         parse("sprint delte"),
@@ -257,6 +264,27 @@ fn help_for_one_command_opens_its_localized_description() {
 }
 
 #[test]
+fn create_command_help_explains_tui_defaults_and_editing_at_eighty_by_twenty_four() {
+    for lang in [Lang::En, Lang::Ja] {
+        let (_directory, _db, mut app) = fixture(lang);
+        type_command(&mut app, "help create");
+        let help = render_size(&app, 80, 24);
+        match lang {
+            Lang::En => {
+                assert!(help.contains("Due follows valid Start"), "{help}");
+                assert!(help.contains("Shift+Tab moves backward"), "{help}");
+                assert!(help.contains("not the rs-tickets create CLI"), "{help}");
+            }
+            Lang::Ja => {
+                assert!(help.contains("Due 自体を編集するまで"), "{help}");
+                assert!(help.contains("Shift+Tab で前へ"), "{help}");
+                assert!(help.contains("CLI の create には適用しません"), "{help}");
+            }
+        }
+    }
+}
+
+#[test]
 fn inbox_is_listed_in_english_and_japanese_help() {
     for (lang, description) in [
         (Lang::En, "Import the inbox of every ledger shown"),
@@ -337,4 +365,19 @@ fn planning_marks_apply_an_immediate_command_to_every_marked_issue() {
     let store = Store::open(&db).unwrap();
     assert_eq!(store.issue("MYTASK-1", false, false).unwrap().due.as_deref(), Some("2026-12-31"));
     assert_eq!(store.issue("MYTASK-2", false, false).unwrap().due.as_deref(), Some("2026-12-31"));
+}
+
+#[test]
+fn create_command_help_lines_are_not_cut_at_eighty_columns() {
+    for (lang, endings) in [
+        (Lang::En, ["prefill type", "Backspace deletes one character.", "keeps edited text."]),
+        (Lang::Ja, ["種類と要約は省略可）", "1 文字消します．", "編集済み本文は保ちます．"]),
+    ] {
+        let (_directory, _db, mut app) = fixture(lang);
+        type_command(&mut app, "help create");
+        let shown = render_size(&app, 80, 24);
+        for ending in endings {
+            assert!(shown.contains(ending), "missing {ending:?}: {shown}");
+        }
+    }
 }

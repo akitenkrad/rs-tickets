@@ -667,15 +667,19 @@ Read or change a setting of the configuration file of the current ledger or sing
 rs-tickets config get <KEY>
 rs-tickets config set <KEY> <VALUE>
 rs-tickets config unset <KEY>
+rs-tickets --store work config set --ledger create.default_due none
 ```
 
-The keys are `snapshot.path`, `sync.auto`, `sync.tui_fetch_minutes`, `sync.tui_import_inbox`, `sync.create_fetch_timeout_ms`, and `tui.footer`. The `sync.*` keys exist only in a ledger. Ledger-specific keys are written to its `local/config.toml`; `tui.footer` is written to the data directory's `config.toml`. See [`rs-tickets config`](configuration.md#rs-tickets-config).
+The keys are `snapshot.path`, the documented `sync.*` keys, `tui.footer`, `tui.layout`, `create.default_start`, `create.default_due`, and `create.templates.<TYPE>`. Start accepts `today`, `+Nd`, or `none`; Due accepts `+Nd` or `none`. The `sync.*` keys exist only in a ledger. Create values resolve independently in the order this ledger → shared → built-in default. Without `--ledger`, create `set` and `unset` write the shared data-directory `config.toml`, while `get` reports the effective configured value and its source file. `--ledger` is valid only for `create.*` on a ledger and targets that ledger's `local/config.toml`; it is rejected for a single-file database and other keys. An empty local template masks its shared template. See [`rs-tickets config`](configuration.md#rs-tickets-config).
 
 ```sh
 rs-tickets config set snapshot.path ~/dashboard/rs-tickets.snapshot.json
 rs-tickets --store work config set sync.auto false
 rs-tickets config get sync.tui_fetch_minutes
 rs-tickets config set tui.footer compact
+rs-tickets config set create.default_start today
+rs-tickets config set create.templates.Task "## Background"
+rs-tickets --store work config set --ledger create.templates.Task ""
 ```
 
 ## Sprint velocity

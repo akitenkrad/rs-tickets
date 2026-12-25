@@ -29,7 +29,7 @@ rs-tickets/
 
 ## config.toml
 
-単一ファイルでは，設定ファイルは DB と同じディレクトリにある `config.toml` です．`--db ./work/tickets.db` なら `./work/config.toml` です．台帳では設定を 2 つのファイルに分けます．[台帳の設定](#台帳の設定)を参照してください．ファイルが無ければ，すべての設定が既定値になります．ファイルが不正な場合や値の型が違う場合，そのファイルを読むコマンドは，キー名を示す `invalid` エラーで失敗します．
+単一ファイルでは，設定ファイルは DB と同じディレクトリにある `config.toml` です．`--db ./work/tickets.db` なら `./work/config.toml` です．台帳では設定を 2 つのファイルに分けます．[台帳の設定](#台帳の設定)を参照してください．ファイルが無ければ，すべての設定が既定値になります．ファイルが不正な場合や値の型が違う場合，そのファイルを読むコマンドは，キー名を示す `invalid` エラーで失敗します．ただし，2 個の `create.default_*` に不明な文字列がある場合，TUI は不正な値を状態行で知らせ，次の設定層または組み込み既定へ落とします．
 
 キーはすべて任意です．
 
@@ -46,6 +46,15 @@ down = "h"
 left = "d"
 right = "n"
 transition = "s"
+
+[create]
+default_start = "today"
+default_due = "+7d"
+
+[create.templates]
+TASK = """
+## 背景
+"""
 
 [snapshot]
 path = "/home/me/dashboard/rs-tickets.snapshot.json"
@@ -64,13 +73,16 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 | `tui.footer` | `full`，`compact`，`hidden` のいずれか | TUI のキー案内の段階 | `compact` |
 | `tui.layout` | `qwerty` または `dvorak` | TUI の移動文字キープリセット | `qwerty` |
 | `tui.keys.up` / `.down` / `.left` / `.right` / `.transition` | それぞれ印字可能な1文字 | 個別の移動キーとステータス遷移ショートカットの上書き | 選んだ配列の移動キーと `s` |
+| `create.default_start` | `today`，`+Nd`，`none` のいずれか | TUI の起票ダイアログに入れる開始日 | `today` |
+| `create.default_due` | `+Nd` または `none` | TUI の起票ダイアログに Start 基準で入れる期限 | `+7d` |
+| `create.templates.<TYPE>` | Markdown 文字列 | その課題タイプの TUI 起票本文 | テンプレートなし |
 | `snapshot.path` | 文字列 | `--out` を省いた `snapshot` と，書き込みごとの自動スナップショット | 自動スナップショットなし |
 | `backup.mirrors` | 文字列の配列 | `backup` が作る追加の写し | ミラーなし |
 | `render.font` | 文字列 | `render` の PNG に描く文字 | 下記の OS 別候補で最初に使えるもの |
 
 `snapshot.path`，`backup.mirrors`，`render.font` の相対パスは，`config.toml` のディレクトリではなく，コマンドを実行したときのカレントディレクトリを基準に解決されます．絶対パスで書いてください．
 
-ファイルはコマンドのたびに読むため，読み直しの操作はありません．プログラム自身が設定を書き込むのは，TUI の設定画面（`tui.editor` と `tui.footer`），`F` キー（`tui.footer`），[`rs-tickets config`](#rs-tickets-config) です．これらの書き込みでは，コメント・書式・未知の節を保ちます．
+ファイルはコマンドのたびに読むため，読み直しの操作はありません．プログラム自身が設定を書き込むのは，TUI の設定画面，`F` キー（`tui.footer`），[`rs-tickets config`](#rs-tickets-config) です．これらの書き込みでは，コメント・書式・未知の節を保ちます．
 
 ## 台帳の設定
 
@@ -78,12 +90,12 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 
 | ファイル | git で共有 | 中身 |
 |---|:---:|---|
-| `<データディレクトリ>/config.toml` | しない | `[tui]`・`[render]`・`[obsidian]`．どの台帳でも共通 |
-| `<台帳>/local/config.toml` | しない | このマシンでのその台帳の `[snapshot]`・`[backup]`・`[sync]` |
+| `<データディレクトリ>/config.toml` | しない | `[tui]`・共有の `[create]`・`[render]`・`[obsidian]` |
+| `<台帳>/local/config.toml` | しない | この台帳の `[snapshot]`・`[backup]`・`[sync]` と，任意の `[create]` 上書き |
 | `<データディレクトリ>/stores.toml` | しない | 登録済みの台帳と既定（[台帳の管理](sync.ja.md#台帳の管理)を参照） |
 | `<台帳>/ledger.toml` | する | 台帳の ID・名前・形式の版．`store init` が書く |
 
-台帳では，データディレクトリの `config.toml` にある `[snapshot]` と `[backup]` は読まず，台帳の `local/config.toml` にある `[tui]`・`[render]`・`[obsidian]` も読みません．単一ファイルでは，隣の `config.toml` 1 つにすべての節を置きます．そこでの `[sync]` には意味がありません．
+台帳では，データディレクトリの `config.toml` にある `[snapshot]` と `[backup]` は読まず，台帳の `local/config.toml` にある `[tui]`・`[render]`・`[obsidian]` も読みません．`[create]` は，日付の各キーとテンプレートの各タイプを別々に，台帳 → 共有 → 組み込み既定 の順で決めます．台帳側の `none` は日付既定を明示的に無くし，空文字列のテンプレートは共有テンプレートを打ち消します．台帳側の日付が不正なら，TUI で知らせ，その項目だけ共有側へ落とします．単一ファイルでは，隣の `config.toml` 1 つにすべての節を置き，従来どおり動きます．そこでの `[sync]` には意味がありません．
 
 `[sync]` のキー:
 
@@ -104,6 +116,7 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 rs-tickets config get <KEY>
 rs-tickets config set <KEY> <VALUE>
 rs-tickets config unset <KEY>
+rs-tickets config set --ledger <CREATE-KEY> <VALUE>
 ```
 
 | キー | 値 | 書き込む先 |
@@ -115,8 +128,11 @@ rs-tickets config unset <KEY>
 | `sync.create_fetch_timeout_ms` | 0 以上の整数 | 台帳の `local/config.toml`（台帳のみ） |
 | `tui.footer` | `full`，`compact`，`hidden` のいずれか | データディレクトリの `config.toml`，または単一ファイルの隣の `config.toml` |
 | `tui.layout` | `qwerty` または `dvorak` | データディレクトリの `config.toml`，または単一ファイルの隣の `config.toml` |
+| `create.default_start` | `today`，`+Nd`，`none` のいずれか | 通常は共有側．`--ledger` では台帳の `local/config.toml` |
+| `create.default_due` | `+Nd` または `none` | 通常は共有側．`--ledger` では台帳の `local/config.toml` |
+| `create.templates.<TYPE>` | 空文字列を含む Markdown 文字列 | 通常は共有側．`--ledger` では台帳の `local/config.toml` |
 
-どのサブコマンドも，キー・値・ファイルを表示します（例: `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`）．設定されていないキーは `(not set)`（`--lang ja` では `（未設定）`，JSON では `null`．`rs-tickets.config/v1`）と表示し，既定値が使われます．`unset` はキーを削除します．`tui.editor`，`tui.keys.*`，`backup.mirrors` などほかのキーは，ファイルを直接編集します．`rs-tickets config` が扱うのは `tui.layout` までで，個別の `tui.keys.*` 上書きには対応しません．単一ファイルで `sync.*` を指定するとエラーです．台帳はほかのコマンドと同じように選ぶので，`rs-tickets --store work config set sync.auto false` は台帳 `work` の設定を変えます．
+どのサブコマンドも，キー・値・ファイルを表示します（例: `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`）．`create.*` の `get` は，`--ledger` が無ければ有効な設定値とその出所ファイルを返します．どちらの層にもキーが無い場合は，組み込みの日付既定が使われても `（未設定）`（JSON では `null`．`rs-tickets.config/v1`）のままです．`--ledger` の無い `set` と `unset` は共有側を変えます．`--ledger` は台帳の `create.*` だけで使え，その `local/config.toml` を対象にします．単一ファイルやほかのキーでは `invalid` エラーです．`config unset --ledger create.default_due` は共有値へ戻し，`config set --ledger create.templates.TASK ""` は共有テンプレートを明示的に打ち消します．`tui.editor`，`tui.keys.*`，`backup.mirrors` などほかのキーは，ファイルを直接編集します．個別の `tui.keys.*` 上書きはこのコマンドでは扱いません．単一ファイルで `sync.*` を指定するとエラーです．台帳はほかのコマンドと同じように選ぶので，`rs-tickets --store work config set sync.auto false` は台帳 `work` の設定を変えます．
 
 ### tui
 
@@ -127,6 +143,14 @@ rs-tickets config unset <KEY>
 `layout` は文字キーのプリセットを選びます．`qwerty` は上 / 下 / 左 / 右に `k` / `j` / `h` / `l` を使います．`dvorak` は同じ物理位置にある `t` / `h` / `d` / `n` を使います．ステータス遷移のショートカットは，どちらのプリセットでも `s` です．矢印キーは配列にかかわらず使えます．`rs-tickets config set tui.layout dvorak` で切り替え，TUI を開き直すと反映されます．意味の変わるキーは[キーボード配列](tui.ja.md#キーボード配列)にまとめてあります．
 
 `[tui.keys]` の各値は，プリセットのキーを1個ずつ上書きします．値は印字可能な1文字である必要があり，空白，`:`，`1`〜`6`，`?`，`q` は使えません．解決後の5個のキーは互いに異なる必要があります．不正な `layout` は `qwerty` へ戻り，不正な個別の上書きは，そのキーだけを選択中のプリセットへ戻します．解決後に重複があれば，`[tui.keys]` の上書きをすべて無視し，選択中のプリセットを使います．どの場合も，TUI を開けなくする代わりに状態行で知らせます．検索，コマンドライン，作成欄，親課題選択の絞り込みなど，文字を入力している間は文字キーを移動として解釈しません．
+
+### create
+
+`default_start` は起票ダイアログを開いたローカル日付を基準にします．`today` と `+0d` はその日，`+Nd` は N 日後です．N は 0 以上の整数です．`none` は Start を空にします．`default_due` は `+Nd` または `none` を受け付け，Start を基準にします．既定の `+7d` は Start のちょうど 7 日後です．
+
+台帳では，`default_start`，`default_due`，テンプレートの各タイプを別々に，台帳の `local/config.toml`，共有のデータディレクトリの `config.toml`，組み込み既定の順で解決します．キーが無ければ継承し，`none` と台帳側の空テンプレートは継承を止める明示値です．ほかの設定を保存しても有効値を別の層へ書き写さず，変更していないテンプレート文字列の TOML 表記も保ちます．
+
+`[create.templates]` の各キーは課題タイプで，値は起票時の Markdown 本文です．タイプ名は大文字小文字を区別せずに照合します．空白や日本語を含むタイプ名は TOML の引用符付きキーで書けます．本文が未編集の間にタイプを変えると，そのタイプのテンプレートへ差し替えます．これらの既定値とテンプレートを使うのは TUI の `:create` / `:new` だけです．CLI の `create`，`import`，`recur` は使わず，省略した必須項目を従来どおり報告します．
 
 ### エディタ
 
