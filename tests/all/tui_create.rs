@@ -221,9 +221,14 @@ fn create_defaults_use_local_today_and_due_is_exactly_seven_days_after_start() {
 fn create_reads_today_when_the_dialog_opens_instead_of_when_the_tui_started() {
     let _guard = super::support::environment_lock();
     let previous = std::env::var_os("RS_TICKETS_NOW");
-    unsafe { std::env::set_var("RS_TICKETS_NOW", "2026-12-25T23:59:00+09:00") };
+    // Around midnight in the time zone of the machine, whatever that is.
+    let local = |day, hour, minute| {
+        let time = jiff::civil::date(2026, 12, day).at(hour, minute, 0, 0);
+        time.to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap().timestamp().to_string()
+    };
+    unsafe { std::env::set_var("RS_TICKETS_NOW", local(25, 23, 59)) };
     let (_temp, _db, mut app) = configured_fixture("", false, Box::new(NoopEditor));
-    unsafe { std::env::set_var("RS_TICKETS_NOW", "2026-12-26T00:01:00+09:00") };
+    unsafe { std::env::set_var("RS_TICKETS_NOW", local(26, 0, 1)) };
 
     open_create(&mut app);
     let shown = screen(&app, 80, 24);

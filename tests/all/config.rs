@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use rs_tickets::config;
 
@@ -177,16 +178,16 @@ fn config_cli_ledger_create_values_override_and_unset_back_to_shared() {
 
     let set = support::json(&support::run(&db, &["config", "set", "--ledger", "create.default_due", "none"]));
     assert_eq!(set["value"], "none");
-    assert!(set["file"].as_str().unwrap().ends_with("stores/work/local/config.toml"));
+    assert!(Path::new(set["file"].as_str().unwrap()).ends_with("stores/work/local/config.toml"));
     let effective = support::json(&support::run(&db, &["config", "get", "create.default_due"]));
     assert_eq!(effective["value"], "none");
-    assert!(effective["file"].as_str().unwrap().ends_with("stores/work/local/config.toml"));
+    assert!(Path::new(effective["file"].as_str().unwrap()).ends_with("stores/work/local/config.toml"));
 
     let masked = support::json(&support::run(&db, &["config", "set", "--ledger", "create.templates.TASK", ""]));
     assert_eq!(masked["value"], "");
     let raw_mask = support::json(&support::run(&db, &["config", "get", "--ledger", "create.templates.task"]));
     assert_eq!(raw_mask["value"], "");
-    assert!(raw_mask["file"].as_str().unwrap().ends_with("stores/work/local/config.toml"));
+    assert!(Path::new(raw_mask["file"].as_str().unwrap()).ends_with("stores/work/local/config.toml"));
 
     support::json(&support::run(&db, &["config", "unset", "--ledger", "create.default_due"]));
     let inherited = support::json(&support::run(&db, &["config", "get", "create.default_due"]));
