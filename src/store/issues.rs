@@ -1,6 +1,7 @@
 //! Issue, comment, link, and workflow persistence.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -51,6 +52,15 @@ pub struct EditIssueInput {
     pub remove_labels: Vec<String>,
     pub description: Option<String>,
     pub if_version: Option<i64>,
+}
+
+/// An issue that moved to an in-progress status with `transition.set_start_date` on, whose start
+/// date was left as it was because `today` is after its due date.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SkippedStartDate {
+    pub key: String,
+    pub due: jiff::civil::Date,
+    pub today: jiff::civil::Date,
 }
 
 #[derive(Debug, Serialize)]
@@ -506,9 +516,10 @@ impl Store {
         if plan.new_status != plan.old.status {
             let summary = format!("transition {} → {}", plan.old.key, plan.new_status);
             let mut group = OpGroup::new(&transaction, actor, now_value)?;
-            push_transition(&transaction, &mut group, plan, now_value)?;
+            let skipped = push_transition(&transaction, &mut group, plan, now_value, &self.path)?;
             let operations = group.finish("transition", summary);
             append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+            self.skipped_start_dates.extend(skipped);
         } else {
             transaction.commit()?;
         }
@@ -547,14 +558,16 @@ impl Store {
         };
         let mut group = OpGroup::new(&transaction, actor, now_value)?;
         let mut completed_keys = Vec::with_capacity(descendants.len());
+        let mut skipped = Vec::new();
         for (descendant_key, _) in descendants {
             let plan = plan_transition(&transaction, &descendant_key, requested_status, None)?;
-            push_transition(&transaction, &mut group, plan, now_value)?;
+            skipped.extend(push_transition(&transaction, &mut group, plan, now_value, &self.path)?);
             completed_keys.push(descendant_key);
         }
-        push_transition(&transaction, &mut group, parent_plan, now_value)?;
+        skipped.extend(push_transition(&transaction, &mut group, parent_plan, now_value, &self.path)?);
         let operations = group.finish("transition", summary);
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        self.skipped_start_dates.extend(skipped);
         Ok((self.issue(&key, false, false)?, completed_keys))
     }
 
@@ -771,7 +784,15 @@ fn plan_transition(connection: &Connection, key: &str, requested_status: &str, i
     })
 }
 
-fn push_transition(transaction: &Transaction<'_>, group: &mut OpGroup, plan: TransitionPlan, now: jiff::Timestamp) -> AppResult<()> {
+/// Adds the one operation of a transition: the status, and the resolution and start dates that follow
+/// from it. Returns the start date it left alone because of the due date, if any.
+fn push_transition(
+    transaction: &Transaction<'_>,
+    group: &mut OpGroup,
+    plan: TransitionPlan,
+    now: jiff::Timestamp,
+    database: &Path,
+) -> AppResult<Option<SkippedStartDate>> {
     let resolved = match (plan.old.category.as_str(), plan.new_category.as_str()) {
         (old_category, "done") if old_category != "done" => Some(clock::format_timestamp(now)),
         ("done", new_category) if new_category != "done" => None,
@@ -781,8 +802,52 @@ fn push_transition(transaction: &Transaction<'_>, group: &mut OpGroup, plan: Tra
     if plan.old.resolved != resolved {
         fields.insert("resolved_at".to_owned(), json!(resolved));
     }
+    let mut skipped = None;
+    if starts_today(transaction, &plan, database)? {
+        let today = crate::time::local_date(now);
+        let start = today.to_string();
+        if plan.old.start.as_deref() != Some(start.as_str()) {
+            match plan.old.due.as_deref().and_then(crate::time::parse_date).filter(|due| today > *due) {
+                Some(due) => {
+                    skipped = Some(SkippedStartDate {
+                        key: plan.old.key.clone(),
+                        due,
+                        today,
+                    });
+                }
+                None => {
+                    fields.insert("start_date".to_owned(), json!(start));
+                }
+            }
+        }
+    }
     group.push(issue_uid(transaction, &plan.old.key)?, Operation::IssueSet { fields });
-    Ok(())
+    Ok(skipped)
+}
+
+/// Whether `transition.set_start_date` makes today the start date in this transition: the issue
+/// enters an in-progress status, and either has no start date or leaves a `new` status for the first
+/// time (a planned date gives way to the actual one). The configuration is read here, at write time;
+/// the operation log carries only the resulting date.
+fn starts_today(connection: &Connection, plan: &TransitionPlan, database: &Path) -> AppResult<bool> {
+    if plan.old.category == "indeterminate" || plan.new_category != "indeterminate" || !crate::config::transition_set_start_date(database).0 {
+        return Ok(false);
+    }
+    Ok(plan.old.start.is_none() || (plan.old.category == "new" && !was_in_progress(connection, &plan.old)?))
+}
+
+/// Whether the status history of `issue` names a status of category `indeterminate`. The old values
+/// count too: an issue can be created in progress, which records no status change.
+fn was_in_progress(connection: &Connection, issue: &RawIssue) -> AppResult<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM events e
+           JOIN statuses s ON s.project_key = ?2 AND s.category = 'indeterminate' AND s.name IN (e.old_value, e.new_value)
+           WHERE e.issue_key = ?1 AND e.kind = 'transitioned' AND e.field = 'status'
+         )",
+        params![issue.key, issue.project],
+        |row| row.get(0),
+    )?)
 }
 
 fn issue_uid(connection: &Connection, key: &str) -> AppResult<EntityUid> {

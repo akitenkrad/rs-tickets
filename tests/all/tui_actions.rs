@@ -204,3 +204,99 @@ fn optimistic_conflict_reports_reload_message_and_refreshes_issue() {
     assert!(app.status_message().unwrap().contains("changed elsewhere"));
     assert_eq!(app.selected_summary(), Some("Outside change"));
 }
+
+fn dated_app(config: &str, dues: &[Option<&str>], lang: Lang) -> (TempDir, std::path::PathBuf, App) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    fs::write(temp.path().join("config.toml"), config).unwrap();
+    let mut store = Store::open(&db).unwrap();
+    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    for due in dues {
+        store
+            .create_issue(
+                CreateIssueInput {
+                    project: "MYTASK".into(),
+                    issue_type: "Task".into(),
+                    summary: "Dated".into(),
+                    parent: None,
+                    priority: None,
+                    start: None,
+                    due: due.map(str::to_owned),
+                    points: None,
+                    labels: vec![],
+                    description: String::new(),
+                },
+                "test",
+            )
+            .unwrap();
+    }
+    let query = "project = MYTASK ORDER BY key ASC".to_owned();
+    let app = App::open_with_editor(
+        &db,
+        Some(query),
+        GraphicsPreference::Off,
+        lang,
+        Box::new(rs_tickets::tui::editor::NoopEditor),
+    )
+    .unwrap();
+    (temp, db, app)
+}
+
+const SET_START: &str = "[transition]\nset_start_date = true\n";
+
+#[test]
+fn both_tui_transitions_set_the_start_date_when_configured() {
+    for config in ["", SET_START] {
+        for command in ["transition", "transition In Progress"] {
+            let (_temp, db, mut app) = dated_app(config, &[None], Lang::En);
+            support::tui_command(&mut app, command);
+            if command == "transition" {
+                app.handle_key(Key::Enter).unwrap();
+            }
+            let issue = Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap();
+            assert_eq!(issue.status, "In Progress");
+            assert_eq!(issue.version, 2);
+            let expected = (!config.is_empty()).then(|| rs_tickets::clock::today().unwrap().to_string());
+            assert_eq!(issue.start, expected, "{command}");
+            assert_eq!(app.status_message(), None);
+        }
+    }
+}
+
+#[test]
+fn tui_transitions_warn_about_every_issue_past_its_due_date() {
+    let (_temp, db, mut app) = dated_app(SET_START, &[Some("2020-01-01")], Lang::Ja);
+    support::tui_command(&mut app, "transition");
+    app.handle_key(Key::Enter).unwrap();
+    let message = app.status_message().unwrap();
+    assert!(message.contains("MYTASK-1 (期限 2020-01-01) の開始日は変えませんでした"), "{message}");
+    assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().start, None);
+
+    let (_temp, db, mut app) = dated_app(SET_START, &[Some("2020-01-01"), Some("2099-01-01"), Some("2020-01-02")], Lang::En);
+    app.handle_key(Key::Char('3')).unwrap();
+    for _ in 0..3 {
+        app.handle_key(Key::Char(' ')).unwrap();
+        app.handle_key(Key::Down).unwrap();
+    }
+    // Rows are in due order. The last target changed elsewhere: it is refused, and the moves before it still warn.
+    Store::open(&db)
+        .unwrap()
+        .edit_issue(
+            "MYTASK-2",
+            EditIssueInput {
+                summary: Some("Elsewhere".into()),
+                ..EditIssueInput::default()
+            },
+            "test",
+        )
+        .unwrap();
+    support::tui_command(&mut app, "transition In Progress");
+    let message = app.status_message().unwrap().to_owned();
+    assert!(message.contains("MYTASK-1 (due 2020-01-01), MYTASK-3 (due 2020-01-02)"), "{message}");
+    let store = Store::open(&db).unwrap();
+    for key in ["MYTASK-1", "MYTASK-3"] {
+        let issue = store.issue(key, false, false).unwrap();
+        assert_eq!((issue.status.as_str(), issue.start), ("In Progress", None));
+    }
+    assert_eq!(store.issue("MYTASK-2", false, false).unwrap().status, "To Do");
+}

@@ -308,6 +308,8 @@ DEMO-1: To Do → Done
 
 Reopening an issue does not reopen its descendants.
 
+**Start date.** With [`transition.set_start_date`](configuration.md#transition) set to `true` (it is `false` by default), moving an issue to an in-progress status also sets its start date to today, in the same change. When today is after the due date, the start date is left alone; the issue still moves, the exit code is 0, and a warning is written to standard error.
+
 ## comment
 
 Add a comment. One of `--body` and `--body-file` is required.
@@ -670,7 +672,7 @@ rs-tickets config unset <KEY>
 rs-tickets --store work config set --ledger create.default_due none
 ```
 
-The keys are `snapshot.path`, the documented `sync.*` keys, `tui.footer`, `tui.layout`, `create.default_start`, `create.default_due`, and `create.templates.<TYPE>`. Start accepts `today`, `+Nd`, or `none`; Due accepts `+Nd` or `none`. The `sync.*` keys exist only in a ledger. Create values resolve independently in the order this ledger → shared → built-in default. Without `--ledger`, create `set` and `unset` write the shared data-directory `config.toml`, while `get` reports the effective configured value and its source file. `--ledger` is valid only for `create.*` on a ledger and targets that ledger's `local/config.toml`; it is rejected for a single-file database and other keys. An empty local template masks its shared template. See [`rs-tickets config`](configuration.md#rs-tickets-config).
+The keys are `snapshot.path`, the documented `sync.*` keys, `tui.footer`, `tui.layout`, `create.default_start`, `create.default_due`, `create.templates.<TYPE>`, and `transition.set_start_date`. Start accepts `today`, `+Nd`, or `none`; Due accepts `+Nd` or `none`; `transition.set_start_date` accepts `true` or `false`. The `sync.*` keys exist only in a ledger. Create and transition values resolve independently in the order this ledger → shared → built-in default. Without `--ledger`, their `set` and `unset` write the shared data-directory `config.toml`, while `get` reports the effective configured value and its source file. `--ledger` is valid only for `create.*` and `transition.*` on a ledger and targets that ledger's `local/config.toml`; it is rejected for a single-file database and other keys. An empty local template masks its shared template. See [`rs-tickets config`](configuration.md#rs-tickets-config).
 
 ```sh
 rs-tickets config set snapshot.path ~/dashboard/rs-tickets.snapshot.json
@@ -678,6 +680,7 @@ rs-tickets --store work config set sync.auto false
 rs-tickets config get sync.tui_fetch_minutes
 rs-tickets config set tui.footer compact
 rs-tickets config set create.default_start today
+rs-tickets config set transition.set_start_date true
 rs-tickets config set create.templates.Task "## Background"
 rs-tickets --store work config set --ledger create.templates.Task ""
 ```

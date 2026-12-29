@@ -4748,15 +4748,13 @@ impl App {
             }
         };
         let due_default = create_config.effective_due();
-        let due_date = match start_date {
-            Some(start) => match due_default.resolve(start) {
-                Ok(due) => due,
-                Err(_) => {
-                    self.status = Some(crate::time::SUPPORTED_DATE_RANGE.to_owned());
-                    None
-                }
-            },
-            None => None,
+        // Without a Start, Due counts from today until a Start is entered.
+        let due_date = match due_default.resolve(start_date.unwrap_or(creation_day)) {
+            Ok(due) => due,
+            Err(_) => {
+                self.status = Some(crate::time::SUPPORTED_DATE_RANGE.to_owned());
+                None
+            }
         };
         let description = issue_types[issue_type_index].description_template.clone().unwrap_or_default();
         self.modal = Some(Modal::Create(CreateDialog {
@@ -5133,6 +5131,20 @@ impl App {
     }
 
     fn finish_write(&mut self, result: AppResult<()>) -> AppResult<()> {
+        // Taken for every outcome: when several issues are written and a later one fails, the
+        // earlier ones have been moved.
+        let skipped = i18n::start_dates_skipped_warning(self.lang, &self.store.take_skipped_start_dates());
+        self.show_write_result(result)?;
+        if let Some(skipped) = skipped {
+            self.status = Some(match self.status.take() {
+                Some(status) => format!("{status} · {skipped}"),
+                None => skipped,
+            });
+        }
+        Ok(())
+    }
+
+    fn show_write_result(&mut self, result: AppResult<()>) -> AppResult<()> {
         match result {
             Ok(()) => {
                 let warning = self.after_write();

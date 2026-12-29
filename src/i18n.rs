@@ -1272,6 +1272,30 @@ pub fn completed_descendants_info(lang: Lang, key: &str, descendants: &[String])
     }
 }
 
+/// The warning for the issues whose start date a transition left alone because today is after their
+/// due date; none when there are none.
+pub fn start_dates_skipped_warning(lang: Lang, skipped: &[crate::store::issues::SkippedStartDate]) -> Option<String> {
+    let today = skipped.first()?.today;
+    Some(match lang {
+        Lang::En => {
+            let issues = skipped
+                .iter()
+                .map(|issue| format!("{} (due {})", issue.key, issue.due))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("warning: start date unchanged for {issues}: today ({today}) is after the due date")
+        }
+        Lang::Ja => {
+            let issues = skipped
+                .iter()
+                .map(|issue| format!("{} (期限 {})", issue.key, issue.due))
+                .collect::<Vec<_>>()
+                .join("，");
+            format!("警告: {issues} の開始日は変えませんでした．今日 ({today}) が期限を過ぎています")
+        }
+    })
+}
+
 pub fn tui_completion_message(lang: Lang, key: &str, count: usize) -> String {
     match lang {
         Lang::En => {

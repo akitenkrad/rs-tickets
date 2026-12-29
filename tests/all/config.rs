@@ -476,3 +476,58 @@ fn duplicate_tui_key_overrides_fall_back_without_leaving_a_duplicate_keymap() {
         assert_eq!(keymap_tuple(&loaded), ('t', 'h', 'd', 'n', 's'), "config:\n{text}");
     }
 }
+
+#[test]
+fn transition_start_date_resolves_ledger_then_shared_then_off() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = ledger_database(directory.path(), "work");
+    let shared = directory.path().join("config.toml");
+    let local = directory.path().join("stores/work/local/config.toml");
+    let effective = || config::transition_set_start_date(&db);
+    assert_eq!(effective(), (false, config::CreateValueSource::Default));
+    fs::write(&shared, "[transition]\nset_start_date = true\n").unwrap();
+    assert_eq!(effective(), (true, config::CreateValueSource::Shared));
+    fs::write(&local, "[transition]\nset_start_date = false\n").unwrap();
+    assert_eq!(effective(), (false, config::CreateValueSource::Ledger));
+    fs::write(&local, "[transition]\nset_start_date = \"no\"\n").unwrap();
+    assert_eq!(effective(), (true, config::CreateValueSource::Shared));
+
+    // Saving other settings keeps the value of each file.
+    let mut loaded = config::load(&db).unwrap();
+    loaded.tui.footer = config::FooterMode::Full;
+    config::save(&db, &loaded).unwrap();
+    assert!(fs::read_to_string(&shared).unwrap().contains("set_start_date = true"));
+    assert!(fs::read_to_string(&local).unwrap().contains("set_start_date = \"no\""));
+}
+
+#[test]
+fn config_cli_reads_and_writes_the_transition_start_date_in_both_layers() {
+    let key = "transition.set_start_date";
+    let directory = tempfile::tempdir().unwrap();
+    let db = ledger_database(directory.path(), "work");
+    let config = |args: &[&str]| {
+        let mut all = vec!["config"];
+        all.extend_from_slice(args);
+        let value = support::json(&support::run(&db, &all));
+        let local = value["file"]
+            .as_str()
+            .unwrap()
+            .replace('\\', "/")
+            .ends_with("stores/work/local/config.toml");
+        (value["value"].clone(), local)
+    };
+    assert_eq!(config(&["get", key]), (serde_json::Value::Null, false));
+    assert_eq!(config(&["set", key, "true"]), (true.into(), false));
+    assert_eq!(config(&["get", key]), (true.into(), false));
+    assert_eq!(config(&["set", "--ledger", key, "false"]), (false.into(), true));
+    assert_eq!(config(&["get", key]), (false.into(), true));
+    assert_eq!(config(&["unset", "--ledger", key]), (serde_json::Value::Null, true));
+    assert_eq!(config(&["get", key]), (true.into(), false));
+    assert_eq!(config(&["unset", key]), (serde_json::Value::Null, false));
+
+    let rejected = support::run(&db, &["config", "set", key, "yes"]);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("true or false"));
+    let help = String::from_utf8(support::run(&db, &["config", "--help"]).stdout).unwrap();
+    assert!(help.contains(key), "{help}");
+}

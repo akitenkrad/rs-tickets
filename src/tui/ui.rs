@@ -622,9 +622,11 @@ fn settings_item_description(app: &App, item: &SettingsItem) -> String {
         (Lang::Ja, SettingsItem::DefaultStart) => {
             "today，+Nd，none を受け付け，組み込み既定は today です．空で保存するとこの層を消し，下位層へ戻ります．".into()
         }
-        (Lang::En, SettingsItem::DefaultDue) => "Accepts +Nd or none; counted from Start, and built-in is +7d. Empty reveals the lower layer.".into(),
+        (Lang::En, SettingsItem::DefaultDue) => {
+            "Accepts +Nd or none; counted from Start (today if empty); built-in is +7d. Empty reveals the lower layer.".into()
+        }
         (Lang::Ja, SettingsItem::DefaultDue) => {
-            "+Nd，none を受け付け，Start から数えます．組み込み既定は +7d です．空で保存すると下位層へ戻ります．".into()
+            "+Nd，none を受け付け，Start (空なら今日) から数えます．組み込み既定は +7d です．空で保存すると下位層へ戻ります．".into()
         }
         (Lang::En, SettingsItem::DescriptionTemplate(issue_type)) => format!(
             "Inserted into Description when creating {issue_type}; Enter/e edits externally. Empty reveals the lower layer. To mask only here: config set --ledger create.templates.{issue_type} \"\""

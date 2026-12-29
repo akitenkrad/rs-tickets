@@ -811,3 +811,48 @@ fn japanese_create_dialog_fits_at_eighty_by_twenty_four() {
         "{shown}"
     );
 }
+
+#[test]
+fn without_a_default_start_due_counts_from_today_and_then_follows_start() {
+    let today = rs_tickets::clock::today().unwrap();
+    for (config, days) in [("", 7), ("default_due = \"+3d\"\n", 3)] {
+        let config = format!("[create]\ndefault_start = \"none\"\n{config}");
+        let (_temp, _db, mut app) = configured_fixture(&config, false, Box::new(NoopEditor));
+        open_create(&mut app);
+        let due = rs_tickets::time::checked_add_days(today, days).unwrap();
+        let shown = screen(&app, 80, 24);
+        assert!(shown.contains(&format!("Due: {due}")), "{shown}");
+        assert!(!shown.contains(&format!("Start: {today}")), "{shown}");
+
+        press(&mut app, &[Key::Tab, Key::Tab, Key::Tab, Key::Tab]);
+        type_text(&mut app, "2026-12-20");
+        let tracked = rs_tickets::time::checked_add_days(rs_tickets::time::parse_date("2026-12-20").unwrap(), days).unwrap();
+        let shown = screen(&app, 80, 24);
+        assert!(shown.contains(&format!("Due: {tracked}")), "{shown}");
+    }
+}
+
+#[test]
+fn transitions_use_the_start_date_setting_of_the_ledger_written_to() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path();
+    let personal = create_ledger_database(data, "personal");
+    let work = create_ledger_database(data, "work");
+    std::fs::write(data.join("config.toml"), "[transition]\nset_start_date = true\n").unwrap();
+    std::fs::write(data.join("stores/personal/local/config.toml"), "[transition]\nset_start_date = false\n").unwrap();
+    for db in [&personal, &work] {
+        let mut store = Store::open(db).unwrap();
+        let input = rs_tickets::store::issues::EditIssueInput {
+            due: Some(None),
+            ..Default::default()
+        };
+        store.edit_issue("NTTTASK-1", input, "test").unwrap();
+    }
+    let start = |db: &Path| Store::open(db).unwrap().issue("NTTTASK-1", false, false).unwrap().start.unwrap();
+    let mut app = ledger_app(data, "personal", Box::new(NoopEditor));
+    super::support::tui_command(&mut app, "transition In Progress");
+    assert_eq!(start(&personal), "2026-01-01");
+    app.switch_ledger("work").unwrap();
+    super::support::tui_command(&mut app, "transition In Progress");
+    assert_eq!(start(&work), rs_tickets::clock::today().unwrap().to_string());
+}

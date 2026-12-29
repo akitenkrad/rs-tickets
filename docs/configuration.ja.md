@@ -29,7 +29,7 @@ rs-tickets/
 
 ## config.toml
 
-単一ファイルでは，設定ファイルは DB と同じディレクトリにある `config.toml` です．`--db ./work/tickets.db` なら `./work/config.toml` です．台帳では設定を 2 つのファイルに分けます．[台帳の設定](#台帳の設定)を参照してください．ファイルが無ければ，すべての設定が既定値になります．ファイルが不正な場合や値の型が違う場合，そのファイルを読むコマンドは，キー名を示す `invalid` エラーで失敗します．ただし，2 個の `create.default_*` に不明な文字列がある場合，TUI は不正な値を状態行で知らせ，次の設定層または組み込み既定へ落とします．
+単一ファイルでは，設定ファイルは DB と同じディレクトリにある `config.toml` です．`--db ./work/tickets.db` なら `./work/config.toml` です．台帳では設定を 2 つのファイルに分けます．[台帳の設定](#台帳の設定)を参照してください．ファイルが無ければ，すべての設定が既定値になります．ファイルが不正な場合や値の型が違う場合，そのファイルを読むコマンドは，キー名を示す `invalid` エラーで失敗します．ただし，2 個の `create.default_*` に不明な文字列がある場合，TUI は不正な値を状態行で知らせ，次の設定層または組み込み既定へ落とします．`[sync]` の真偽値と `transition.set_start_date` も例外で，真偽値でない値は未設定として扱います．
 
 キーはすべて任意です．
 
@@ -56,6 +56,9 @@ TASK = """
 ## 背景
 """
 
+[transition]
+set_start_date = true
+
 [snapshot]
 path = "/home/me/dashboard/rs-tickets.snapshot.json"
 
@@ -74,8 +77,9 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 | `tui.layout` | `qwerty` または `dvorak` | TUI の移動文字キープリセット | `qwerty` |
 | `tui.keys.up` / `.down` / `.left` / `.right` / `.transition` | それぞれ印字可能な1文字 | 個別の移動キーとステータス遷移ショートカットの上書き | 選んだ配列の移動キーと `s` |
 | `create.default_start` | `today`，`+Nd`，`none` のいずれか | TUI の起票ダイアログに入れる開始日 | `today` |
-| `create.default_due` | `+Nd` または `none` | TUI の起票ダイアログに Start 基準で入れる期限 | `+7d` |
+| `create.default_due` | `+Nd` または `none` | TUI の起票ダイアログに入れる期限．Start 基準で，Start が空なら今日が基準 | `+7d` |
 | `create.templates.<TYPE>` | Markdown 文字列 | その課題タイプの TUI 起票本文 | テンプレートなし |
+| `transition.set_start_date` | 真偽値 | 課題を進行中のステータスへ移したときに，開始日を今日にするか | `false` |
 | `snapshot.path` | 文字列 | `--out` を省いた `snapshot` と，書き込みごとの自動スナップショット | 自動スナップショットなし |
 | `backup.mirrors` | 文字列の配列 | `backup` が作る追加の写し | ミラーなし |
 | `render.font` | 文字列 | `render` の PNG に描く文字 | 下記の OS 別候補で最初に使えるもの |
@@ -90,12 +94,12 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 
 | ファイル | git で共有 | 中身 |
 |---|:---:|---|
-| `<データディレクトリ>/config.toml` | しない | `[tui]`・共有の `[create]`・`[render]`・`[obsidian]` |
-| `<台帳>/local/config.toml` | しない | この台帳の `[snapshot]`・`[backup]`・`[sync]` と，任意の `[create]` 上書き |
+| `<データディレクトリ>/config.toml` | しない | `[tui]`・共有の `[create]` と `[transition]`・`[render]`・`[obsidian]` |
+| `<台帳>/local/config.toml` | しない | この台帳の `[snapshot]`・`[backup]`・`[sync]` と，任意の `[create]`・`[transition]` 上書き |
 | `<データディレクトリ>/stores.toml` | しない | 登録済みの台帳と既定（[台帳の管理](sync.ja.md#台帳の管理)を参照） |
 | `<台帳>/ledger.toml` | する | 台帳の ID・名前・形式の版．`store init` が書く |
 
-台帳では，データディレクトリの `config.toml` にある `[snapshot]` と `[backup]` は読まず，台帳の `local/config.toml` にある `[tui]`・`[render]`・`[obsidian]` も読みません．`[create]` は，日付の各キーとテンプレートの各タイプを別々に，台帳 → 共有 → 組み込み既定 の順で決めます．台帳側の `none` は日付既定を明示的に無くし，空文字列のテンプレートは共有テンプレートを打ち消します．台帳側の日付が不正なら，TUI で知らせ，その項目だけ共有側へ落とします．単一ファイルでは，隣の `config.toml` 1 つにすべての節を置き，従来どおり動きます．そこでの `[sync]` には意味がありません．
+台帳では，データディレクトリの `config.toml` にある `[snapshot]` と `[backup]` は読まず，台帳の `local/config.toml` にある `[tui]`・`[render]`・`[obsidian]` も読みません．`[create]` は，日付の各キーとテンプレートの各タイプを別々に，台帳 → 共有 → 組み込み既定 の順で決めます．台帳側の `none` は日付既定を明示的に無くし，空文字列のテンプレートは共有テンプレートを打ち消します．台帳側の日付が不正なら，TUI で知らせ，その項目だけ共有側へ落とします．`[transition]` も同じ順で決めます．単一ファイルでは，隣の `config.toml` 1 つにすべての節を置き，従来どおり動きます．そこでの `[sync]` には意味がありません．
 
 `[sync]` のキー:
 
@@ -116,7 +120,7 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 rs-tickets config get <KEY>
 rs-tickets config set <KEY> <VALUE>
 rs-tickets config unset <KEY>
-rs-tickets config set --ledger <CREATE-KEY> <VALUE>
+rs-tickets config set --ledger <CREATE-OR-TRANSITION-KEY> <VALUE>
 ```
 
 | キー | 値 | 書き込む先 |
@@ -131,8 +135,9 @@ rs-tickets config set --ledger <CREATE-KEY> <VALUE>
 | `create.default_start` | `today`，`+Nd`，`none` のいずれか | 通常は共有側．`--ledger` では台帳の `local/config.toml` |
 | `create.default_due` | `+Nd` または `none` | 通常は共有側．`--ledger` では台帳の `local/config.toml` |
 | `create.templates.<TYPE>` | 空文字列を含む Markdown 文字列 | 通常は共有側．`--ledger` では台帳の `local/config.toml` |
+| `transition.set_start_date` | `true` または `false` | 通常は共有側．`--ledger` では台帳の `local/config.toml` |
 
-どのサブコマンドも，キー・値・ファイルを表示します（例: `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`）．`create.*` の `get` は，`--ledger` が無ければ有効な設定値とその出所ファイルを返します．どちらの層にもキーが無い場合は，組み込みの日付既定が使われても `（未設定）`（JSON では `null`．`rs-tickets.config/v1`）のままです．`--ledger` の無い `set` と `unset` は共有側を変えます．`--ledger` は台帳の `create.*` だけで使え，その `local/config.toml` を対象にします．単一ファイルやほかのキーでは `invalid` エラーです．`config unset --ledger create.default_due` は共有値へ戻し，`config set --ledger create.templates.TASK ""` は共有テンプレートを明示的に打ち消します．`tui.editor`，`tui.keys.*`，`backup.mirrors` などほかのキーは，ファイルを直接編集します．個別の `tui.keys.*` 上書きはこのコマンドでは扱いません．単一ファイルで `sync.*` を指定するとエラーです．台帳はほかのコマンドと同じように選ぶので，`rs-tickets --store work config set sync.auto false` は台帳 `work` の設定を変えます．
+どのサブコマンドも，キー・値・ファイルを表示します（例: `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`）．`create.*` と `transition.*` の `get` は，`--ledger` が無ければ有効な設定値とその出所ファイルを返します．どちらの層にもキーが無い場合は，組み込みの既定が使われても `（未設定）`（JSON では `null`．`rs-tickets.config/v1`）のままです．`--ledger` の無い `set` と `unset` は共有側を変えます．`--ledger` は台帳の `create.*` と `transition.*` だけで使え，その `local/config.toml` を対象にします．単一ファイルやほかのキーでは `invalid` エラーです．`config unset --ledger create.default_due` は共有値へ戻し，`config set --ledger create.templates.TASK ""` は共有テンプレートを明示的に打ち消します．`tui.editor`，`tui.keys.*`，`backup.mirrors` などほかのキーは，ファイルを直接編集します．個別の `tui.keys.*` 上書きはこのコマンドでは扱いません．単一ファイルで `sync.*` を指定するとエラーです．台帳はほかのコマンドと同じように選ぶので，`rs-tickets --store work config set sync.auto false` は台帳 `work` の設定を変えます．
 
 ### tui
 
@@ -146,11 +151,30 @@ rs-tickets config set --ledger <CREATE-KEY> <VALUE>
 
 ### create
 
-`default_start` は起票ダイアログを開いたローカル日付を基準にします．`today` と `+0d` はその日，`+Nd` は N 日後です．N は 0 以上の整数です．`none` は Start を空にします．`default_due` は `+Nd` または `none` を受け付け，Start を基準にします．既定の `+7d` は Start のちょうど 7 日後です．
+`default_start` は起票ダイアログを開いたローカル日付を基準にします．`today` と `+0d` はその日，`+Nd` は N 日後です．N は 0 以上の整数です．`none` は Start を空にします．`default_due` は `+Nd` または `none` を受け付け，Start を基準にします．Start が空なら，ダイアログを開いた日を基準にします．既定の `+7d` は基準の日のちょうど 7 日後です．Due を編集していない間は，Start を入力すると Start から計算し直します．
 
 台帳では，`default_start`，`default_due`，テンプレートの各タイプを別々に，台帳の `local/config.toml`，共有のデータディレクトリの `config.toml`，組み込み既定の順で解決します．キーが無ければ継承し，`none` と台帳側の空テンプレートは継承を止める明示値です．ほかの設定を保存しても有効値を別の層へ書き写さず，変更していないテンプレート文字列の TOML 表記も保ちます．
 
 `[create.templates]` の各キーは課題タイプで，値は起票時の Markdown 本文です．タイプ名は大文字小文字を区別せずに照合します．空白や日本語を含むタイプ名は TOML の引用符付きキーで書けます．本文が未編集の間にタイプを変えると，そのタイプのテンプレートへ差し替えます．これらの既定値とテンプレートを使うのは TUI の `:create` / `:new` だけです．CLI の `create`，`import`，`recur` は使わず，省略した必須項目を従来どおり報告します．
+
+### transition
+
+`set_start_date = true` にすると，カテゴリが `new` または `done` のステータスから `indeterminate` (進行中) のステータスへ課題を移したときに，開始日を，移した時点のローカル日付にします．
+
+- 開始日が無い課題には，今日の日付を入れます．
+- 開始日をあらかじめ入れてある課題は，`new` のステータスから移り，過去に一度も `indeterminate` のステータスになっていなければ，今日の日付で上書きします．
+- それ以外では開始日を変えません．`indeterminate` 同士の移動，開始日がある `done` の課題の差し戻し，`new` へ戻した課題の再開が当たります．
+
+今日が期限より後なら，ステータスは移しますが，開始日は変えずに警告を出します．CLI は標準エラー出力に，TUI は状態行に出します．期限が今日の場合は，期限を過ぎたとは扱いません．
+
+過去に進行中になったかは，手元の DB にあるステータスの履歴と，プロジェクトのステータスの現在のカテゴリで判定します．プロジェクトから削除したステータスは数えません．台帳へ移す前の履歴も，それを持たないマシンでは数えません ([同期](sync.ja.md)を参照)．
+
+この設定は，`rs-tickets transition` と，TUI でのすべてのステータス変更に適用します．設定は書き込むときに読み，同期では決まった日付だけを送るため，ほかのマシンの設定には左右されません．値は，台帳の `local/config.toml`，共有の `config.toml`，`false` の順で決めます．台帳 `work` 以外のすべての台帳で有効にする例:
+
+```sh
+rs-tickets config set transition.set_start_date true
+rs-tickets --store work config set --ledger transition.set_start_date false
+```
 
 ### エディタ
 

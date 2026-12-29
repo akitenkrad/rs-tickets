@@ -1,9 +1,9 @@
 //! Editable configuration loaded beside the selected database.
 //!
 //! For a ledger (05 §9.6) the configuration is split: `local/config.toml` of the ledger holds what
-//! belongs to the ledger on this machine (`[snapshot]`, `[backup]`, `[create]`, and `[sync]`, which
-//! `store::git_sync` reads), and the data directory's `config.toml` holds shared `[create]` values
-//! and the other settings (`[tui]`, `[render]`, `[obsidian]`). A single file keeps everything beside it.
+//! belongs to the ledger on this machine (`[snapshot]`, `[backup]`, `[create]`, `[transition]`, and
+//! `[sync]`, which `store::git_sync` reads), and the data directory's `config.toml` holds shared
+//! `[create]` and `[transition]` values and the other settings (`[tui]`, `[render]`, `[obsidian]`). A single file keeps everything beside it.
 
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
@@ -456,7 +456,7 @@ struct Sections {
 
 const ALL: Sections = Sections { ledger: true, shared: true };
 
-/// The files of the configuration of `database` and the sections each holds.
+/// The files of the configuration of `database` and the sections each holds, the ledger's own first.
 fn files(database: &Path) -> AppResult<Vec<(PathBuf, Sections)>> {
     let local = path(database);
     match crate::store::ledger::root_of_database(database) {
@@ -677,6 +677,34 @@ fn load_file(path: &Path) -> AppResult<Config> {
             opener,
         },
     })
+}
+
+/// `[transition] set_start_date`: whether moving an issue to an in-progress status sets its start
+/// date, and the layer that says so (ledger, then shared, then the default `false`).
+///
+/// Like the `[sync]` booleans, a value that is absent, unreadable, or not a boolean counts as not
+/// set in its file. Only this key is read, so a problem elsewhere in the file cannot stop a transition.
+pub fn transition_set_start_date(database: &Path) -> (bool, CreateValueSource) {
+    for (path, sections) in files(database).unwrap_or_default() {
+        let configured = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| text.parse::<DocumentMut>().ok())
+            .and_then(|document| {
+                document
+                    .get("transition")
+                    .and_then(|transition| transition.get("set_start_date"))
+                    .and_then(Item::as_bool)
+            });
+        if let Some(configured) = configured {
+            let source = if sections.shared {
+                CreateValueSource::Shared
+            } else {
+                CreateValueSource::Ledger
+            };
+            return (configured, source);
+        }
+    }
+    (false, CreateValueSource::Default)
 }
 
 pub fn save(database: &Path, config: &Config) -> AppResult<()> {

@@ -45,6 +45,8 @@ pub struct Store {
     caught_up: usize,
     /// The ledger's registered name and the default ledger, as the command chose them.
     names: LedgerNames,
+    /// Start dates that transitions left alone since the last [`Store::take_skipped_start_dates`].
+    skipped_start_dates: Vec<issues::SkippedStartDate>,
 }
 
 /// The name a ledger is registered under in `stores.toml` and the default ledger there (05 §9),
@@ -136,6 +138,7 @@ impl Store {
                 ledger_writes,
                 caught_up,
                 names: LedgerNames::default(),
+                skipped_start_dates: Vec::new(),
             });
         }
         let mut connection = open_connection(path)?;
@@ -156,6 +159,7 @@ impl Store {
             ledger_writes: None,
             caught_up: 0,
             names: LedgerNames::default(),
+            skipped_start_dates: Vec::new(),
         })
     }
 
@@ -165,6 +169,12 @@ impl Store {
             .as_ref()
             .and_then(|written| written.lock().ok().map(|mut written| std::mem::take(&mut *written)))
             .unwrap_or_default()
+    }
+
+    /// Takes the issues whose start date a committed transition would have set to today, but did not
+    /// because today is after their due date.
+    pub fn take_skipped_start_dates(&mut self) -> Vec<issues::SkippedStartDate> {
+        std::mem::take(&mut self.skipped_start_dates)
     }
 
     /// Number of groups that opening the ledger applied (written by other replicas, or by this

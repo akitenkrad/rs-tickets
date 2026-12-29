@@ -633,3 +633,27 @@ fn db_and_store_cannot_be_combined_and_sync_needs_a_ledger() {
     assert!(env.data().join("tickets.db").is_file());
     assert!(!env.data().join("stores").join("personal").join("ops").join("x").exists());
 }
+
+/// The date set by `transition.set_start_date` is in the log; applying the log does not consult the
+/// setting or the clock.
+#[test]
+fn a_start_date_set_by_a_transition_survives_a_rebuild_with_the_setting_off() {
+    let env = Env::new();
+    env.ok("personal", &["store", "init", "personal"]);
+    env.ok("personal", &["project", "create", "DEMO", "--name", "Demo"]);
+    for _ in 0..2 {
+        env.ok("personal", &["create", "--project", "DEMO", "--type", "Task", "--summary", "One"]);
+    }
+    let key = "transition.set_start_date";
+    env.ok("personal", &["config", "set", "--ledger", key, "true"]);
+    env.ok("personal", &["transition", "DEMO-1", "In Progress"]);
+    env.ok("personal", &["config", "set", "--ledger", key, "false"]);
+    env.ok("personal", &["transition", "DEMO-2", "In Progress"]);
+    env.ok("personal", &["config", "set", "--ledger", key, "true"]);
+    env.assert_verified("personal");
+    let rebuilt = env.run_at("2026-12-20T03:00:00Z", &["--store", "personal", "sync", "rebuild"]);
+    assert!(rebuilt.status.success(), "{}", String::from_utf8_lossy(&rebuilt.stderr));
+    assert_eq!(env.ok("personal", &["show", "DEMO-1"])["start"], "2026-12-02");
+    assert_eq!(env.ok("personal", &["show", "DEMO-2"])["start"], Value::Null);
+    env.assert_verified("personal");
+}

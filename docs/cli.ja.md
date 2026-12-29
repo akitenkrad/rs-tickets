@@ -308,6 +308,8 @@ DEMO-1: To Do → Done
 
 課題を未完了に戻しても，子孫課題は戻りません．
 
+**開始日．** [`transition.set_start_date`](configuration.ja.md#transition) を `true` にすると (既定は `false`)，課題を進行中のステータスへ移すときに，同じ変更の中で開始日を今日にします．今日が期限より後なら開始日は変えません．その場合も課題は移り，終了コードは 0 で，標準エラー出力に警告を書きます．
+
 ## comment
 
 コメントを追加します．`--body` と `--body-file` のどちらか一方が必要です．
@@ -670,7 +672,7 @@ rs-tickets config unset <KEY>
 rs-tickets --store work config set --ledger create.default_due none
 ```
 
-キーは `snapshot.path`，文書に載せた `sync.*`，`tui.footer`，`tui.layout`，`create.default_start`，`create.default_due`，`create.templates.<TYPE>` です．Start は `today`，`+Nd`，`none`，Due は `+Nd`，`none` を受け付けます．`sync.*` は台帳にだけあります．起票設定は項目ごとに この台帳 → 共有 → 組み込み既定 の順で解決します．`--ledger` の無い起票設定の `set` と `unset` は共有側のデータディレクトリにある `config.toml` を書き，`get` は有効な設定値と出所ファイルを返します．`--ledger` は台帳の `create.*` だけで使え，その台帳の `local/config.toml` を対象にします．単一ファイルやほかのキーでは拒否します．台帳側の空テンプレートは共有テンプレートを打ち消します．[`rs-tickets config`](configuration.ja.md#rs-tickets-config)を参照してください．
+キーは `snapshot.path`，文書に載せた `sync.*`，`tui.footer`，`tui.layout`，`create.default_start`，`create.default_due`，`create.templates.<TYPE>`，`transition.set_start_date` です．Start は `today`，`+Nd`，`none`，Due は `+Nd`，`none`，`transition.set_start_date` は `true`，`false` を受け付けます．`sync.*` は台帳にだけあります．起票設定と `transition.*` は項目ごとに この台帳 → 共有 → 組み込み既定 の順で解決します．`--ledger` の無いこれらの `set` と `unset` は共有側のデータディレクトリにある `config.toml` を書き，`get` は有効な設定値と出所ファイルを返します．`--ledger` は台帳の `create.*` と `transition.*` だけで使え，その台帳の `local/config.toml` を対象にします．単一ファイルやほかのキーでは拒否します．台帳側の空テンプレートは共有テンプレートを打ち消します．[`rs-tickets config`](configuration.ja.md#rs-tickets-config)を参照してください．
 
 ```sh
 rs-tickets config set snapshot.path ~/dashboard/rs-tickets.snapshot.json
@@ -678,6 +680,7 @@ rs-tickets --store work config set sync.auto false
 rs-tickets config get sync.tui_fetch_minutes
 rs-tickets config set tui.footer compact
 rs-tickets config set create.default_start today
+rs-tickets config set transition.set_start_date true
 rs-tickets config set create.templates.Task "## 背景"
 rs-tickets --store work config set --ledger create.templates.Task ""
 ```

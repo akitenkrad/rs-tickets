@@ -27,7 +27,7 @@ enum Kind {
 }
 
 /// The settings `config` reads and writes: (section, key, kind, only in a ledger, shared file).
-const SETTINGS: [(&str, &str, Kind, bool, bool); 9] = [
+const SETTINGS: [(&str, &str, Kind, bool, bool); 10] = [
     ("snapshot", "path", Kind::Text, false, false),
     ("sync", "auto", Kind::Bool, true, false),
     ("sync", "tui_fetch_minutes", Kind::Count, true, false),
@@ -37,6 +37,7 @@ const SETTINGS: [(&str, &str, Kind, bool, bool); 9] = [
     ("tui", "layout", Kind::Layout, false, true),
     ("create", "default_start", Kind::CreateStart, false, true),
     ("create", "default_due", Kind::CreateDue, false, true),
+    ("transition", "set_start_date", Kind::Bool, false, true),
 ];
 
 struct Setting<'a> {
@@ -45,7 +46,8 @@ struct Setting<'a> {
     name: &'a str,
     kind: Kind,
     shared: bool,
-    create: bool,
+    /// Whether the ledger's file may override the shared one (`create.*` and `transition.*`).
+    layered: bool,
 }
 
 #[derive(Serialize)]
@@ -91,8 +93,8 @@ pub fn config(database: &Path, command: &ConfigCommand, json: bool, lang: Lang) 
         }
         std::fs::write(&target_file, document.to_string())?;
     }
-    let (file, document, force_null) = if change.is_none() && setting.create && !ledger_target {
-        let (file, force_null) = effective_create_file(database, &setting)?;
+    let (file, document, force_null) = if change.is_none() && setting.layered && !ledger_target {
+        let (file, force_null) = effective_layered_file(database, &setting)?;
         let document = read(&file)?;
         (file, document, force_null)
     } else {
@@ -132,7 +134,7 @@ pub fn config(database: &Path, command: &ConfigCommand, json: bool, lang: Lang) 
 fn setting<'a>(database: &Path, key: &'a str, ledger_target: bool) -> AppResult<Setting<'a>> {
     if ledger_target && ledger::root_of_database(database).is_none() {
         return Err(AppError::Invalid(format!(
-            "--ledger can only be used with create.* for a ledger database; {} is a single file",
+            "--ledger can only be used with create.* and transition.* for a ledger database; {} is a single file",
             database.display()
         )));
     }
@@ -146,7 +148,7 @@ fn setting<'a>(database: &Path, key: &'a str, ledger_target: bool) -> AppResult<
             name,
             kind: Kind::Template,
             shared: !ledger_target,
-            create: true,
+            layered: true,
         });
     }
     let known = SETTINGS.iter().find(|(section, name, _, _, _)| format!("{section}.{name}") == key);
@@ -165,10 +167,10 @@ fn setting<'a>(database: &Path, key: &'a str, ledger_target: bool) -> AppResult<
             database.display()
         )));
     }
-    let create = section == "create";
-    if ledger_target && (!create || ledger::root_of_database(database).is_none()) {
+    let layered = matches!(section, "create" | "transition");
+    if ledger_target && (!layered || ledger::root_of_database(database).is_none()) {
         return Err(AppError::Invalid(format!(
-            "--ledger can only be used with create.* for a ledger database; {} is not an eligible target for {key}",
+            "--ledger can only be used with create.* and transition.* for a ledger database; {} is not an eligible target for {key}",
             database.display()
         )));
     }
@@ -178,16 +180,16 @@ fn setting<'a>(database: &Path, key: &'a str, ledger_target: bool) -> AppResult<
         name,
         kind,
         shared: if ledger_target { false } else { shared },
-        create,
+        layered,
     })
 }
 
-fn effective_create_file(database: &Path, setting: &Setting<'_>) -> AppResult<(PathBuf, bool)> {
-    let loaded = config::load(database)?;
+fn effective_layered_file(database: &Path, setting: &Setting<'_>) -> AppResult<(PathBuf, bool)> {
     let source = match setting.kind {
-        Kind::CreateStart => loaded.create.start_source(),
-        Kind::CreateDue => loaded.create.due_source(),
-        Kind::Template => loaded.create.template_source(setting.name),
+        Kind::Bool => config::transition_set_start_date(database).1,
+        Kind::CreateStart => config::load(database)?.create.start_source(),
+        Kind::CreateDue => config::load(database)?.create.due_source(),
+        Kind::Template => config::load(database)?.create.template_source(setting.name),
         _ => config::CreateValueSource::Default,
     };
     let file = match source {

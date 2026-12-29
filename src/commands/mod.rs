@@ -225,6 +225,9 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
             if !completed_descendants.is_empty() {
                 output::human_stderr(&i18n::completed_descendants_info(lang, &issue.key, &completed_descendants));
             }
+            if let Some(warning) = i18n::start_dates_skipped_warning(lang, &store.take_skipped_start_dates()) {
+                output::human_stderr(&warning);
+            }
             if json {
                 output::json_line(&issue)
             } else {

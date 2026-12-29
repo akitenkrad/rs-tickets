@@ -27,6 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A configurable transition shortcut (`s` by default) opens the status chooser
   on issue-selection screens and the detail view. `T` always returns WBS and
   Calendar to today, including when Dvorak assigns lowercase `t` to movement.
+- `transition.set_start_date` (off by default) sets an issue's start date to
+  the local date when it moves to an in-progress status, from the CLI or the
+  TUI. A missing date is filled in, and a planned date is replaced the first
+  time the issue starts; later moves keep it. When the due date has already
+  passed, the start date stays as it was and a warning is shown. A ledger can
+  override the shared value with `config set --ledger`.
+
+### Changed
+
+- With `create.default_start = "none"`, the TUI create dialog fills Due from
+  `create.default_due` counted from today instead of leaving it empty. Due
+  still follows Start once a Start is entered.
 
 ## [0.3.0] - 2026-12-14
 

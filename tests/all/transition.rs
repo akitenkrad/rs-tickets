@@ -4,7 +4,7 @@ use tempfile::TempDir;
 use rs_tickets::store::Store;
 use rs_tickets::store::issues::{CreateIssueInput, IssueView};
 
-use crate::support::{NOW, create_project, create_task, error_json, json, run, run_human};
+use crate::support::{NOW, create_project, create_task, error_json, json, run, run_at, run_human};
 
 fn create_store_issue(store: &mut Store, issue_type: &str, summary: &str, parent: Option<String>) -> String {
     store
@@ -275,4 +275,152 @@ fn japanese_completed_descendants_info_is_localized() {
         "MYTASK-1 の未完了の子課題 1 件を完了にしました（MYTASK-2）\n"
     );
     assert_eq!(json(&run(&db, &["show", "MYTASK-2"]))["status"], "完了");
+}
+
+fn start_date_fixture(config: &str) -> (TempDir, std::path::PathBuf) {
+    let temp = TempDir::new().unwrap();
+    let db = temp.path().join("tickets.db");
+    std::fs::write(temp.path().join("config.toml"), config).unwrap();
+    create_project(&db, "MYTASK");
+    json(&run(
+        &db,
+        &["status", "add", "MYTASK", "今日やる", "--category", "indeterminate", "--pinned"],
+    ));
+    (temp, db)
+}
+
+const SET_START: &str = "[transition]\nset_start_date = true\n";
+
+fn create_dated(db: &std::path::Path, dates: &[&str]) -> serde_json::Value {
+    let mut arguments = vec!["create", "--project", "MYTASK", "--type", "Task", "--summary", "Dated"];
+    arguments.extend_from_slice(dates);
+    json(&run(db, &arguments))
+}
+
+/// Moves the issue at noon (Tokyo) of `day` and returns it, checking that nothing was warned.
+fn move_on(db: &std::path::Path, day: &str, key: &str, status: &str) -> serde_json::Value {
+    let output = run_at(db, &format!("{day}T03:00:00Z"), &["transition", key, status]);
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    json(&output)
+}
+
+#[test]
+fn start_dates_do_not_follow_transitions_by_default() {
+    // Off, absent, of another type, or in a file that cannot be read: nothing changes.
+    for config in [
+        "",
+        "[transition]\nset_start_date = false\n",
+        "[transition]\nset_start_date = \"true\"\n",
+        "[transition\n",
+    ] {
+        let (temp, db) = start_date_fixture("");
+        create_dated(&db, &[]);
+        create_dated(&db, &["--start", "2026-12-20", "--due", "2026-12-25"]);
+        std::fs::write(temp.path().join("config.toml"), config).unwrap();
+        for (key, start) in [("MYTASK-1", json!(null)), ("MYTASK-2", json!("2026-12-20"))] {
+            let moved = json(&run_at(&db, "2026-12-29T03:00:00Z", &["transition", key, "In Progress"]));
+            assert_eq!(moved["start"], start, "{config:?}");
+            assert_eq!(moved["version"], 2);
+        }
+    }
+}
+
+#[test]
+fn starting_an_issue_without_a_start_date_sets_it_in_the_same_change() {
+    let (_temp, db) = start_date_fixture(SET_START);
+    create_dated(&db, &[]);
+    create_dated(&db, &[]);
+    let moved = move_on(&db, "2026-12-10", "MYTASK-1", "in progress");
+    assert_eq!(moved["start"], "2026-12-10");
+    assert_eq!(moved["version"], 2);
+    let shown = json(&run(&db, &["show", "MYTASK-1", "--history"]));
+    let changes = shown["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["kind"] != "created")
+        .map(|event| (event["field"].clone(), event["old"].clone(), event["new"].clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        changes,
+        [
+            (json!("status"), json!("To Do"), json!("In Progress")),
+            (json!("start_date"), json!(null), json!("2026-12-10")),
+        ]
+    );
+
+    // The category decides, not the name; `done` is another way in when there is no start date.
+    json(&run(&db, &["transition", "MYTASK-2", "Done"]));
+    assert_eq!(json(&run(&db, &["show", "MYTASK-2"]))["start"], json!(null));
+    assert_eq!(move_on(&db, "2026-12-11", "MYTASK-2", "今日やる")["start"], "2026-12-11");
+}
+
+#[test]
+fn the_first_start_replaces_a_planned_date_and_later_moves_keep_it() {
+    let (_temp, db) = start_date_fixture(SET_START);
+    for planned in ["2026-12-01", "2026-12-20"] {
+        let key = create_dated(&db, &["--start", planned])["key"].as_str().unwrap().to_owned();
+        assert_eq!(move_on(&db, "2026-12-10", &key, "In Progress")["start"], "2026-12-10");
+        for (day, status) in [
+            ("2026-12-11", "今日やる"),
+            ("2026-12-12", "To Do"),
+            ("2026-12-13", "In Progress"),
+            ("2026-12-14", "Done"),
+            ("2026-12-15", "In Progress"),
+        ] {
+            assert_eq!(move_on(&db, day, &key, status)["start"], "2026-12-10", "{day} {status}");
+        }
+    }
+}
+
+#[test]
+fn an_issue_created_in_progress_counts_as_started() {
+    let (_temp, db) = start_date_fixture(SET_START);
+    create_dated(&db, &["--start", "2026-12-01"]);
+    // As the import of a Jira issue leaves it: in progress, with no status change recorded.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE issues SET status = 'In Progress'", [])
+        .unwrap();
+    assert_eq!(json(&run(&db, &["show", "MYTASK-1"]))["status"], "In Progress");
+    move_on(&db, "2026-12-10", "MYTASK-1", "To Do");
+    assert_eq!(move_on(&db, "2026-12-11", "MYTASK-1", "In Progress")["start"], "2026-12-01");
+}
+
+#[test]
+fn a_past_due_date_keeps_the_start_date_and_warns_without_failing() {
+    let (_temp, db) = start_date_fixture(SET_START);
+    create_dated(&db, &["--due", "2026-12-09"]);
+    create_dated(&db, &["--start", "2026-12-01", "--due", "2026-12-09"]);
+    create_dated(&db, &["--due", "2026-12-10"]);
+    for (key, start) in [("MYTASK-1", json!(null)), ("MYTASK-2", json!("2026-12-01"))] {
+        let output = run_at(&db, "2026-12-10T03:00:00Z", &["transition", key, "In Progress"]);
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("warning: start date unchanged for {key} (due 2026-12-09): today (2026-12-10) is after the due date\n")
+        );
+        let moved = json(&output);
+        assert_eq!(moved["status"], "In Progress");
+        assert_eq!(moved["start"], start);
+        assert_eq!(moved["version"], 2);
+    }
+    assert_eq!(move_on(&db, "2026-12-10", "MYTASK-3", "In Progress")["start"], "2026-12-10");
+
+    create_dated(&db, &["--due", "2026-12-01"]);
+    let japanese = run_human(&db, "ja", &["transition", "MYTASK-4", "In Progress"]);
+    assert_eq!(
+        String::from_utf8(japanese.stderr).unwrap(),
+        "警告: MYTASK-4 (期限 2026-12-01) の開始日は変えませんでした．今日 (2026-12-02) が期限を過ぎています\n"
+    );
+}
+
+// Windows does not honor TZ, so the local date there is not under the test's control.
+#[cfg(unix)]
+#[test]
+fn the_start_date_is_the_local_date_of_the_transition() {
+    let (_temp, db) = start_date_fixture(SET_START);
+    create_dated(&db, &["--due", "2026-12-11"]);
+    let moved = json(&run_at(&db, "2026-12-10T15:30:00Z", &["transition", "MYTASK-1", "In Progress"]));
+    assert_eq!(moved["start"], "2026-12-11");
 }

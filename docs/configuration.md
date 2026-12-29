@@ -29,7 +29,7 @@ When the program opens a database with an older schema, it first writes a copy t
 
 ## config.toml
 
-For a single file, the configuration file is `config.toml` in the same directory as the database. With `--db ./work/tickets.db`, it is `./work/config.toml`. A ledger splits its configuration into two files; see [Configuration of a ledger](#configuration-of-a-ledger). A missing file means every setting has its default. An invalid file, or a value of the wrong type, makes every command that reads it fail with an `invalid` error that names the key. Unknown string values for the two `create.default_*` keys are the exception: the TUI reports the bad value and falls back to the next configuration layer, or the built-in default.
+For a single file, the configuration file is `config.toml` in the same directory as the database. With `--db ./work/tickets.db`, it is `./work/config.toml`. A ledger splits its configuration into two files; see [Configuration of a ledger](#configuration-of-a-ledger). A missing file means every setting has its default. An invalid file, or a value of the wrong type, makes every command that reads it fail with an `invalid` error that names the key. Unknown string values for the two `create.default_*` keys are the exception: the TUI reports the bad value and falls back to the next configuration layer, or the built-in default. The booleans under `[sync]` and `transition.set_start_date` are another: a value that is not a boolean counts as not set.
 
 All keys are optional:
 
@@ -56,6 +56,9 @@ TASK = """
 ## Background
 """
 
+[transition]
+set_start_date = true
+
 [snapshot]
 path = "/home/me/dashboard/rs-tickets.snapshot.json"
 
@@ -74,8 +77,9 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 | `tui.layout` | `qwerty` or `dvorak` | Preset for the TUI's letter movement keys | `qwerty` |
 | `tui.keys.up` / `.down` / `.left` / `.right` / `.transition` | one printable character each | Overrides for individual movement keys and the status-transition shortcut | The selected layout's movement keys and `s` |
 | `create.default_start` | `today`, `+Nd`, or `none` | Initial Start in the TUI create dialog | `today` |
-| `create.default_due` | `+Nd` or `none` | Initial Due, relative to Start, in the TUI create dialog | `+7d` |
+| `create.default_due` | `+Nd` or `none` | Initial Due in the TUI create dialog, relative to Start, or to today when Start is empty | `+7d` |
 | `create.templates.<TYPE>` | Markdown string | Initial TUI description for that issue type | No template |
+| `transition.set_start_date` | boolean | Whether moving an issue to an in-progress status sets its start date to today | `false` |
 | `snapshot.path` | string | `snapshot` without `--out`, and the automatic snapshot after each write | No automatic snapshot |
 | `backup.mirrors` | array of strings | Extra copies made by `backup` | No mirrors |
 | `render.font` | string | Text in `render` PNG files | First usable platform candidate listed below |
@@ -90,12 +94,12 @@ In a [ledger](sync.md), settings that belong to the ledger on this machine and s
 
 | File | Shared through git | Holds |
 |---|:---:|---|
-| `<data directory>/config.toml` | no | `[tui]`, shared `[create]`, `[render]`, `[obsidian]` |
-| `<ledger>/local/config.toml` | no | `[snapshot]`, `[backup]`, `[sync]`, and optional `[create]` overrides for this ledger |
+| `<data directory>/config.toml` | no | `[tui]`, shared `[create]` and `[transition]`, `[render]`, `[obsidian]` |
+| `<ledger>/local/config.toml` | no | `[snapshot]`, `[backup]`, `[sync]`, and optional `[create]` and `[transition]` overrides for this ledger |
 | `<data directory>/stores.toml` | no | the registered ledgers and the default (see [Managing ledgers](sync.md#managing-ledgers)) |
 | `<ledger>/ledger.toml` | yes | the ledger's id, name, and format version; written by `store init` |
 
-For a ledger, `[snapshot]` and `[backup]` in the data directory's `config.toml` are not read, and `[tui]`, `[render]`, and `[obsidian]` in the ledger's `local/config.toml` are not read. `[create]` resolves separately for each date key and each template type: ledger-local, then shared, then the built-in default. Local `none` explicitly disables a date default, and a local empty template explicitly masks its shared template. An invalid local date value is reported by the TUI and falls back only for that item. For a single file, one `config.toml` beside it holds every section and behaves as before; `[sync]` has no meaning there.
+For a ledger, `[snapshot]` and `[backup]` in the data directory's `config.toml` are not read, and `[tui]`, `[render]`, and `[obsidian]` in the ledger's `local/config.toml` are not read. `[create]` resolves separately for each date key and each template type: ledger-local, then shared, then the built-in default. Local `none` explicitly disables a date default, and a local empty template explicitly masks its shared template. An invalid local date value is reported by the TUI and falls back only for that item. `[transition]` resolves in the same order. For a single file, one `config.toml` beside it holds every section and behaves as before; `[sync]` has no meaning there.
 
 `[sync]` keys:
 
@@ -116,7 +120,7 @@ They are described in [Synchronization](sync.md#settings).
 rs-tickets config get <KEY>
 rs-tickets config set <KEY> <VALUE>
 rs-tickets config unset <KEY>
-rs-tickets config set --ledger <CREATE-KEY> <VALUE>
+rs-tickets config set --ledger <CREATE-OR-TRANSITION-KEY> <VALUE>
 ```
 
 | Key | Value | Where it is written |
@@ -131,8 +135,9 @@ rs-tickets config set --ledger <CREATE-KEY> <VALUE>
 | `create.default_start` | `today`, `+Nd`, or `none` | shared by default; the ledger's `local/config.toml` with `--ledger` |
 | `create.default_due` | `+Nd` or `none` | shared by default; the ledger's `local/config.toml` with `--ledger` |
 | `create.templates.<TYPE>` | Markdown text, including an empty string | shared by default; the ledger's `local/config.toml` with `--ledger` |
+| `transition.set_start_date` | `true` or `false` | shared by default; the ledger's `local/config.toml` with `--ledger` |
 
-Every command prints the key, its value, and the file, for example `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`. For `create.*`, `get` without `--ledger` returns the effective configured value and the file that supplied it; when neither layer contains the key, it remains `(not set)` (`null` in JSON, `rs-tickets.config/v1`) even though a built-in date default applies. `set` and `unset` without `--ledger` change the shared layer. `--ledger` is valid only for `create.*` on a ledger and targets its `local/config.toml`; it is an error for a single file or another key. Thus `config unset --ledger create.default_due` reveals the shared value, while `config set --ledger create.templates.TASK ""` deliberately masks a shared template. Other keys, such as `tui.editor`, `tui.keys.*`, or `backup.mirrors`, are edited in the file itself; individual `tui.keys.*` overrides are not supported by this command. A `sync.*` key on a single file is an error. The ledger is chosen as for any other command, so `rs-tickets --store work config set sync.auto false` changes the ledger `work`.
+Every command prints the key, its value, and the file, for example `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`. For `create.*` and `transition.*`, `get` without `--ledger` returns the effective configured value and the file that supplied it; when neither layer contains the key, it remains `(not set)` (`null` in JSON, `rs-tickets.config/v1`) even though a built-in default applies. `set` and `unset` without `--ledger` change the shared layer. `--ledger` is valid only for `create.*` and `transition.*` on a ledger and targets its `local/config.toml`; it is an error for a single file or another key. Thus `config unset --ledger create.default_due` reveals the shared value, while `config set --ledger create.templates.TASK ""` deliberately masks a shared template. Other keys, such as `tui.editor`, `tui.keys.*`, or `backup.mirrors`, are edited in the file itself; individual `tui.keys.*` overrides are not supported by this command. A `sync.*` key on a single file is an error. The ledger is chosen as for any other command, so `rs-tickets --store work config set sync.auto false` changes the ledger `work`.
 
 ### tui
 
@@ -146,11 +151,30 @@ Each value under `[tui.keys]` overrides one preset key. It must be exactly one p
 
 ### create
 
-`default_start` is relative to the local date on which the create dialog opens. `today` and `+0d` mean that date; `+Nd` means N calendar days later, where N is a whole number of 0 or more; `none` leaves Start empty. `default_due` accepts `+Nd` or `none` and is relative to Start. Its `+7d` default is exactly seven days after Start.
+`default_start` is relative to the local date on which the create dialog opens. `today` and `+0d` mean that date; `+Nd` means N calendar days later, where N is a whole number of 0 or more; `none` leaves Start empty. `default_due` accepts `+Nd` or `none` and is relative to Start; when Start is empty, it is relative to the date on which the dialog opens. Its `+7d` default is exactly seven days after that date. While Due is untouched, entering a Start recalculates it from Start.
 
 In a ledger, `default_start`, `default_due`, and every template type resolve independently from the ledger's `local/config.toml`, the shared data-directory `config.toml`, and finally the built-in default. Missing keys inherit; `none` and an empty local template are explicit values that stop inheritance. Saving another setting does not copy effective values between layers, and unchanged template strings retain their TOML representation.
 
 Each key under `[create.templates]` is an issue type and its value is the initial Markdown description. Type matching is case-insensitive, and quoted TOML keys can contain spaces or Japanese text. While the description is unedited, changing Type replaces it with that type's template. These defaults and templates apply only to `:create` / `:new` in the TUI. The CLI `create`, `import`, and `recur` commands do not use them and continue to report omitted required fields.
+
+### transition
+
+With `set_start_date = true`, moving an issue from a status of category `new` or `done` to one of category `indeterminate` (in progress) sets its start date to the local date of the move:
+
+- An issue without a start date gets today's date.
+- A start date planned in advance is replaced by today's date when the issue leaves a `new` status and has never been in an `indeterminate` status.
+- Otherwise the start date stays: moves between `indeterminate` statuses, reopening a `done` issue that has a start date, and resuming an issue that was moved back to `new`.
+
+If today is after the due date, the issue still moves, but its start date stays as it was and a warning is shown: on standard error by the CLI, in the status line by the TUI. A due date of today is not in the past.
+
+Whether an issue has been in progress is read from the status history in the local database, using the categories the project's statuses have now. A status that has been removed from the project is not counted, and neither is history recorded before the move to a ledger on machines that do not have it (see [Synchronization](sync.md)).
+
+The setting applies to `rs-tickets transition` and to every status change in the TUI. It is read when the move is written; synchronization carries the resulting date, so the setting of another machine does not matter. The value resolves from the ledger's `local/config.toml`, then the shared `config.toml`, then `false`. To turn it on for every ledger but `work`:
+
+```sh
+rs-tickets config set transition.set_start_date true
+rs-tickets --store work config set --ledger transition.set_start_date false
+```
 
 ### Editor
 
