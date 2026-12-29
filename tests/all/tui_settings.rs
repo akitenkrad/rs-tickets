@@ -376,14 +376,15 @@ fn settings_descriptions_and_help_explain_layering_at_eighty_by_twenty_four_in_b
             Lang::En => {
                 assert!(help.contains("Saving an empty field"), "{help}");
                 assert!(help.contains("config set --ledger create.templates.<TYPE> \"\""), "{help}");
-                assert!(help.contains(":reload"), "{help}");
             }
             Lang::Ja => {
                 assert!(help.contains("none は明示的な日付なし"), "{help}");
                 assert!(help.contains("config set --ledger create.templates.<TYPE> \"\""), "{help}");
-                assert!(help.contains(":reload"), "{help}");
             }
         }
+        app.handle_key(Key::Tab).unwrap();
+        let commands = render_size(&app, 80, 24);
+        assert!(commands.contains(":reload"), "{commands}");
     }
 }
 

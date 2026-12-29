@@ -143,7 +143,7 @@ rs-tickets config set --ledger <CREATE-OR-TRANSITION-KEY> <VALUE>
 
 `default_jql` は TUI が最初に使う検索条件です．優先順は，`tui --jql`，`default_jql`，`project = <最初のプロジェクト> AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC` の順です．[検索言語](query.ja.md)を参照してください．
 
-`footer` はキー案内の段階を保存します．設定が無い場合や値が不明な場合は `compact` を使い，不明な値は TUI の状態行で知らせます．`F` を押すか，設定画面の «キー案内» を変えるか，`config set tui.footer VALUE` を実行すると，共通の設定ファイルへすぐ書きます．
+`footer` はキー案内の段階を保存します．`full` では，画面固有の分類ごとに1行を使い，最後に共通キーを1行で表示します．端末の高さが20行未満なら，画面固有の分類を1行にまとめます．設定が無い場合や値が不明な場合は `compact` を使い，不明な値は TUI の状態行で知らせます．`F` を押すか，設定画面の «キー案内» を変えるか，`config set tui.footer VALUE` を実行すると，共通の設定ファイルへすぐ書きます．
 
 `layout` は文字キーのプリセットを選びます．`qwerty` は上 / 下 / 左 / 右に `k` / `j` / `h` / `l` を使います．`dvorak` は同じ物理位置にある `t` / `h` / `d` / `n` を使います．ステータス遷移のショートカットは，どちらのプリセットでも `s` です．矢印キーは配列にかかわらず使えます．`rs-tickets config set tui.layout dvorak` で切り替え，TUI を開き直すと反映されます．意味の変わるキーは[キーボード配列](tui.ja.md#キーボード配列)にまとめてあります．
 

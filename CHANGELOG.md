@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Give each group in the full TUI key guide its own left-aligned row and match
+  the space after the app name to the spacing between screen tabs.
+
+- Split TUI help into scrollable Keys and Commands pages and group TUI and CLI
+  commands by purpose.
+
 - With `create.default_start = "none"`, the TUI create dialog fills Due from
   `create.default_due` counted from today instead of leaving it empty. Due
   still follows Start once a Start is entered.

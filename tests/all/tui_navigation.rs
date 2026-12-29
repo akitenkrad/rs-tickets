@@ -604,13 +604,17 @@ fn help_shows_the_keys_of_the_current_screen_movement_and_the_shared_keys() {
         let list = render(&app, 120, 50);
         assert!(!list.contains("+/-"), "{list}");
         assert!(list.contains("Ctrl+d/u"), "{list}");
-        assert!(list.contains(":view save"), "{list}");
         assert!(list.contains("Shift+Tab"), "{list}");
+        press(&mut app, &[Key::Tab]);
+        let list_commands = render(&app, 120, 50);
+        assert!(list_commands.contains(":view save"), "{list_commands}");
         press(&mut app, &[Key::Esc, Key::Char('4'), Key::Char('?')]);
         let wbs = render(&app, 120, 50);
         assert!(wbs.contains("+/-"), "{wbs}");
         assert!(wbs.contains("Ctrl+d/u"), "{wbs}");
-        assert!(!wbs.contains(":view save"), "{wbs}");
+        press(&mut app, &[Key::Tab]);
+        let wbs_commands = render(&app, 120, 50);
+        assert!(!wbs_commands.contains(":view save"), "{wbs_commands}");
         let (movement, shared) = match lang {
             Lang::En => ("Movement", "General"),
             Lang::Ja => ("移動（全画面）", "共通"),
@@ -633,13 +637,13 @@ fn the_shared_keys_have_a_line_of_their_own_at_80_and_110_columns() {
                 for key in [" Tab ", " : ", " ? ", " q "] {
                     assert!(shared.contains(key), "{key:?} missing at {width}:\n{screen}");
                 }
-                let screen_rows = lines[lines.len() - 3..lines.len() - 1].join("\n");
+                let screen_rows = lines[lines.len() - 4..lines.len() - 1].join("\n");
                 assert!(!screen_rows.contains(" Tab "), "{screen_rows}");
             }
             // The WBS keeps its own `v` in the rows of the screen's keys.
             let screen = render(&app, width, 28);
             let lines = screen.lines().collect::<Vec<_>>();
-            let screen_rows = lines[lines.len() - 3..lines.len() - 1].join("\n");
+            let screen_rows = lines[lines.len() - 4..lines.len() - 1].join("\n");
             assert!(screen_rows.contains(" v "), "`v` missing at {width}:\n{screen}");
         }
     }

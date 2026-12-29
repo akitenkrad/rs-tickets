@@ -1118,7 +1118,7 @@ fn wbs_footer_and_help_describe_fold_keys_in_both_languages() {
         super::support::show_full_footer(&mut app);
         app.handle_key(Key::Char('4')).unwrap();
         let screen = render_at(&app, 110, 28);
-        assert!(screen.lines().rev().take(3).any(|line| line.contains(footer)), "{screen}");
+        assert!(screen.lines().rev().take(4).any(|line| line.contains(footer)), "{screen}");
         app.handle_key(Key::Char('?')).unwrap();
         let help = render(&app);
         assert!(help.contains(space), "{help}");

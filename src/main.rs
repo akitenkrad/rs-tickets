@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::io::{self, Write as _};
 use std::process::ExitCode;
 
-use clap::Parser as _;
+use clap::FromArgMatches as _;
 use clap::error::ErrorKind;
 use rs_tickets::cli::{Cli, Command, ImportCommand, StoreCommand, SyncCommand};
 use rs_tickets::commands;
@@ -12,7 +12,10 @@ use rs_tickets::output;
 use rs_tickets::store::{LedgerNames, Store, git_sync, ledger, selection};
 
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let cli = match Cli::command_with_help()
+        .try_get_matches()
+        .and_then(|mut matches| Cli::from_arg_matches_mut(&mut matches))
+    {
         Ok(cli) => cli,
         Err(error) => return handle_parse_error(error),
     };
@@ -36,6 +39,11 @@ fn handle_parse_error(error: clap::Error) -> ExitCode {
                 ExitCode::from(3)
             }
         };
+    }
+
+    if error.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand && std::env::args_os().len() == 1 {
+        let _ = io::stderr().write_all(b"invalid input: ").and_then(|()| error.print());
+        return ExitCode::from(1);
     }
 
     let (json, lang) = requested_output();

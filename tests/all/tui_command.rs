@@ -326,9 +326,12 @@ fn footer_has_only_the_command_key_and_help_has_keys_and_commands_in_both_langua
 
         app.handle_key(Key::Char('?')).unwrap();
         let help = render(&app);
-        assert!(help.contains(keys_heading), "{help}");
+        assert!(help.contains(&format!("[{keys_heading}]")), "{help}");
         assert!(help.contains(commands_heading), "{help}");
-        assert!(help.contains("transition"), "{help}");
+        app.handle_key(Key::Tab).unwrap();
+        let commands = render(&app);
+        assert!(commands.contains(&format!("[{commands_heading}]")), "{commands}");
+        assert!(commands.contains("transition"), "{commands}");
     }
 }
 

@@ -48,11 +48,11 @@ Leaving the detail view with a number or `Tab` does not come back to it. In ever
 
 **Tab row.** The top line always shows the six screens, with the current one in bold and underlined (Issues while the details are open). At its right are the issue count and, in a [ledger](#ledgers), the ledger shown (`All ledgers` in the view of every ledger); a single file shows no name. On a narrow terminal the `Tab switch` hint goes first, then the count, then the program name and some of the room between the tabs; the ledger name stays as long as anything on the right does.
 
-**Footer.** The key guide contains keys only. The default, `compact`, uses one line for the main keys of the current screen and the shared keys. `full` uses a grouped two-line screen guide and a separate shared-key line. `hidden` leaves only the status line, with a dim `? :` reminder. Change the level with `:set footer` or on the Settings screen; it is saved as `[tui] footer`. Commands are listed only in help. Movement and status entries show the keys resolved from `[tui] layout` and `[tui.keys]`, not fixed QWERTY letters.
+**Footer.** The key guide contains keys only. The default, `compact`, uses one line for the main keys of the current screen and the shared keys. `full` shows one left-aligned row per group and a final row for shared keys. If a row runs out of width, an ellipsis marks the omitted key pairs. Below 20 terminal rows, the screen-specific keys share one row. `hidden` leaves only the status line, with a dim `? :` reminder. Change the level with `:set footer` or on the Settings screen; it is saved as `[tui] footer`. Commands are listed only in help. Movement and status entries show the keys resolved from `[tui] layout` and `[tui.keys]`, not fixed QWERTY letters.
 
 **Errors.** When a key fails, or the periodic refresh does, the error is shown in the status line and the TUI stays open. The next key clears it.
 
-**Help (`?` or `:help`).** Has two sections: the keys of the current screen, followed by the commands available there. `:help <command>` opens the description of one command. Like the footer, key help shows the configured movement and transition letters.
+**Help.** `?` opens Keys and `:help` opens Commands. Switch pages with `Tab` / `Shift+Tab`, `←` / `→`, or your configured left and right keys. Commands are grouped by purpose and limited to the current screen. When the text overflows, scroll one row with `↑` / `↓` or your configured up and down keys, half a page with `Ctrl+d` / `Ctrl+u`, and to the top or bottom with `g` / `G`. The bottom line shows your scroll position. `:help <command>` opens help for one command. Close help with `Esc` or `q`.
 
 ### Movement
 
@@ -102,23 +102,51 @@ Press `:` to open the command line at the bottom. `Enter` executes, `Esc` cancel
 
 Without an argument, a command opens the existing dialog. With an argument, it applies immediately. An issue command targets the selected row; on Planning, marked rows take precedence and the command applies to all of them. Results, invalid commands with a nearby suggestion, and commands unavailable on the current screen appear in the status line.
 
+### Issue
+
 | Command | Alias | Action |
 |---|---|---|
 | `:create [type] [summary]` | `:new` | Open issue creation, optionally prefilling type and summary |
 | `:duplicate [summary]` | `:dup` | Open issue duplication, optionally prefilling a replacement summary |
+| `:edit` / `:comment` | — | Edit the description or add a comment |
+| `:open` | — | Open a linked note |
+| `:goto <issue-key>` | `:g` | Open an issue's details |
+
+### Fields
+
+| Command | Alias | Action |
+|---|---|---|
 | `:transition <status>` | `:st` | Change status |
 | `:priority <name\|none>` | `:pri` | Change or clear priority |
 | `:due <date\|none>` / `:start <date\|none>` / `:dates` | — | Change or open date fields |
 | `:prop` / `:points <number\|none>` | — | Open properties or change planning points |
-| `:edit` / `:comment` | — | Edit the description or add a comment |
+
+### Sprint
+
+| Command | Alias | Action |
+|---|---|---|
 | `:sprint add [number]` / `:sprint move` / `:backlog` | — | Move issues between a sprint and the backlog |
 | `:sprint new` / `:sprint edit` / `:sprint start` / `:sprint complete` / `:sprint delete` | — | Operate on the selected sprint; delete still asks for confirmation |
+
+### View
+
+| Command | Alias | Action |
+|---|---|---|
+| `:filter` / `:sort` / `:view [name]` / `:view save [name]` | — | Change or save display conditions |
+
+### Ledger
+
+| Command | Alias | Action |
+|---|---|---|
 | `:store <name>` / `:store all` | — | Switch ledger or toggle the every-ledger view |
 | `:inbox` | — | Import the inbox of every ledger shown and sync in the background |
-| `:filter` / `:sort` / `:view [name]` / `:view save [name]` | — | Change or save display conditions |
-| `:goto <issue-key>` | `:g` | Open an issue's details |
-| `:set footer` / `:set <item> <value>` | — | Change footer or another Settings item |
-| `:open` / `:reload` | — | Open a note or reload data |
+
+### General
+
+| Command | Alias | Action |
+|---|---|---|
+| `:set <item> <value>` / `:set footer` | — | Change a Settings item or open the footer settings |
+| `:reload` | — | Reload data |
 | `:help [command]` | `:h` | Open help |
 | `:q` | `:quit` | Quit |
 

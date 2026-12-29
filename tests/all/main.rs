@@ -78,6 +78,7 @@ mod tui_create;
 mod tui_detail;
 mod tui_duplicate;
 mod tui_footer;
+mod tui_help;
 mod tui_layout;
 mod tui_list;
 mod tui_navigation;

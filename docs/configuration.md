@@ -143,7 +143,7 @@ Every command prints the key, its value, and the file, for example `snapshot.pat
 
 `default_jql` is the query the TUI starts with. The order is: `tui --jql`, then `default_jql`, then `project = <first project> AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC`. See [Query language](query.md).
 
-`footer` stores the key-guide level. A missing or unknown value uses `compact`; the TUI reports an unknown value in its status line. Pressing `F`, changing Key guide on the Settings screen, or `config set tui.footer VALUE` writes the shared configuration immediately.
+`footer` stores the key-guide level. In `full`, each screen-specific group and the shared keys get their own row. Below 20 terminal rows, the screen-specific groups share one row. A missing or unknown value uses `compact`; the TUI reports an unknown value in its status line. Pressing `F`, changing Key guide on the Settings screen, or `config set tui.footer VALUE` writes the shared configuration immediately.
 
 `layout` selects the letter-key preset. `qwerty` uses `k` / `j` / `h` / `l` for up / down / left / right. `dvorak` uses the letters on the same physical keys: `t` / `h` / `d` / `n`. The transition shortcut is `s` in both presets. Arrow keys remain available with either layout. Switch with `rs-tickets config set tui.layout dvorak` and reopen the TUI. The keys whose meaning changes are listed in [Keyboard layouts](tui.md#keyboard-layouts).
 

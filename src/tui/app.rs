@@ -574,10 +574,89 @@ impl CreateField {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HelpPage {
+    Keys,
+    Commands,
+    Command(CommandId),
+}
+
+#[derive(Default)]
+pub(crate) struct HelpScroll {
+    offset: Cell<usize>,
+    max_offset: Cell<usize>,
+    rows: Cell<usize>,
+}
+
+impl HelpScroll {
+    pub(crate) fn set_viewport(&self, total: usize, rows: usize) -> usize {
+        let max_offset = total.saturating_sub(rows);
+        let offset = self.offset.get().min(max_offset);
+        self.max_offset.set(max_offset);
+        self.rows.set(rows);
+        self.offset.set(offset);
+        offset
+    }
+
+    fn move_by(&self, step: isize) {
+        let max = self.max_offset.get();
+        self.offset.set(match step {
+            isize::MIN => 0,
+            isize::MAX => max,
+            step => self.offset.get().saturating_add_signed(step).min(max),
+        });
+    }
+}
+
+pub(crate) struct HelpDialog {
+    pub(crate) page: HelpPage,
+    keys_scroll: HelpScroll,
+    commands_scroll: HelpScroll,
+}
+
+impl HelpDialog {
+    fn new(page: HelpPage) -> Self {
+        Self {
+            page,
+            keys_scroll: HelpScroll::default(),
+            commands_scroll: HelpScroll::default(),
+        }
+    }
+
+    pub(crate) fn scroll(&self) -> &HelpScroll {
+        match self.page {
+            HelpPage::Keys => &self.keys_scroll,
+            HelpPage::Commands | HelpPage::Command(_) => &self.commands_scroll,
+        }
+    }
+
+    fn handle_key(&mut self, key: Key, keymap: config::TuiKeyMap) -> bool {
+        if key == Key::Char('q') {
+            return false;
+        }
+        if matches!(self.page, HelpPage::Keys | HelpPage::Commands)
+            && (matches!(key, Key::Tab | Key::BackTab)
+                || is_direction_key(key, Key::Left, keymap.left)
+                || is_direction_key(key, Key::Right, keymap.right))
+        {
+            self.page = if self.page == HelpPage::Keys {
+                HelpPage::Commands
+            } else {
+                HelpPage::Keys
+            };
+        } else {
+            let scroll = self.scroll();
+            let half_page = (scroll.rows.get() / 2).max(1) as isize;
+            if let Some(step) = movement(key, keymap, half_page) {
+                scroll.move_by(step);
+            }
+        }
+        true
+    }
+}
+
 pub(crate) enum Modal {
-    Help {
-        command: Option<CommandId>,
-    },
+    Help(HelpDialog),
     /// The ledgers to show, and (`None`) every ledger at once.
     LedgerChoice {
         options: Vec<Option<String>>,
@@ -1453,17 +1532,7 @@ impl App {
     /// Ctrl+d/Ctrl+u half a
     /// page, g/G the first and the last row (`isize::MIN` / `isize::MAX`).
     fn movement(&self, key: Key) -> Option<isize> {
-        match key {
-            Key::Up => Some(-1),
-            Key::Down => Some(1),
-            Key::Char(character) if character == self.keymap.up => Some(-1),
-            Key::Char(character) if character == self.keymap.down => Some(1),
-            Key::Ctrl('d') => Some(self.half_page()),
-            Key::Ctrl('u') => Some(-self.half_page()),
-            Key::Char('g') => Some(isize::MIN),
-            Key::Char('G') => Some(isize::MAX),
-            _ => None,
-        }
+        movement(key, self.keymap, self.half_page())
     }
 
     pub(crate) fn rows(&self) -> &[Row] {
@@ -2098,7 +2167,7 @@ impl App {
                             .id,
                     )
                 };
-                self.modal = Some(Modal::Help { command });
+                self.modal = Some(Modal::Help(HelpDialog::new(command.map_or(HelpPage::Commands, HelpPage::Command))));
                 Ok(())
             }
             CommandId::Quit => {
@@ -2328,7 +2397,7 @@ impl App {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
+            Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             Key::Char('q') => self.quit = true,
             _ => {}
         }
@@ -2361,7 +2430,7 @@ impl App {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
+            Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             _ => {}
         }
         Ok(())
@@ -2395,7 +2464,7 @@ impl App {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
+            Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             Key::Char('q') => self.quit = true,
             _ => {}
         }
@@ -2452,7 +2521,7 @@ impl App {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
+            Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             Key::Char('q') => self.quit = true,
             _ => {}
         }
@@ -2506,7 +2575,7 @@ impl App {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
+            Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             Key::Char('q') => self.quit = true,
             _ => {}
         }
@@ -2582,7 +2651,7 @@ impl App {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
+            Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             Key::Char('q') => self.quit = true,
             _ => {}
         }
@@ -2757,7 +2826,7 @@ impl App {
                 self.reload()?;
                 self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
             }
-            Key::Char('?') => self.modal = Some(Modal::Help { command: None }),
+            Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             Key::Char('q') => self.quit = true,
             _ => {}
         }
@@ -2786,7 +2855,7 @@ impl App {
             return Ok(());
         }
         let keep = match &mut modal {
-            Modal::Help { .. } => key != Key::Char('q'),
+            Modal::Help(dialog) => dialog.handle_key(key, self.keymap),
             Modal::LedgerChoice { options, selected } => match key {
                 key if is_direction_key(key, Key::Up, up_key) => {
                     *selected = selected.saturating_sub(1);
@@ -6567,6 +6636,20 @@ fn add_calendar_days(day: Date, days: isize) -> Date {
     crate::time::saturating_add_days(day, days)
 }
 
+fn movement(key: Key, keymap: config::TuiKeyMap, half_page: isize) -> Option<isize> {
+    match key {
+        Key::Up => Some(-1),
+        Key::Down => Some(1),
+        Key::Char(character) if character == keymap.up => Some(-1),
+        Key::Char(character) if character == keymap.down => Some(1),
+        Key::Ctrl('d') => Some(half_page),
+        Key::Ctrl('u') => Some(-half_page),
+        Key::Char('g') => Some(isize::MIN),
+        Key::Char('G') => Some(isize::MAX),
+        _ => None,
+    }
+}
+
 fn is_direction_key(key: Key, arrow: Key, configured: char) -> bool {
     key == arrow || key == Key::Char(configured)
 }
@@ -6717,7 +6800,7 @@ fn one_argument(arguments: &[String], lang: Lang) -> AppResult<String> {
     Ok(value.clone())
 }
 
-fn command_screen(screen: Screen) -> command::CommandScreen {
+pub(crate) fn command_screen(screen: Screen) -> command::CommandScreen {
     match screen {
         Screen::List => command::CommandScreen::List,
         Screen::Detail => command::CommandScreen::Detail,

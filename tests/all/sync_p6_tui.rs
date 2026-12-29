@@ -492,7 +492,9 @@ fn ledger_keys_do_nothing_but_say_so_for_a_single_file() {
     assert!(launches.borrow().is_empty());
     assert_eq!(app.status_message(), Some("invalid input: this command does not take arguments"));
 
-    app.handle_key(Key::Char('?')).unwrap();
+    super::support::tui_command(&mut app, "help");
+    let _ = screen(&app, 110, 32);
+    app.handle_key(Key::Char('G')).unwrap();
     let help = screen(&app, 110, 32);
     assert!(help.contains(":store <name>") && help.contains(":store all"), "{help}");
 }

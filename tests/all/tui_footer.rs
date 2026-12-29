@@ -302,9 +302,11 @@ fn tui_footer_help_always_shows_commands_in_both_languages() {
     for (lang, expected) in [(Lang::En, "Commands"), (Lang::Ja, "コマンド")] {
         let mut app = open(&db, lang);
         app.handle_key(Key::Char('?')).unwrap();
+        app.handle_key(Key::Tab).unwrap();
+        let _ = render(&app, 110, 30);
+        app.handle_key(Key::Char('G')).unwrap();
         let help = render(&app, 110, 30);
-        assert_in_order(&help, &[expected]);
-        assert!(help.contains(":set footer"), "{help}");
+        assert_in_order(&help, &[&format!("[{expected}]"), ":set footer"]);
     }
 }
 
@@ -353,7 +355,7 @@ fn tui_footer_calendar_lanes_follow_full_compact_and_hidden_content_heights() {
     let compact = render(&app, 110, 30).matches("MYTASK-").count();
     set_footer(&mut app, 2);
     let hidden = render(&app, 110, 30).matches("MYTASK-").count();
-    assert_eq!((full, compact, hidden), (23, 25, 26));
+    assert_eq!((full, compact, hidden), (22, 25, 26));
 }
 
 #[test]

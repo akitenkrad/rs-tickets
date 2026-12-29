@@ -50,9 +50,41 @@ pub enum CommandScreen {
     Settings,
 }
 
+/// Command groups in help display order. The index stored in each variant is the order within that group.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum CommandGroup {
+    Issue(u8),
+    Fields(u8),
+    Sprint(u8),
+    View(u8),
+    Ledger(u8),
+    General(u8),
+}
+
+impl CommandGroup {
+    pub(crate) fn heading(self, lang: crate::i18n::Lang) -> &'static str {
+        use crate::i18n::Lang::{En, Ja};
+        match (self, lang) {
+            (Self::Issue(_), En) => "Issue",
+            (Self::Issue(_), Ja) => "課題",
+            (Self::Fields(_), En) => "Fields",
+            (Self::Fields(_), Ja) => "状態と属性",
+            (Self::Sprint(_), En) => "Sprint",
+            (Self::Sprint(_), Ja) => "スプリント",
+            (Self::View(_), En) => "View",
+            (Self::View(_), Ja) => "表示",
+            (Self::Ledger(_), En) => "Ledger",
+            (Self::Ledger(_), Ja) => "台帳",
+            (Self::General(_), En) => "General",
+            (Self::General(_), Ja) => "全般",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CommandSpec {
     pub id: CommandId,
+    pub group: CommandGroup,
     pub name: &'static str,
     pub aliases: &'static [&'static str],
     pub usage: &'static str,
@@ -71,6 +103,7 @@ const SPRINTS: &[CommandScreen] = &[Sprint, Planning];
 pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Create,
+        group: CommandGroup::Issue(1),
         name: "create",
         aliases: &["new"],
         usage: "create [type] [summary]",
@@ -78,6 +111,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Duplicate,
+        group: CommandGroup::Issue(2),
         name: "duplicate",
         aliases: &["dup"],
         usage: "duplicate [summary]",
@@ -85,6 +119,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Transition,
+        group: CommandGroup::Fields(1),
         name: "transition",
         aliases: &["st"],
         usage: "transition <status>",
@@ -92,6 +127,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Priority,
+        group: CommandGroup::Fields(2),
         name: "priority",
         aliases: &["pri"],
         usage: "priority <name|none>",
@@ -99,6 +135,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Due,
+        group: CommandGroup::Fields(3),
         name: "due",
         aliases: &[],
         usage: "due <date|none>",
@@ -106,6 +143,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Start,
+        group: CommandGroup::Fields(4),
         name: "start",
         aliases: &[],
         usage: "start <date|none>",
@@ -113,6 +151,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Dates,
+        group: CommandGroup::Fields(5),
         name: "dates",
         aliases: &[],
         usage: "dates",
@@ -120,6 +159,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Prop,
+        group: CommandGroup::Fields(6),
         name: "prop",
         aliases: &[],
         usage: "prop",
@@ -127,6 +167,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Points,
+        group: CommandGroup::Fields(7),
         name: "points",
         aliases: &[],
         usage: "points <number|none>",
@@ -134,6 +175,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Edit,
+        group: CommandGroup::Issue(3),
         name: "edit",
         aliases: &[],
         usage: "edit",
@@ -141,6 +183,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Comment,
+        group: CommandGroup::Issue(4),
         name: "comment",
         aliases: &[],
         usage: "comment",
@@ -148,6 +191,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::SprintAdd,
+        group: CommandGroup::Sprint(1),
         name: "sprint add",
         aliases: &[],
         usage: "sprint add [number]",
@@ -155,6 +199,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::SprintMove,
+        group: CommandGroup::Sprint(2),
         name: "sprint move",
         aliases: &[],
         usage: "sprint move",
@@ -162,6 +207,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Backlog,
+        group: CommandGroup::Sprint(3),
         name: "backlog",
         aliases: &[],
         usage: "backlog",
@@ -169,6 +215,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::SprintNew,
+        group: CommandGroup::Sprint(4),
         name: "sprint new",
         aliases: &[],
         usage: "sprint new",
@@ -176,6 +223,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::SprintEdit,
+        group: CommandGroup::Sprint(5),
         name: "sprint edit",
         aliases: &[],
         usage: "sprint edit",
@@ -183,6 +231,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::SprintStart,
+        group: CommandGroup::Sprint(6),
         name: "sprint start",
         aliases: &[],
         usage: "sprint start",
@@ -190,6 +239,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::SprintComplete,
+        group: CommandGroup::Sprint(7),
         name: "sprint complete",
         aliases: &[],
         usage: "sprint complete",
@@ -197,6 +247,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::SprintDelete,
+        group: CommandGroup::Sprint(8),
         name: "sprint delete",
         aliases: &[],
         usage: "sprint delete",
@@ -204,6 +255,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Store,
+        group: CommandGroup::Ledger(1),
         name: "store",
         aliases: &[],
         usage: "store <name>",
@@ -211,6 +263,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::StoreAll,
+        group: CommandGroup::Ledger(2),
         name: "store all",
         aliases: &[],
         usage: "store all",
@@ -218,6 +271,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Inbox,
+        group: CommandGroup::Ledger(3),
         name: "inbox",
         aliases: &[],
         usage: "inbox",
@@ -225,6 +279,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Filter,
+        group: CommandGroup::View(1),
         name: "filter",
         aliases: &[],
         usage: "filter",
@@ -232,6 +287,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Sort,
+        group: CommandGroup::View(2),
         name: "sort",
         aliases: &[],
         usage: "sort",
@@ -239,6 +295,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::View,
+        group: CommandGroup::View(3),
         name: "view",
         aliases: &[],
         usage: "view [name]",
@@ -246,6 +303,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::ViewSave,
+        group: CommandGroup::View(4),
         name: "view save",
         aliases: &[],
         usage: "view save [name]",
@@ -253,6 +311,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Goto,
+        group: CommandGroup::Issue(6),
         name: "goto",
         aliases: &["g"],
         usage: "goto <issue-key>",
@@ -260,6 +319,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::SetFooter,
+        group: CommandGroup::General(2),
         name: "set footer",
         aliases: &[],
         usage: "set footer",
@@ -267,6 +327,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Set,
+        group: CommandGroup::General(1),
         name: "set",
         aliases: &[],
         usage: "set <item> <value>",
@@ -274,6 +335,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Open,
+        group: CommandGroup::Issue(5),
         name: "open",
         aliases: &[],
         usage: "open",
@@ -281,6 +343,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Reload,
+        group: CommandGroup::General(3),
         name: "reload",
         aliases: &[],
         usage: "reload",
@@ -288,6 +351,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Help,
+        group: CommandGroup::General(4),
         name: "help",
         aliases: &["h"],
         usage: "help [command]",
@@ -295,6 +359,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Quit,
+        group: CommandGroup::General(5),
         name: "q",
         aliases: &["quit"],
         usage: "q",

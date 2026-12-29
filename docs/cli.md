@@ -2,7 +2,7 @@
 
 # Command reference
 
-This page describes every command listed by `rs-tickets --help`. Output schemas for `--json` are defined in the [JSON output contract](json.md) and are not repeated here. Queries passed to `--jql` use the language described in [Query language](query.md).
+This page describes every command listed by `rs-tickets --help`. Top-level help groups commands by purpose and lists `help` last. Output schemas for `--json` are defined in the [JSON output contract](json.md) and are not repeated here. Queries passed to `--jql` use the language described in [Query language](query.md).
 
 The examples use a project with the key `DEMO`. They omit `--db` and `--store`, so they act on the default database or ledger; add `--db PATH` to work on another file, or `--store NAME` to work in another [ledger](sync.md).
 

@@ -292,11 +292,18 @@ fn list_and_detail_help_moves_sprint_writes_to_commands() {
     let list = render(&app, 160, 28);
     assert!(!list.contains("m  sprint") && list.contains("b  Backlog"), "{list}");
     app.handle_key(Key::Char('?')).unwrap();
-    let help = render(&app, 160, 32);
-    assert!(help.contains(":sprint move") && help.contains("b Backlog"), "{help}");
+    let keys = render(&app, 160, 32);
+    assert!(keys.contains("b Backlog"), "{keys}");
+    app.handle_key(Key::Tab).unwrap();
+    let commands = render(&app, 160, 32);
+    assert!(commands.contains(":sprint move"), "{commands}");
+
     app.handle_key(Key::Esc).unwrap();
     app.handle_key(Key::Enter).unwrap();
     app.handle_key(Key::Char('?')).unwrap();
-    let detail = render(&app, 160, 32);
-    assert!(detail.contains(":sprint move") && !detail.contains("m sprint"), "{detail}");
+    let keys = render(&app, 160, 32);
+    assert!(!keys.contains("m sprint"), "{keys}");
+    app.handle_key(Key::Tab).unwrap();
+    let commands = render(&app, 160, 32);
+    assert!(commands.contains(":sprint move"), "{commands}");
 }

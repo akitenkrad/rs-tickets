@@ -526,6 +526,7 @@ fn property_footer_and_help_are_localized_in_english_and_japanese() {
         let detail = render_at_width(&fixture.app, 180);
         assert!(!detail.contains(" p "), "{detail}");
         fixture.app.handle_key(Key::Char('?')).unwrap();
+        fixture.app.handle_key(Key::Tab).unwrap();
         assert!(render(&fixture.app).contains(help));
     }
 }

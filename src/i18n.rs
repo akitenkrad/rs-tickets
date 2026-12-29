@@ -342,7 +342,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             tab_switch: "Tab switch",
             list_help: &[
                 ("Move", &[("↑↓/jk", "move"), ("Space", "fold"), ("→/l", "open"), ("←/h", "fold")]),
-                ("Issue", &[("O", "notes"), ("{transition}", "status")]),
+                ("Issue", &[("Enter", "details"), ("O", "notes"), ("{transition}", "status")]),
                 (
                     "View",
                     &[
@@ -500,22 +500,14 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             no_matches: "No matches",
             viewed_from_search: "Viewed from search",
             sprint_help: &[
-                ("Move", &[("↑↓/jk", "row"), ("[]", "sprint"), ("/", "search")]),
-                (
-                    "Issue",
-                    &[
-                        ("Enter", "details"),
-                        ("x", "completed"),
-                        ("o", "sort"),
-                        ("O", "notes"),
-                        ("{transition}", "status"),
-                    ],
-                ),
+                ("Move", &[("↑↓/jk", "row"), ("[]", "sprint")]),
+                ("Issue", &[("Enter", "details"), ("O", "notes"), ("{transition}", "status")]),
+                ("View", &[("/", "search"), ("o", "sort"), ("x", "completed")]),
             ],
             planning_help: &[
                 ("Move", &[("↑↓/jk", "row"), ("←→/hl", "table"), ("[]", "sprint")]),
-                ("Plan", &[("Space", "mark"), ("o", "sort"), ("/", "filter"), ("Esc", "clear filter")]),
                 ("Issue", &[("Enter", "details"), ("O", "notes"), ("{transition}", "status")]),
+                ("Plan", &[("Space", "mark"), ("o", "sort"), ("/", "filter"), ("Esc", "clear filter")]),
             ],
             planning_no_issues: "No issues. Use :sprint add in Backlog to add",
             planning_no_backlog_issues: "No issues",
@@ -525,43 +517,43 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             wbs_help: &[
                 (
                     "Move",
-                    &[
-                        ("↑↓/jk", "row"),
-                        ("Space", "fold"),
-                        ("Enter", "details"),
-                        ("←→/hl", "fold/open"),
-                        ("z/Z", "fold/open all"),
-                        ("{transition}", "status"),
-                    ],
+                    &[("↑↓/jk", "row"), ("←→/hl", "fold/open"), ("Space", "fold"), ("z/Z", "fold/open all")],
                 ),
-                ("Period", &[("[]", "7 days"), ("+/-", "zoom"), ("a", "all"), ("{today}", "today")]),
-                ("View", &[("v", "source")]),
+                ("Issue", &[("Enter", "details"), ("{transition}", "status")]),
+                (
+                    "View",
+                    &[("[]", "7 days"), ("+/-", "zoom"), ("a", "all"), ("{today}", "today"), ("v", "source")],
+                ),
             ],
             wbs_sprint_help: &[
                 (
                     "Move",
-                    &[
-                        ("↑↓/jk", "row"),
-                        ("Space", "fold"),
-                        ("Enter", "details"),
-                        ("←→/hl", "fold/open"),
-                        ("z/Z", "fold/open all"),
-                        ("{transition}", "status"),
-                    ],
+                    &[("↑↓/jk", "row"), ("←→/hl", "fold/open"), ("Space", "fold"), ("z/Z", "fold/open all")],
                 ),
-                ("Period", &[("[]", "7 days"), ("+/-", "zoom"), ("a", "all"), ("{today}", "today")]),
-                ("View", &[("v", "source"), ("x", "completed")]),
-            ],
-            calendar_help: &[
-                ("Move", &[("←→/hl", "day"), ("↑↓/jk", "week/row"), ("g/G", "first/last")]),
-                ("Period", &[("[]", "prev/next"), ("{today}", "today"), ("m", "month⇄week")]),
+                ("Issue", &[("Enter", "details"), ("{transition}", "status")]),
                 (
                     "View",
                     &[
+                        ("[]", "7 days"),
+                        ("+/-", "zoom"),
+                        ("a", "all"),
+                        ("{today}", "today"),
+                        ("v", "source"),
+                        ("x", "completed"),
+                    ],
+                ),
+            ],
+            calendar_help: &[
+                ("Move", &[("←→/hl", "day"), ("↑↓/jk", "week/row"), ("g/G", "first/last")]),
+                ("Issue", &[("Enter", "details"), ("{transition}", "status")]),
+                (
+                    "View",
+                    &[
+                        ("[]", "prev/next"),
+                        ("{today}", "today"),
+                        ("m", "month⇄week"),
                         ("v", "saved view"),
                         ("Esc", "clear view"),
-                        ("Enter", "details"),
-                        ("{transition}", "status"),
                     ],
                 ),
             ],
@@ -573,7 +565,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             calendar_issue_choice: "Issues on this date",
             calendar_issue_choice_hint: "↑↓/jk: select · g/G: first/last · Enter: details · Esc: close",
             calendar_weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
-            settings_help: &[("Move", &[("↑↓/jk", "move")]), ("Settings", &[("Enter/e", "change")]), ("", &[])],
+            settings_help: &[("Move", &[("↑↓/jk", "move")]), ("Settings", &[("Enter/e", "change")])],
             sprint_create: "Create sprint",
             sprint_edit: "Edit sprint",
             edit_hint: "Tab: field · Shift+Tab: previous · Enter: save · Esc: cancel",
@@ -633,7 +625,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             tab_switch: "Tab 切替",
             list_help: &[
                 ("移動", &[("↑↓/jk", "移動"), ("Space", "折畳"), ("→/l", "開く"), ("←/h", "畳む")]),
-                ("課題", &[("O", "ノート"), ("{transition}", "ステータス")]),
+                ("課題", &[("Enter", "詳細"), ("O", "ノート"), ("{transition}", "ステータス")]),
                 (
                     "表示",
                     &[
@@ -788,22 +780,14 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             no_matches: "該当なし",
             viewed_from_search: "検索から表示中",
             sprint_help: &[
-                ("移動", &[("↑↓/jk", "行"), ("[]", "スプリント"), ("/", "検索")]),
-                (
-                    "課題",
-                    &[
-                        ("Enter", "詳細"),
-                        ("x", "完了済み"),
-                        ("o", "並べ替え"),
-                        ("O", "ノート"),
-                        ("{transition}", "ステータス"),
-                    ],
-                ),
+                ("移動", &[("↑↓/jk", "行"), ("[]", "スプリント")]),
+                ("課題", &[("Enter", "詳細"), ("O", "ノート"), ("{transition}", "ステータス")]),
+                ("表示", &[("/", "検索"), ("o", "並べ替え"), ("x", "完了済み")]),
             ],
             planning_help: &[
                 ("移動", &[("↑↓/jk", "行"), ("←→/hl", "表"), ("[]", "スプリント")]),
-                ("計画", &[("Space", "印"), ("o", "並び"), ("/", "絞込"), ("Esc", "絞込を消す")]),
                 ("課題", &[("Enter", "詳細"), ("O", "ノート"), ("{transition}", "ステータス")]),
+                ("計画", &[("Space", "印"), ("o", "並び"), ("/", "絞込"), ("Esc", "絞込を消す")]),
             ],
             planning_no_issues: "課題がありません．Backlog で :sprint add を実行して追加",
             planning_no_backlog_issues: "課題がありません",
@@ -813,43 +797,49 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             wbs_help: &[
                 (
                     "移動",
+                    &[("↑↓/jk", "行"), ("←→/hl", "畳む/開く"), ("Space", "折畳"), ("z/Z", "全部畳む/開く")],
+                ),
+                ("課題", &[("Enter", "詳細"), ("{transition}", "ステータス")]),
+                (
+                    "表示",
                     &[
-                        ("↑↓/jk", "行"),
-                        ("Space", "折畳"),
-                        ("Enter", "詳細"),
-                        ("←→/hl", "畳む/開く"),
-                        ("z/Z", "全部畳む/開く"),
-                        ("{transition}", "ステータス"),
+                        ("[]", "7日移動"),
+                        ("+/-", "拡大縮小"),
+                        ("a", "全期間"),
+                        ("{today}", "今日"),
+                        ("v", "対象"),
                     ],
                 ),
-                ("期間", &[("[]", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("{today}", "今日")]),
-                ("表示", &[("v", "対象")]),
             ],
             wbs_sprint_help: &[
                 (
                     "移動",
-                    &[
-                        ("↑↓/jk", "行"),
-                        ("Space", "折畳"),
-                        ("Enter", "詳細"),
-                        ("←→/hl", "畳む/開く"),
-                        ("z/Z", "全部畳む/開く"),
-                        ("{transition}", "ステータス"),
-                    ],
+                    &[("↑↓/jk", "行"), ("←→/hl", "畳む/開く"), ("Space", "折畳"), ("z/Z", "全部畳む/開く")],
                 ),
-                ("期間", &[("[]", "7日移動"), ("+/-", "拡大縮小"), ("a", "全期間"), ("{today}", "今日")]),
-                ("表示", &[("v", "対象"), ("x", "完了済み")]),
-            ],
-            calendar_help: &[
-                ("移動", &[("←→/hl", "日"), ("↑↓/jk", "週/行"), ("g/G", "先頭/末尾")]),
-                ("期間", &[("[]", "前/次"), ("{today}", "今日"), ("m", "月⇄週")]),
+                ("課題", &[("Enter", "詳細"), ("{transition}", "ステータス")]),
                 (
                     "表示",
                     &[
+                        ("[]", "7日移動"),
+                        ("+/-", "拡大縮小"),
+                        ("a", "全期間"),
+                        ("{today}", "今日"),
+                        ("v", "対象"),
+                        ("x", "完了済み"),
+                    ],
+                ),
+            ],
+            calendar_help: &[
+                ("移動", &[("←→/hl", "日"), ("↑↓/jk", "週/行"), ("g/G", "先頭/末尾")]),
+                ("課題", &[("Enter", "詳細"), ("{transition}", "ステータス")]),
+                (
+                    "表示",
+                    &[
+                        ("[]", "前/次"),
+                        ("{today}", "今日"),
+                        ("m", "月⇄週"),
                         ("v", "保存ビュー"),
                         ("Esc", "ビュー解除"),
-                        ("Enter", "詳細"),
-                        ("{transition}", "ステータス"),
                     ],
                 ),
             ],
@@ -861,7 +851,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             calendar_issue_choice: "この日の課題",
             calendar_issue_choice_hint: "↑↓/jk: 選択 · g/G: 先頭/末尾 · Enter: 詳細 · Esc: 閉じる",
             calendar_weekdays: ["月", "火", "水", "木", "金", "土", "日"],
-            settings_help: &[("移動", &[("↑↓/jk", "移動")]), ("設定", &[("Enter/e", "変更")]), ("", &[])],
+            settings_help: &[("移動", &[("↑↓/jk", "移動")]), ("設定", &[("Enter/e", "変更")])],
             sprint_create: "スプリントの作成",
             sprint_edit: "スプリントの編集",
             edit_hint: "Tab: 項目切替 · Shift+Tab: 前へ · Enter: 保存 · Esc: 中止",

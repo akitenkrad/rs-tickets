@@ -1,8 +1,9 @@
 //! Command-line argument definitions.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use clap::{ArgGroup, Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand};
 
 use crate::build_info;
 use crate::i18n::Lang;
@@ -33,6 +34,66 @@ pub struct Cli {
 
     #[command(subcommand)]
     pub command: Command,
+}
+
+const HELP_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Issues",
+        &[
+            "create",
+            "duplicate",
+            "show",
+            "edit",
+            "transition",
+            "transitions",
+            "comment",
+            "link",
+            "unlink",
+        ],
+    ),
+    ("Find and report", &["tui", "list", "pick", "view", "stats", "render", "log"]),
+    ("Planning", &["sprint", "recur"]),
+    ("Obsidian notes", &["notes", "open"]),
+    ("Project setup", &["project", "status", "priority", "workflow"]),
+    ("Data", &["import", "export", "restore", "backup", "snapshot", "doctor"]),
+    ("Ledgers and configuration", &["store", "sync", "config"]),
+];
+
+impl Cli {
+    /// Supplies the grouped command list while keeping clap's usage, options and help dispatch.
+    pub fn command_with_help() -> clap::Command {
+        let mut command = Self::command();
+        command.build(); // Includes clap's generated `help` command and its description.
+        let heading = command.get_styles().get_header();
+        let literal = command.get_styles().get_literal();
+        let width = command.get_subcommands().map(|subcommand| subcommand.get_name().len()).max().unwrap_or(0);
+        let mut list = format!("{heading}Commands:{heading:#}\n");
+        for (title, names) in HELP_GROUPS {
+            let _ = writeln!(list, "  {heading}{title}:{heading:#}");
+            for name in *names {
+                let subcommand = command.find_subcommand(name).expect("registered help subcommand");
+                let about = subcommand.get_about().unwrap_or_default().ansi();
+                let _ = writeln!(
+                    list,
+                    "    {literal}{name}{literal:#}{:padding$}  {about}",
+                    "",
+                    padding = width - name.len()
+                );
+            }
+            list.push('\n');
+        }
+        let help = command.find_subcommand("help").expect("clap help subcommand");
+        let about = help.get_about().unwrap_or_default();
+        let _ = write!(
+            list,
+            "  {literal}help{literal:#}{:padding$}  {}",
+            "",
+            about.ansi(),
+            padding = width - "help".len()
+        );
+        let template = format!("{{about-with-newline}}{{usage-heading}} {{usage}}\n\n{{before-help}}{heading}Options:{heading:#}\n{{options}}");
+        command.before_help(list).help_template(template)
+    }
 }
 
 #[derive(Debug, Subcommand)]
