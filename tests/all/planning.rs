@@ -118,11 +118,15 @@ fn sprint_velocity_json_has_the_documented_shape() {
 }
 
 fn app(db: &std::path::Path) -> App {
+    app_with_lang(db, Lang::En)
+}
+
+fn app_with_lang(db: &std::path::Path, lang: Lang) -> App {
     App::open_with_editor(
         db,
         Some("project = TASK ORDER BY key ASC".into()),
         GraphicsPreference::Off,
-        Lang::En,
+        lang,
         Box::new(NoopEditor),
     )
     .unwrap()
@@ -216,13 +220,13 @@ fn empty_planning_sprint_shows_actionable_dim_message() {
     let mut app = app(&db);
     press(&mut app, &[Key::Char('3')]);
     let narrow = render(&app, 100, 24);
-    let first = narrow.lines().position(|line| line.contains("No issues. Use :sprint")).unwrap();
+    let first = narrow.lines().position(|line| line.contains("No issues. Press m in")).unwrap();
     assert!(narrow.lines().skip(first + 1).any(|line| line.contains("Backlog to add")), "{narrow}");
     press(&mut app, &[Key::Right]);
     let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
     terminal.draw(|frame| ui::draw(frame, &app)).unwrap();
     let buffer = terminal.backend().buffer();
-    let message = "No issues. Use :sprint add in Backlog to add";
+    let message = "No issues. Press m in Backlog to add";
     let row = (0..24)
         .find(|&y| (0..120).map(|x| buffer[(x, y)].symbol()).collect::<String>().contains(message))
         .expect("empty sprint message");
@@ -241,7 +245,7 @@ fn empty_planning_sprint_shows_actionable_dim_message() {
     let mut terminal = Terminal::new(TestBackend::new(160, 24)).unwrap();
     terminal.draw(|frame| ui::draw(frame, &japanese)).unwrap();
     let buffer = terminal.backend().buffer();
-    let message = "課題がありません．Backlog で :sprint add を実行して追加";
+    let message = "課題がありません．Backlog で m を押して追加";
     assert!((0..24).any(|row| {
         (0..160).any(|start| {
             let mut column = start;
@@ -275,6 +279,121 @@ fn planning_screen_moves_marked_issues_as_one_operation() {
     assert_eq!(app.planning_sprint_keys(), vec![first.as_str(), second.as_str()]);
     assert_eq!(Store::open(&db).unwrap().sprint(sprint_id, true).unwrap().issues.unwrap().len(), 2);
     assert_eq!(Store::open(&db).unwrap().operations(1, false).unwrap().operations[0].kind, "sprint_add");
+}
+
+#[test]
+fn planning_move_key_moves_marked_issues_as_one_operation() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let first = issue(&mut store, "First", Some(2.0));
+    let second = issue(&mut store, "Second", Some(3.0));
+    let third = issue(&mut store, "Third", None);
+    let sprint_id = sprint(&mut store, "Sprint-50");
+    let previous_op = store.operations(1, false).unwrap().operations[0].id;
+    drop(store);
+
+    let mut app = app(&db);
+    press(
+        &mut app,
+        &[Key::Char('3'), Key::Char(' '), Key::Down, Key::Char(' '), Key::Down, Key::Char('m')],
+    );
+    assert_eq!(app.planning_backlog_keys(), vec![third.as_str()]);
+    assert_eq!(app.planning_sprint_keys(), vec![first.as_str(), second.as_str()]);
+    assert_eq!(app.planning_selected_key(), Some(third.as_str()));
+    assert_eq!(app.status_message(), Some("Added 2 issues to Sprint-50"));
+    assert!(!render(&app, 120, 24).contains("marked"));
+    press(&mut app, &[Key::Right]);
+    assert_eq!(app.planning_selected_key(), Some(first.as_str()));
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.sprint(sprint_id, true).unwrap().issues.unwrap().len(), 2);
+    let operations = store.operations(2, false).unwrap().operations;
+    assert_eq!(operations[0].kind, "sprint_add");
+    assert_eq!(operations[1].id, previous_op);
+}
+
+#[test]
+fn planning_move_key_round_trip_keeps_source_focus_and_selects_the_destination_issue() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let already_in_sprint = issue(&mut store, "Already in sprint", None);
+    let first = issue(&mut store, "First", None);
+    let next = issue(&mut store, "Next", None);
+    let next_in_sprint = issue(&mut store, "Next in sprint", None);
+    let sprint_id = sprint(&mut store, "Sprint-50");
+    store
+        .add_to_sprint(sprint_id, &[already_in_sprint.clone(), next_in_sprint.clone()], "test")
+        .unwrap();
+    drop(store);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3'), Key::Char('m')]);
+    assert_eq!(app.status_message(), Some("Added TASK-2 to Sprint-50"));
+    assert_eq!(app.planning_selected_key(), Some(next.as_str()));
+    press(&mut app, &[Key::Right]);
+    assert_eq!(app.planning_selected_key(), Some(first.as_str()));
+    press(&mut app, &[Key::Char('m')]);
+    assert_eq!(app.status_message(), Some("Moved TASK-2 to Backlog"));
+    assert_eq!(app.cursor(), 1);
+    assert_eq!(app.planning_selected_key(), Some(next_in_sprint.as_str()));
+    assert_eq!(app.planning_sprint_keys(), vec![&already_in_sprint, &next_in_sprint]);
+    assert_eq!(app.planning_backlog_keys(), vec![&first, &next]);
+    press(&mut app, &[Key::Left]);
+    assert_eq!(app.planning_selected_key(), Some(first.as_str()));
+}
+
+#[test]
+fn planning_move_key_repeats_at_the_same_backlog_row() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let first = issue(&mut store, "First", None);
+    let second = issue(&mut store, "Second", None);
+    let third = issue(&mut store, "Third", None);
+    sprint(&mut store, "Sprint-50");
+    drop(store);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3'), Key::Down, Key::Char('m')]);
+    assert_eq!(app.cursor(), 1);
+    assert_eq!(app.planning_selected_key(), Some(third.as_str()));
+    press(&mut app, &[Key::Char('m')]);
+    assert_eq!(app.cursor(), 0);
+    assert_eq!(app.planning_selected_key(), Some(first.as_str()));
+    assert_eq!(app.planning_sprint_keys(), vec![&second, &third]);
+}
+
+#[test]
+fn planning_move_without_a_sprint_explains_how_to_create_one() {
+    let (_temp, db) = fixture();
+    let first = issue(&mut Store::open(&db).unwrap(), "First", None);
+    for (lang, message) in [
+        (Lang::En, "No sprint selected. Use :sprint new to create one"),
+        (Lang::Ja, "スプリントが選択されていません．:sprint new で作成できます"),
+    ] {
+        let mut app = app_with_lang(&db, lang);
+        press(&mut app, &[Key::Char('3'), Key::Char('m')]);
+        assert_eq!(app.status_message(), Some(message));
+        super::support::tui_command(&mut app, "sprint add");
+        assert_eq!(app.status_message(), Some(message));
+        assert_eq!(app.planning_backlog_keys(), vec![first.as_str()]);
+    }
+}
+
+#[test]
+fn planning_move_key_on_empty_sprint_is_unavailable() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let first = issue(&mut store, "First", None);
+    let sprint_id = sprint(&mut store, "Sprint-50");
+    let previous_op = store.operations(1, false).unwrap().operations[0].id;
+    drop(store);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3'), Key::Right, Key::Char('m')]);
+    assert_eq!(app.status_message(), Some(rs_tickets::i18n::tui_command_unavailable(Lang::En)));
+    assert_eq!(app.planning_backlog_keys(), vec![first.as_str()]);
+    let store = Store::open(&db).unwrap();
+    assert!(store.sprint(sprint_id, true).unwrap().issues.unwrap().is_empty());
+    assert_eq!(store.operations(1, false).unwrap().operations[0].id, previous_op);
 }
 
 #[test]
@@ -324,6 +443,125 @@ fn planning_does_not_remove_completed_issue_from_sprint() {
     super::support::tui_command(&mut app, "backlog");
     assert_eq!(app.planning_sprint_keys(), vec![key.as_str()]);
     assert!(app.status_message().unwrap().contains("Skipped 1"));
+}
+
+#[test]
+fn planning_move_reports_success_and_skipped_issues_together() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let done = issue(&mut store, "Completed", None);
+    let todo = issue(&mut store, "Still to do", None);
+    let sprint_id = sprint(&mut store, "Sprint-50");
+    store.add_to_sprint(sprint_id, &[done.clone(), todo.clone()], "test").unwrap();
+    let version = store.issue(&done, false, false).unwrap().version;
+    store.transition_issue(&done, "Done", Some(version), "test").unwrap();
+    let previous_op = store.operations(1, false).unwrap().operations[0].id;
+    drop(store);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3'), Key::Right, Key::Char('m')]);
+    assert_eq!(app.status_message(), Some("Skipped 1 completed issue(s)"));
+    assert_eq!(app.planning_sprint_keys(), vec![&done, &todo]);
+    assert_eq!(Store::open(&db).unwrap().operations(1, false).unwrap().operations[0].id, previous_op);
+
+    press(&mut app, &[Key::Char(' '), Key::Down, Key::Char(' '), Key::Up, Key::Char('m')]);
+    assert_eq!(app.status_message(), Some("Moved TASK-2 to Backlog · Skipped 1 completed issue(s)"));
+    assert_eq!(app.planning_sprint_keys(), vec![done.as_str()]);
+    assert_eq!(app.planning_selected_key(), Some(done.as_str()));
+    press(&mut app, &[Key::Left]);
+    assert_eq!(app.planning_selected_key(), Some(todo.as_str()));
+}
+
+#[test]
+fn planning_move_commands_keep_focus_and_report_results_in_japanese() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let first = issue(&mut store, "First", None);
+    let second = issue(&mut store, "Second", None);
+    let third = issue(&mut store, "Third", None);
+    let fourth = issue(&mut store, "Fourth", None);
+    sprint(&mut store, "Sprint-50");
+    drop(store);
+
+    let mut app = app_with_lang(&db, Lang::Ja);
+    press(&mut app, &[Key::Char('3')]);
+    super::support::tui_command(&mut app, "sprint add");
+    assert_eq!(app.status_message(), Some("TASK-1 を Sprint-50 に入れました"));
+    assert_eq!(app.planning_selected_key(), Some(second.as_str()));
+
+    press(&mut app, &[Key::Char(' '), Key::Down, Key::Char(' ')]);
+    super::support::tui_command(&mut app, "sprint add");
+    assert_eq!(app.status_message(), Some("2 件を Sprint-50 に入れました"));
+    assert_eq!(app.planning_selected_key(), Some(fourth.as_str()));
+    press(&mut app, &[Key::Right]);
+    assert_eq!(app.planning_selected_key(), Some(third.as_str()));
+
+    super::support::tui_command(&mut app, "backlog");
+    assert_eq!(app.status_message(), Some("TASK-3 を Backlog に戻しました"));
+    assert_eq!(app.planning_selected_key(), Some(second.as_str()));
+    press(&mut app, &[Key::Char(' '), Key::Up, Key::Char(' ')]);
+    super::support::tui_command(&mut app, "backlog");
+    assert_eq!(app.status_message(), Some("2 件を Backlog に戻しました"));
+    assert_eq!(app.planning_selected_key(), None);
+    assert!(app.planning_sprint_keys().is_empty());
+    assert_eq!(app.planning_backlog_keys(), vec![&first, &second, &third, &fourth]);
+}
+
+#[test]
+fn planning_move_reports_the_write_error_alongside_skipped_issues() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let done = issue(&mut store, "Completed", None);
+    let todo = issue(&mut store, "Still to do", None);
+    let sprint_id = sprint(&mut store, "Sprint-50");
+    store.add_to_sprint(sprint_id, &[done.clone(), todo.clone()], "test").unwrap();
+    let version = store.issue(&done, false, false).unwrap().version;
+    store.transition_issue(&done, "Done", Some(version), "test").unwrap();
+    drop(store);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3'), Key::Right, Key::Char(' '), Key::Down, Key::Char(' ')]);
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_planning_move BEFORE UPDATE ON sprint_issues
+             BEGIN SELECT RAISE(ABORT, 'rejected planning move'); END;",
+        )
+        .unwrap();
+    press(&mut app, &[Key::Char('m')]);
+    let status = app.status_message().unwrap();
+    assert!(status.contains("rejected planning move"), "{status}");
+    assert!(status.contains("Skipped 1 completed issue(s)"), "{status}");
+    assert!(!status.contains("Moved"), "{status}");
+    assert_eq!(app.planning_sprint_keys(), vec![&done, &todo]);
+}
+
+#[test]
+fn planning_move_shows_the_after_write_warning_and_skipped_count() {
+    let (temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let done = issue(&mut store, "Completed", None);
+    let todo = issue(&mut store, "Still to do", None);
+    let sprint_id = sprint(&mut store, "Sprint-50");
+    store.add_to_sprint(sprint_id, &[done.clone(), todo.clone()], "test").unwrap();
+    let version = store.issue(&done, false, false).unwrap().version;
+    store.transition_issue(&done, "Done", Some(version), "test").unwrap();
+    drop(store);
+    let path = super::support::toml_string(temp.path().to_str().unwrap());
+    std::fs::write(rs_tickets::config::path(&db), format!("[snapshot]\npath = {path}\n")).unwrap();
+
+    let mut app = app(&db);
+    press(
+        &mut app,
+        &[Key::Char('3'), Key::Right, Key::Char(' '), Key::Down, Key::Char(' '), Key::Char('m')],
+    );
+    let status = app.status_message().unwrap();
+    let warning = rs_tickets::i18n::snapshot_warning(Lang::En, "");
+    assert!(status.starts_with(&warning), "{status}");
+    assert!(status.ends_with(" · Skipped 1 completed issue(s)"), "{status}");
+    assert!(!status.contains("Moved"), "{status}");
+    assert_eq!(app.planning_backlog_keys(), vec![todo.as_str()]);
+    assert_eq!(app.planning_sprint_keys(), vec![done.as_str()]);
 }
 
 #[test]
@@ -437,7 +675,7 @@ fn planning_groups_start_by_due_state_and_headings_never_target_issues() {
             "{command}"
         );
     }
-    for key in ['s', 'O'] {
+    for key in ['s', 'O', 'm'] {
         press(&mut app, &[Key::Char(key)]);
         assert_eq!(app.status_message(), Some(rs_tickets::i18n::tui_command_unavailable(Lang::En)));
     }
@@ -632,6 +870,8 @@ fn planning_returns_sprint_issue_to_its_folded_group() {
     let mut app = app(&db);
     press(&mut app, &[Key::Char('3'), Key::Right]);
     super::support::tui_command(&mut app, "backlog");
+    assert_eq!(app.planning_selected_key(), None);
+    press(&mut app, &[Key::Left]);
     assert_eq!(app.planning_selected_key(), Some(returning.as_str()));
     assert_eq!(app.planning_backlog_keys(), vec![&returning, &staying]);
     let screen = render(&app, 120, 24);
@@ -770,4 +1010,74 @@ fn planning_group_with_an_issue_due_today_starts_open() {
     let screen = render(&app, 120, 26);
     assert!(screen.contains(&format!("▾ {parent} Parent  1")), "{screen}");
     assert!(screen.contains("Due today"), "{screen}");
+}
+
+#[test]
+fn planning_move_keeps_parent_open_after_removing_its_only_due_soon_issue() {
+    let _clock = super::support::environment_lock();
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let parent = planning_issue(&mut store, "Epic", "Parent", None, None, &[]);
+    let today = rs_tickets::clock::today().unwrap().to_string();
+    let due = planning_issue(&mut store, "Task", "Due today", Some(&parent), Some(today), &[]);
+    let undated = planning_issue(&mut store, "Task", "Undated", Some(&parent), None, &[]);
+    sprint(&mut store, "Sprint-50");
+    drop(store);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3'), Key::Down]);
+    assert_eq!(app.planning_selected_key(), Some(due.as_str()));
+    press(&mut app, &[Key::Char('m')]);
+    assert_eq!(app.planning_sprint_keys(), vec![due.as_str()]);
+    assert_eq!(app.planning_selected_key(), Some(undated.as_str()));
+    let screen = render(&app, 120, 26);
+    assert!(screen.contains(&format!("▾ {parent} Parent  1")), "{screen}");
+}
+
+#[test]
+fn planning_move_key_is_search_text_until_the_filter_is_confirmed() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let first = issue(&mut store, "Match first", None);
+    let second = issue(&mut store, "Match second", None);
+    let hidden = issue(&mut store, "Other", None);
+    sprint(&mut store, "Sprint-50");
+    drop(store);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3'), Key::Char('/'), Key::Char('m')]);
+    assert_eq!(app.planning_backlog_keys(), vec![&first, &second]);
+    assert!(app.planning_sprint_keys().is_empty());
+    type_text(&mut app, "atch");
+    press(&mut app, &[Key::Enter, Key::Char('m')]);
+    assert_eq!(app.planning_sprint_keys(), vec![first.as_str()]);
+    assert_eq!(app.planning_backlog_keys(), vec![second.as_str()]);
+    assert!(render(&app, 120, 24).contains("match"));
+    press(&mut app, &[Key::Esc]);
+    assert_eq!(app.planning_backlog_keys(), vec![&second, &hidden]);
+}
+
+#[test]
+fn planning_move_key_yields_to_configured_movement_and_transition() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let first = issue(&mut store, "First", None);
+    let second = issue(&mut store, "Second", None);
+    sprint(&mut store, "Sprint-50");
+    drop(store);
+
+    let config = rs_tickets::config::path(&db);
+    std::fs::write(&config, "[tui.keys]\ndown = \"m\"\n").unwrap();
+    let mut movement = app(&db);
+    press(&mut movement, &[Key::Char('3'), Key::Char('m')]);
+    assert_eq!(movement.planning_selected_key(), Some(second.as_str()));
+    assert!(movement.planning_sprint_keys().is_empty());
+
+    std::fs::write(&config, "[tui.keys]\ntransition = \"m\"\n").unwrap();
+    let mut transition = app(&db);
+    press(&mut transition, &[Key::Char('3'), Key::Char('m')]);
+    assert_eq!(transition.planning_selected_key(), Some(first.as_str()));
+    let screen = render(&transition, 120, 24);
+    assert!(screen.contains("Select status"), "{screen}");
+    assert!(transition.planning_sprint_keys().is_empty());
 }

@@ -283,6 +283,7 @@ pub struct TuiLabels {
     pub planning_summary_column: &'static str,
     pub planning_no_issues: &'static str,
     pub planning_no_backlog_issues: &'static str,
+    pub planning_no_sprint: &'static str,
     pub planning_load: &'static str,
     pub planning_unestimated: &'static str,
     pub notes_indexing: &'static str,
@@ -389,6 +390,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             sprint_compact: &[("Enter", "details"), ("x", "completed"), ("[]", "sprint"), ("{transition}", "status")],
             planning_compact: &[
                 ("Space", "mark/fold"),
+                ("m", "move"),
                 ("/", "filter"),
                 ("[]", "sprint"),
                 ("Enter", "details/fold"),
@@ -538,6 +540,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                     "Plan",
                     &[
                         ("Space", "mark/fold"),
+                        ("m", "move"),
                         ("p", "group"),
                         ("z/Z", "fold/open all"),
                         ("o", "sort"),
@@ -565,8 +568,9 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             planning_points_column: "Points",
             planning_due_column: "Due",
             planning_summary_column: "Summary",
-            planning_no_issues: "No issues. Use :sprint add in Backlog to add",
+            planning_no_issues: "No issues. Press m in Backlog to add",
             planning_no_backlog_issues: "No issues",
+            planning_no_sprint: "No sprint selected. Use :sprint new to create one",
             planning_load: "Load",
             planning_unestimated: "Unestimated",
             notes_indexing: "Building note index…",
@@ -710,6 +714,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             sprint_compact: &[("Enter", "詳細"), ("x", "完了済み"), ("[]", "スプリント"), ("{transition}", "ステータス")],
             planning_compact: &[
                 ("Space", "印/開閉"),
+                ("m", "入れる/戻す"),
                 ("/", "絞込"),
                 ("[]", "スプリント"),
                 ("Enter", "詳細/開閉"),
@@ -856,6 +861,7 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
                     "計画",
                     &[
                         ("Space", "印/開閉"),
+                        ("m", "入れる/戻す"),
                         ("p", "グループ"),
                         ("z/Z", "すべて畳む/開く"),
                         ("o", "並び"),
@@ -883,8 +889,9 @@ pub fn tui_labels(lang: Lang) -> TuiLabels {
             planning_points_column: "ポイント",
             planning_due_column: "期限",
             planning_summary_column: "件名",
-            planning_no_issues: "課題がありません．Backlog で :sprint add を実行して追加",
+            planning_no_issues: "課題がありません．Backlog で m を押して追加",
             planning_no_backlog_issues: "課題がありません",
+            planning_no_sprint: "スプリントが選択されていません．:sprint new で作成できます",
             planning_load: "負荷",
             planning_unestimated: "未見積",
             notes_indexing: "ノートの索引を作成中…",
@@ -1183,6 +1190,31 @@ pub fn tui_command_unavailable(lang: Lang) -> &'static str {
     match lang {
         Lang::En => "Command is not available on this screen",
         Lang::Ja => "この画面では使えません",
+    }
+}
+
+pub(crate) fn planning_added_to_sprint(lang: Lang, keys: &[String], sprint: &str) -> String {
+    match (lang, keys) {
+        (Lang::En, [key]) => format!("Added {key} to {sprint}"),
+        (Lang::En, _) => format!("Added {} issues to {sprint}", keys.len()),
+        (Lang::Ja, [key]) => format!("{key} を {sprint} に入れました"),
+        (Lang::Ja, _) => format!("{} 件を {sprint} に入れました", keys.len()),
+    }
+}
+
+pub(crate) fn planning_moved_to_backlog(lang: Lang, keys: &[String]) -> String {
+    match (lang, keys) {
+        (Lang::En, [key]) => format!("Moved {key} to Backlog"),
+        (Lang::En, _) => format!("Moved {} issues to Backlog", keys.len()),
+        (Lang::Ja, [key]) => format!("{key} を Backlog に戻しました"),
+        (Lang::Ja, _) => format!("{} 件を Backlog に戻しました", keys.len()),
+    }
+}
+
+pub(crate) fn planning_skipped_completed(lang: Lang, count: usize) -> String {
+    match lang {
+        Lang::En => format!("Skipped {count} completed issue(s)"),
+        Lang::Ja => format!("完了済み {count} 件をスキップしました"),
     }
 }
 

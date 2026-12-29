@@ -395,6 +395,7 @@ Open Planning with `3`. The left table contains incomplete, unarchived level-zer
 | `↑` `↓`, configured up/down keys, `g` / `G`, `Ctrl+d` / `Ctrl+u` | Move through visible rows, including group headings |
 | `[` / `]` | Select the previous / next sprint |
 | `Enter` / `Space` | On a heading, fold or open the group. On an issue, open details / toggle the mark |
+| `m` | Move issues from the focused table to the other table |
 | `p` | Switch between grouping by parent and a flat Backlog |
 | `z` / `Z` | Fold / open all Backlog groups |
 | `o` | Cycle Priority → Due → Points → Key |
@@ -402,7 +403,7 @@ Open Planning with `3`. The left table contains incomplete, unarchived level-zer
 | `V` | Toggle the velocity graph when there is room |
 | `s` (configurable) / `O` | Open the issue’s status chooser / notes |
 
-Backlog starts sorted by Due, with undated issues last. Unestimated issues sort last under Points. Groups follow the order of their first issue, with the no-parent group last. If all Backlog issues have no parent, the table is flat. Groups with an overdue issue or one due today or within the next seven days start open. Changes to folds survive refreshes and tab switches.
+Backlog starts sorted by Due, with undated issues last. Unestimated issues sort last under Points. Groups follow the order of their first issue, with the no-parent group last. If all Backlog issues have no parent, the table is flat. Groups with an overdue issue or one due today or within the next seven days open automatically. They stay open after you move the issue to a sprint. Changes to folds survive refreshes and tab switches.
 
 Typing after `/` filters Backlog immediately and shows the match count and total. `Enter` confirms the filter. `Esc` while editing restores the previous filter, and `Esc` after confirmation clears it. Separate terms with whitespace, including full-width spaces. All terms must match and case is ignored. Quotes keep spaces inside one term, including when the closing quote is still being typed. Plain terms match part of the issue key, summary, label, parent key, or parent summary. Use these conditions for specific fields.
 
@@ -415,7 +416,9 @@ Typing after `/` filters Backlog immediately and shows the match count and total
 
 Empty or invalid conditions are reported in the input line and ignored. An unrecognized prefix is part of a plain term. Matching groups open while filtered, and clearing the filter restores their previous folds.
 
-Marks count even when a group is folded or a filter hides the issue. The table title shows the total marked, and folded headings show the marks they contain. `:sprint add` moves marked Backlog issues to the selected sprint, or the selected Backlog issue if there are no marks there. `:backlog` returns incomplete sprint issues. Each batch is one operation. `:points` edits points and `:sprint new` creates a sprint. A group heading without marks provides no issue target.
+Marks count even when a group is folded or a filter hides the issue. The table title shows the total marked, and folded headings show the marks they contain. Press `m` to move the marked issues in the focused table, or its selected issue when there are no marks there. Backlog issues go into the selected sprint. Sprint issues go back to Backlog, with completed issues skipped. `:sprint add` and `:backlog` do the same. A group heading without marks provides no issue target. If you assign `m` to a movement or status key, that setting takes precedence.
+
+Each batch is one operation, and the status line shows what moved and what was skipped. Focus stays on the source table, with the cursor at the same row number or at the last row if the table is shorter. The other table selects a moved issue when visible, so you can switch tables and press `m` again to move it back. A confirmed Backlog filter stays in effect. Use `:sprint new` to create a sprint and `:points` to edit points.
 
 The summary shows planned and completed points, the average velocity of the latest three closed sprints, load, and the unestimated count. The graph starts hidden. When enabled, it shows up to six closed sprints if the terminal is tall enough.
 

@@ -270,7 +270,7 @@ impl Backlog {
         let selection = self.selection();
         self.entries = issues.into_iter().map(|issue| Entry::new(issue, &parents)).collect();
         self.parents = parents;
-        self.default_open.clear();
+        // Keep groups opened by an earlier due date open across reloads.
         for entry in &self.entries {
             let open = self.default_open.entry(entry.issue.parent.clone()).or_default();
             *open |= matches!(entry.issue.due_state, "overdue" | "today" | "soon");

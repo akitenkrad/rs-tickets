@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and explains the precedence and editing rules in-screen and in help.
 - `sync.tui_import_inbox` lets the TUI import a ledger's inbox automatically when opening or switching ledgers, in the same locked background process that pushes the imported issues.
 - `:inbox` explicitly starts a background inbox import for every ledger shown in the TUI.
+- Press `m` in Planning to move selected or marked issues into the current
+  sprint or back to Backlog. Focus stays on the source table for repeated moves,
+  and the status line reports the result.
 - The TUI supports QWERTY and Dvorak movement-key presets, per-key overrides in
   `[tui.keys]`, and dynamically displays the resolved keys in its footer and
   help.

@@ -2237,7 +2237,7 @@ impl App {
         }
         let result = self.store.add_to_sprint_at(SprintAt::Number(number), &keys, "tui").map(|_| ());
         if self.screen == Screen::Planning {
-            self.finish_planning_write(result)
+            self.finish_planning_write(result).map(|_| ())
         } else {
             self.finish_write(result)
         }
@@ -2474,6 +2474,10 @@ impl App {
             Key::Char(']') => self.cycle_sprint(1)?,
             Key::Enter | Key::Char(' ') if self.planning_focus == PlanningFocus::Backlog && self.planning_backlog.toggle_selected_group() => {}
             Key::Char(' ') => self.toggle_planning_mark(),
+            Key::Char('m') => match self.planning_focus {
+                PlanningFocus::Backlog => self.move_planning_to_sprint()?,
+                PlanningFocus::Sprint => self.move_planning_to_backlog()?,
+            },
             Key::Char('o') => self.planning_backlog.cycle_sort(),
             Key::Char('p') => self.planning_backlog.toggle_grouping(),
             Key::Char('z') => self.planning_backlog.set_all_open(false),
@@ -4015,57 +4019,83 @@ impl App {
     }
 
     fn move_planning_to_sprint(&mut self) -> AppResult<()> {
-        let Some(row) = self.selected_sprint_row else { return Ok(()) };
+        let Some(row) = self.selected_sprint_row else {
+            self.status = Some(i18n::tui_labels(self.lang).planning_no_sprint.to_owned());
+            return Ok(());
+        };
+        let cursor = self.planning_backlog.cursor();
         let selected = self.planning_backlog.selected_issue().map(|issue| issue.key.clone());
         let keys = if self.planning_backlog_marks.is_empty() {
             selected.iter().cloned().collect()
         } else {
             self.planning_backlog_marks.iter().cloned().collect::<Vec<_>>()
         };
-        if keys.is_empty() {
+        let Some(first) = keys.first() else {
             self.command_unavailable();
-        } else {
-            let result = self.store.add_to_sprint_at(SprintAt::Row(row), &keys, "tui").map(|_| ());
-            self.finish_planning_write(result)?;
-            if let Some(selected) = selected
-                && let Some(index) = self.planning_sprint.iter().position(|issue| issue.key == selected)
-            {
-                self.planning_focus = PlanningFocus::Sprint;
+            return Ok(());
+        };
+        let result = self.store.add_to_sprint_at(SprintAt::Row(row), &keys, "tui");
+        if let Some(sprint) = self.finish_planning_write(result)? {
+            self.planning_backlog
+                .set_cursor(cursor.min(self.planning_backlog.row_count().saturating_sub(1)));
+            let target = selected.as_ref().filter(|key| keys.contains(key)).unwrap_or(first);
+            if let Some(index) = self.planning_sprint.iter().position(|issue| &issue.key == target) {
                 self.planning_sprint_selected = index;
             }
+            self.status
+                .get_or_insert_with(|| i18n::planning_added_to_sprint(self.lang, &keys, &sprint.sprint.name));
         }
         Ok(())
     }
 
     fn move_planning_to_backlog(&mut self) -> AppResult<()> {
+        let cursor = self.planning_sprint_selected;
         let candidates = if self.planning_sprint_marks.is_empty() {
-            self.planning_sprint.get(self.planning_sprint_selected).into_iter().collect::<Vec<_>>()
+            self.planning_sprint.get(cursor).into_iter().collect::<Vec<_>>()
         } else {
             self.planning_sprint
                 .iter()
                 .filter(|issue| self.planning_sprint_marks.contains(&issue.key))
                 .collect()
         };
+        if candidates.is_empty() {
+            self.command_unavailable();
+            return Ok(());
+        }
         let skipped = candidates.iter().filter(|issue| issue.category == "done").count();
         let keys = candidates
             .into_iter()
             .filter(|issue| issue.category != "done")
             .map(|issue| issue.key.clone())
             .collect::<Vec<_>>();
-        let selected = self.planning_sprint.get(self.planning_sprint_selected).map(|issue| issue.key.clone());
         if !keys.is_empty() {
-            let result = self.store.remove_from_sprints(&keys, "tui").map(|_| ());
-            self.finish_planning_write(result)?;
-            if let Some(selected) = selected
-                && self.planning_backlog.select_issue(&selected)
-            {
-                self.planning_focus = PlanningFocus::Backlog;
+            let selected = self.planning_sprint.get(cursor).map(|issue| issue.key.clone());
+            let result = self.store.remove_from_sprints(&keys, "tui");
+            match self.finish_planning_write(result) {
+                Ok(Some(moved)) if !moved.is_empty() => {
+                    self.planning_sprint_selected = cursor.min(self.planning_sprint.len().saturating_sub(1));
+                    let moved_keys = moved.iter().map(String::as_str).collect::<BTreeSet<_>>();
+                    let target = self
+                        .planning_backlog
+                        .matching()
+                        .filter(|issue| moved_keys.contains(issue.key.as_str()))
+                        .min_by_key(|issue| selected.as_ref() != Some(&issue.key))
+                        .map(|issue| issue.key.clone());
+                    if let Some(target) = target {
+                        self.planning_backlog.select_issue(&target);
+                    }
+                    self.status.get_or_insert_with(|| i18n::planning_moved_to_backlog(self.lang, &moved));
+                }
+                Err(error) if skipped > 0 => self.report_error(&error),
+                Err(error) => return Err(error),
+                Ok(_) => {}
             }
         }
         if skipped > 0 {
-            self.status = Some(match self.lang {
-                Lang::En => format!("Skipped {skipped} completed issue(s)"),
-                Lang::Ja => format!("完了済み {skipped} 件をスキップしました"),
+            let skipped = i18n::planning_skipped_completed(self.lang, skipped);
+            self.status = Some(match self.status.take() {
+                Some(status) => format!("{status} · {skipped}"),
+                None => skipped,
             });
         }
         Ok(())
@@ -5219,24 +5249,24 @@ impl App {
         }
     }
 
-    fn finish_planning_write(&mut self, result: AppResult<()>) -> AppResult<()> {
+    fn finish_planning_write<T>(&mut self, result: AppResult<T>) -> AppResult<Option<T>> {
         match result {
-            Ok(()) => {
+            Ok(value) => {
                 let warning = self.after_write();
                 self.reload_planning_rows()?;
                 self.revision = self.combined_revision()?;
                 self.status = warning;
-                Ok(())
+                Ok(Some(value))
             }
             Err(AppError::Conflict { .. }) => {
                 self.reload_planning_rows()?;
                 self.revision = self.combined_revision()?;
                 self.status = Some(i18n::tui_labels(self.lang).changed_elsewhere.to_owned());
-                Ok(())
+                Ok(None)
             }
             Err(error) => {
                 self.status = Some(error.render(false, self.lang));
-                Ok(())
+                Ok(None)
             }
         }
     }

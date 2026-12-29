@@ -648,6 +648,7 @@ fn full_footer_and_help_show_every_group_and_pair_for_each_screen_and_language()
                     "Plan",
                     &[
                         ("Space", "mark/fold"),
+                        ("m", "move"),
                         ("p", "group"),
                         ("z/Z", "fold/open all"),
                         ("o", "sort"),
@@ -664,6 +665,7 @@ fn full_footer_and_help_show_every_group_and_pair_for_each_screen_and_language()
                     "計画",
                     &[
                         ("Space", "印/開閉"),
+                        ("m", "入れる/戻す"),
                         ("p", "グループ"),
                         ("z/Z", "すべて畳む/開く"),
                         ("o", "並び"),
