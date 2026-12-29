@@ -20,7 +20,7 @@ use crate::model::LinkType;
 use crate::obsidian;
 use crate::output;
 use crate::store::Store;
-use crate::store::issues::{CreateIssueInput, EditIssueInput};
+use crate::store::issues::{CreateIssueInput, DuplicateIssueInput, EditIssueInput};
 use crate::store::recur::{AddRecurInput, EditRecurInput};
 use crate::store::sprints::{CreateSprintInput, EditSprintInput};
 use crate::store::views::{ViewDeleteOutput, ViewList, ViewListItem, ViewOutput};
@@ -152,6 +152,26 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                 output::json_line(&issue)
             } else {
                 Ok(i18n::issue_created(lang, &issue.key, &issue.summary))
+            }
+        }
+        Command::Duplicate(arguments) => {
+            let parent = if arguments.no_parent { Some(None) } else { arguments.parent.map(Some) };
+            let (source, issue) = store.duplicate_issue(
+                &arguments.key,
+                DuplicateIssueInput {
+                    summary: arguments.summary,
+                    parent,
+                    start: arguments.start,
+                    due: arguments.due,
+                    link: arguments.link,
+                    ..DuplicateIssueInput::default()
+                },
+                actor,
+            )?;
+            if json {
+                output::json_line(&issue)
+            } else {
+                Ok(i18n::issue_duplicated(lang, &source, &issue.key, &issue.summary))
             }
         }
         Command::Show { key, comments, history } => {
@@ -1185,7 +1205,7 @@ pub fn import_formats(format: Option<&str>, json: bool, lang: Lang) -> AppResult
 /// Returns whether a successful command may have changed database state.
 /// Whether the command creates an issue or a sprint: it then fetches first (05 §6.1).
 pub fn creates_numbered_entity(command: &Command) -> bool {
-    matches!(command, Command::Create(_))
+    matches!(command, Command::Create(_) | Command::Duplicate(_))
         || matches!(command, Command::Import(arguments) if matches!(arguments.command, ImportCommand::File(_) | ImportCommand::Inbox(_)))
         || matches!(command, Command::Sprint(arguments) if matches!(arguments.command, SprintCommand::Create { .. }))
 }
@@ -1194,6 +1214,7 @@ pub fn writes_database(command: &Command) -> bool {
     match command {
         Command::Project(arguments) => !matches!(arguments.command, ProjectCommand::Show { .. } | ProjectCommand::List),
         Command::Create(_)
+        | Command::Duplicate(_)
         | Command::Edit(_)
         | Command::Transition { .. }
         | Command::Comment(_)

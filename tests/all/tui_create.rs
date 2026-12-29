@@ -110,7 +110,7 @@ impl SyncLauncher for NoSync {
     }
 }
 
-fn create_ledger_database(data: &Path, name: &str) -> PathBuf {
+pub(super) fn create_ledger_database(data: &Path, name: &str) -> PathBuf {
     let root = data.join("stores").join(name);
     std::fs::create_dir_all(root.join("local")).unwrap();
     std::fs::create_dir_all(root.join("ops")).unwrap();
@@ -126,7 +126,7 @@ fn create_ledger_database(data: &Path, name: &str) -> PathBuf {
     db
 }
 
-fn ledger_app(data: &Path, current: &str, editor: Box<dyn Editor>) -> App {
+pub(super) fn ledger_app(data: &Path, current: &str, editor: Box<dyn Editor>) -> App {
     let ledgers = TuiLedgers {
         current: Some(current.into()),
         default: Some("personal".into()),
@@ -166,7 +166,7 @@ fn open(db: &std::path::Path, query: &str, lang: Lang) -> App {
     App::open_with_editor(db, Some(query.to_owned()), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap()
 }
 
-fn press(app: &mut App, keys: &[Key]) {
+pub(super) fn press(app: &mut App, keys: &[Key]) {
     for key in keys {
         app.handle_key(*key).unwrap();
     }
@@ -178,7 +178,7 @@ fn type_text(app: &mut App, text: &str) {
     }
 }
 
-fn screen(app: &App, width: u16, height: u16) -> String {
+pub(super) fn screen(app: &App, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| rs_tickets::tui::ui::draw(frame, app)).unwrap();
     let buffer = terminal.backend().buffer();

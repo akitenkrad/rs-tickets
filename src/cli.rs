@@ -43,6 +43,8 @@ pub enum Command {
     Project(ProjectArgs),
     /// Add a new issue.
     Create(CreateArgs),
+    /// Duplicate an issue in its project.
+    Duplicate(DuplicateArgs),
     /// Show one issue.
     Show {
         key: String,
@@ -839,6 +841,24 @@ pub struct CreateArgs {
     pub description: Option<String>,
     #[arg(long)]
     pub description_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("parent_change").args(["parent", "no_parent"]).multiple(false)))]
+pub struct DuplicateArgs {
+    pub key: String,
+    #[arg(long)]
+    pub summary: Option<String>,
+    #[arg(long)]
+    pub parent: Option<String>,
+    #[arg(long)]
+    pub no_parent: bool,
+    #[arg(long)]
+    pub start: Option<String>,
+    #[arg(long)]
+    pub due: Option<String>,
+    #[arg(long)]
+    pub link: bool,
 }
 
 #[derive(Debug, Args)]

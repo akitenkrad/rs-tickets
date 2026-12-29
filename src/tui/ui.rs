@@ -2527,7 +2527,14 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
     } else {
         64
     };
-    draw_modal_content(frame, title, lines, width, height);
+    let duplicate_title = match modal {
+        Modal::Create(dialog) => dialog
+            .duplicate
+            .as_ref()
+            .map(|draft| i18n::tui_duplicate_title(lang, &draft.source, dialog.view == CreateView::Confirm)),
+        _ => None,
+    };
+    draw_modal_content(frame, duplicate_title.as_deref().unwrap_or(title), lines, width, height);
 }
 
 fn filter_modal_lines(editor: &FilterEditor, labels: &i18n::TuiLabels, width: usize) -> Vec<Line<'static>> {
@@ -2806,7 +2813,6 @@ fn help_modal_lines(app: &App, labels: &i18n::TuiLabels, width: usize, target: O
     for (heading, pairs) in &screen {
         lines.extend(help_section_lines(app, heading, pairs, heading_width, width));
     }
-    lines.push(Line::default());
     for (heading, pairs) in &common {
         lines.extend(help_section_lines(app, heading, pairs, heading_width, width));
     }
@@ -2948,33 +2954,41 @@ fn create_modal_lines(dialog: &CreateDialog, labels: &i18n::TuiLabels, lang: Lan
         } else {
             dialog.parent.clone()
         };
-        return (
-            labels.create_confirm,
-            vec![
-                Line::raw(format!("{}: {}", labels.create_ledger, dialog.ledger.as_deref().unwrap_or(labels.none))),
-                Line::raw(format!("{}: {}", labels.create_project, dialog.project)),
-                Line::raw(format!("{}: {}", issue_labels.issue_type, dialog.issue_type().name)),
-                Line::raw(format!("{}: {}", issue_labels.priority, dialog.priority().unwrap_or(labels.none))),
-                Line::raw(format!("{}: {}", labels.summary, dialog.summary)),
-                Line::raw(format!("{}: {parent}", labels.parent)),
-                Line::raw(format!(
-                    "{}: {}",
-                    issue_labels.start,
-                    if dialog.start.is_empty() { labels.none } else { &dialog.start }
-                )),
-                Line::raw(format!(
-                    "{}: {}",
-                    issue_labels.due,
-                    if dialog.due.is_empty() { labels.none } else { &dialog.due }
-                )),
-                Line::raw(format!(
-                    "{}: {}",
-                    issue_labels.description,
-                    create_description_summary(dialog, labels, lang)
-                )),
-                Line::styled(labels.create_confirm_hint, Style::new().fg(Color::DarkGray)),
-            ],
-        );
+        let mut lines = vec![
+            Line::raw(format!("{}: {}", labels.create_ledger, dialog.ledger.as_deref().unwrap_or(labels.none))),
+            Line::raw(format!("{}: {}", labels.create_project, dialog.project)),
+            Line::raw(format!("{}: {}", issue_labels.issue_type, dialog.issue_type().name)),
+            Line::raw(format!("{}: {}", issue_labels.priority, dialog.priority().unwrap_or(labels.none))),
+            Line::raw(format!("{}: {}", labels.summary, dialog.summary)),
+            Line::raw(format!("{}: {parent}", labels.parent)),
+            Line::raw(format!(
+                "{}: {}",
+                issue_labels.start,
+                if dialog.start.is_empty() { labels.none } else { &dialog.start }
+            )),
+            Line::raw(format!(
+                "{}: {}",
+                issue_labels.due,
+                if dialog.due.is_empty() { labels.none } else { &dialog.due }
+            )),
+            Line::raw(format!(
+                "{}: {}",
+                issue_labels.description,
+                create_description_summary(dialog, labels, lang)
+            )),
+        ];
+        if let Some(draft) = &dialog.duplicate {
+            let points = draft.points.map_or_else(|| labels.none.to_owned(), |points| points.to_string());
+            let tags = if draft.labels.is_empty() {
+                labels.none.to_owned()
+            } else {
+                draft.labels.join(", ")
+            };
+            lines.push(Line::raw(format!("{}: {points}", issue_labels.points)));
+            lines.push(Line::raw(format!("{}: {tags}", issue_labels.labels)));
+        }
+        lines.push(Line::styled(labels.create_confirm_hint, Style::new().fg(Color::DarkGray)));
+        return (labels.create_confirm, lines);
     }
 
     let hint = match dialog.field {

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Duplicate issues with `rs-tickets duplicate` or the TUI's `:duplicate`
+  (`:dup`) command. The CLI can add a clones link in the same operation.
+
 - `[create]` configures TUI issue-creation Start and Due defaults and
   case-insensitive Markdown description templates per issue type. The same
   values can be edited from Settings or with `config get/set/unset`. Ledgers

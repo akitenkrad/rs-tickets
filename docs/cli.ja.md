@@ -12,7 +12,7 @@
 - [終了コードとエラー](#終了コードとエラー)
 - [基本となる考え方](#基本となる考え方)
 - プロジェクト: [`project`](#project)，[`status`](#status)，[`priority`](#priority)，[`workflow`](#workflow)
-- 課題: [`create`](#create)，[`show`](#show)，[`edit`](#edit)，[`transitions`](#transitions)，[`transition`](#transition)，[`comment`](#comment)，[`link` と `unlink`](#link-と-unlink)，[`log`](#log)
+- 課題: [`create`](#create)，[`duplicate`](#duplicate)，[`show`](#show)，[`edit`](#edit)，[`transitions`](#transitions)，[`transition`](#transition)，[`comment`](#comment)，[`link` と `unlink`](#link-と-unlink)，[`log`](#log)
 - 検索: [`list`](#list)，[`view`](#view)，[`stats`](#stats)，[`pick`](#pick)
 - 定期課題: [`recur`](#recur)
 - スプリント: [`sprint`](#sprint)
@@ -232,6 +232,19 @@ rs-tickets create --project DEMO --type Task --summary "Write the landing page" 
   --parent DEMO-1 --priority High --due 2026-12-20 --label web
 rs-tickets create --project DEMO --type Subtask --summary "Draft the hero copy" --parent DEMO-2
 ```
+
+## duplicate
+
+```text
+rs-tickets duplicate <KEY> [--summary <SUMMARY>] [--parent <KEY> | --no-parent]
+                     [--start <DATE>] [--due <DATE>] [--link]
+```
+
+元課題と同じプロジェクトに課題を1件作成します．種類，件名，親，優先度，ポイント，ラベル，説明を引き継ぎ，説明の本文はそのまま写します．件名を変えるには `--summary`，親を変えるには `--parent` または `--no-parent` を指定します．旧キーや `work:DEMO-2` のような台帳名付きキーも使えます．完了済み・アーカイブ済みの課題も複製できます．
+
+新しい課題はカテゴリ `new` の最初のステータスで始まります．コメント，リンク，スプリントへの割り当て，子課題，履歴，完了日時，アーカイブ日時は引き継ぎません．サブタスクのスプリント表示は親に従います．開始日と期限は `--start` と `--due` で指定した場合だけ入ります．必須項目が足りない場合は `create` と同じ `missing_fields` エラーになり，課題番号は消費しません．
+
+`--link` を指定すると，新しい課題から元課題へ `clones` リンクを張ります．課題作成，ラベルの追加，オプションのリンク追加をまとめて `duplicate` 操作1件として記録します．`--json` は新しい課題を `rs-tickets.issue/v1` で返します．
 
 ## show
 

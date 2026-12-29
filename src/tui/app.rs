@@ -18,7 +18,7 @@ use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
 use crate::obsidian::IssueNote;
 use crate::snapshot;
-use crate::store::issues::{CreateIssueInput, CreateParentCandidate, EditIssueInput, IssueView};
+use crate::store::issues::{CreateIssueInput, CreateParentCandidate, DuplicateIssueInput, EditIssueInput, IssueView};
 use crate::store::query::{DescendantCategoryCounts, ListIssue, TreeGroup, TreeView};
 use crate::store::sprints::{CreateSprintInput, EditSprintInput, SprintAt, SprintData, VelocityView};
 use crate::store::views::StoredView;
@@ -201,7 +201,14 @@ pub(crate) enum CreateView {
     Confirm,
 }
 
+pub(crate) struct DuplicateDraft {
+    pub(crate) source: String,
+    pub(crate) points: Option<f64>,
+    pub(crate) labels: Vec<String>,
+}
+
 pub(crate) struct CreateDialog {
+    pub(crate) duplicate: Option<DuplicateDraft>,
     pub(crate) ledger: Option<String>,
     pub(crate) project: String,
     pub(crate) issue_types: Vec<CreateIssueType>,
@@ -236,6 +243,10 @@ impl CreateDialog {
         self.priority_index
             .checked_sub(1)
             .and_then(|index| self.priorities.get(index).map(String::as_str))
+    }
+
+    pub(crate) fn points(&self) -> Option<f64> {
+        self.duplicate.as_ref().and_then(|draft| draft.points)
     }
 
     pub(crate) fn filtered_candidate_indices(&self) -> Vec<usize> {
@@ -1877,6 +1888,7 @@ impl App {
             && matches!(
                 parsed.id,
                 CommandId::Create
+                    | CommandId::Duplicate
                     | CommandId::Transition
                     | CommandId::Priority
                     | CommandId::Due
@@ -1913,6 +1925,7 @@ impl App {
         }
         match parsed.id {
             CommandId::Create => self.open_create_prefilled(&parsed.args),
+            CommandId::Duplicate => self.open_duplicate(&parsed.args),
             CommandId::Transition if parsed.args.is_empty() => self.open_status(),
             CommandId::Transition => {
                 let targets = self.command_targets();
@@ -4710,6 +4723,49 @@ impl App {
             self.status = Some(i18n::tui_labels(self.lang).no_items.to_owned());
             return Ok(());
         }
+        let mut dialog = self.create_dialog(project, None)?;
+        dialog.parent = selected
+            .filter(|row| {
+                self.store
+                    .validate_create_parent(&dialog.project, dialog.issue_type().hierarchy, Some(&row.key))
+                    .is_ok()
+            })
+            .map_or_else(String::new, |row| row.key);
+        self.modal = Some(Modal::Create(dialog));
+        Ok(())
+    }
+
+    fn open_duplicate(&mut self, arguments: &[String]) -> AppResult<()> {
+        let targets = self.command_targets();
+        if targets.len() > 1 {
+            self.status = Some(i18n::tui_duplicate_select_one(self.lang).to_owned());
+            return Ok(());
+        }
+        let Some((key, _)) = targets.into_iter().next() else {
+            self.command_unavailable();
+            return Ok(());
+        };
+        let source = self.store.issue(&key, false, false)?;
+        let mut dialog = self.create_dialog(source.project, Some(&source.issue_type))?;
+        dialog.summary = if arguments.is_empty() { source.summary } else { arguments.join(" ") };
+        dialog.priority_index = source
+            .priority
+            .as_ref()
+            .and_then(|priority| dialog.priorities.iter().position(|candidate| candidate == priority))
+            .map_or(0, |index| index + 1);
+        dialog.parent = source.parent.unwrap_or_default();
+        dialog.description = source.description;
+        dialog.description_edited = true;
+        dialog.duplicate = Some(DuplicateDraft {
+            source: source.key,
+            points: source.story_points,
+            labels: source.labels,
+        });
+        self.modal = Some(Modal::Create(dialog));
+        Ok(())
+    }
+
+    fn create_dialog(&mut self, project: String, issue_type: Option<&str>) -> AppResult<CreateDialog> {
         let loaded_config = config::load(&self.database)?;
         if let Some(warning) = config_warnings(&loaded_config, self.lang) {
             self.status = Some(warning);
@@ -4727,18 +4783,15 @@ impl App {
             .collect::<Vec<_>>();
         let issue_type_index = issue_types
             .iter()
-            .position(|issue_type| issue_type.name.eq_ignore_ascii_case("TASK"))
-            .or_else(|| issue_types.iter().position(|issue_type| issue_type.hierarchy == 0))
+            .position(|candidate| candidate.name.eq_ignore_ascii_case(issue_type.unwrap_or("TASK")))
+            .or_else(|| issue_types.iter().position(|candidate| candidate.hierarchy == 0))
             .unwrap_or(0);
-        let default_hierarchy = issue_types
+        let hierarchy = issue_types
             .get(issue_type_index)
             .ok_or_else(|| AppError::Invalid(format!("project {project} has no issue types")))?
             .hierarchy;
-        let parent = selected
-            .filter(|row| self.store.validate_create_parent(&project, default_hierarchy, Some(&row.key)).is_ok())
-            .map_or_else(String::new, |row| row.key);
         let priorities = configured.priorities.into_iter().map(|priority| priority.name).collect();
-        let candidates = self.store.create_parent_candidates(&project, default_hierarchy)?;
+        let candidates = self.store.create_parent_candidates(&project, hierarchy)?;
         let creation_day = crate::clock::today()?;
         let start_date = match create_config.effective_start().resolve(creation_day) {
             Ok(start) => start,
@@ -4757,7 +4810,8 @@ impl App {
             }
         };
         let description = issue_types[issue_type_index].description_template.clone().unwrap_or_default();
-        self.modal = Some(Modal::Create(CreateDialog {
+        Ok(CreateDialog {
+            duplicate: None,
             ledger: self.active_store().map(str::to_owned),
             project,
             issue_types,
@@ -4765,7 +4819,7 @@ impl App {
             priorities,
             priority_index: 0,
             summary: String::new(),
-            parent,
+            parent: String::new(),
             parent_summary: None,
             start: start_date.map(|date| date.to_string()).unwrap_or_default(),
             due: due_date.map(|date| date.to_string()).unwrap_or_default(),
@@ -4780,8 +4834,7 @@ impl App {
             candidates_open: false,
             warnings: Vec::new(),
             view: CreateView::Form,
-        }));
-        Ok(())
+        })
     }
 
     fn open_create_prefilled(&mut self, arguments: &[String]) -> AppResult<()> {
@@ -5033,7 +5086,7 @@ impl App {
         if required.contains("due_date") && dialog.due.trim().is_empty() {
             push_create_warning(&mut dialog.warnings, CreateField::Due, labels.create_due_required);
         }
-        if required.contains("story_points") {
+        if required.contains("story_points") && dialog.points().is_none() {
             push_create_warning(
                 &mut dialog.warnings,
                 CreateField::Summary,
@@ -5056,21 +5109,40 @@ impl App {
 
     fn create_confirmed_issue(&mut self, dialog: &mut CreateDialog) -> AppResult<bool> {
         crate::store::git_sync::fetch_before_create(&mut self.store);
-        let result = self.store.create_issue(
-            CreateIssueInput {
-                project: dialog.project.clone(),
-                issue_type: dialog.issue_type().name.clone(),
-                summary: dialog.summary.clone(),
-                parent: (!dialog.parent.trim().is_empty()).then(|| dialog.parent.trim().to_owned()),
-                priority: dialog.priority().map(str::to_owned),
-                start: (!dialog.start.trim().is_empty()).then(|| dialog.start.trim().to_owned()),
-                due: (!dialog.due.trim().is_empty()).then(|| dialog.due.trim().to_owned()),
-                points: None,
-                labels: Vec::new(),
-                description: dialog.description.clone(),
-            },
-            "tui",
-        );
+        let input = CreateIssueInput {
+            project: dialog.project.clone(),
+            issue_type: dialog.issue_type().name.clone(),
+            summary: dialog.summary.clone(),
+            parent: (!dialog.parent.trim().is_empty()).then(|| dialog.parent.trim().to_owned()),
+            priority: dialog.priority().map(str::to_owned),
+            start: (!dialog.start.trim().is_empty()).then(|| dialog.start.trim().to_owned()),
+            due: (!dialog.due.trim().is_empty()).then(|| dialog.due.trim().to_owned()),
+            points: None,
+            labels: Vec::new(),
+            description: dialog.description.clone(),
+        };
+        let result = if let Some(draft) = &dialog.duplicate {
+            self.store
+                .duplicate_issue(
+                    &draft.source,
+                    DuplicateIssueInput {
+                        issue_type: Some(input.issue_type),
+                        summary: Some(input.summary),
+                        parent: Some(input.parent),
+                        priority: Some(input.priority),
+                        start: input.start,
+                        due: input.due,
+                        points: Some(draft.points),
+                        labels: Some(draft.labels.clone()),
+                        description: Some(input.description),
+                        link: false,
+                    },
+                    "tui",
+                )
+                .map(|_| ())
+        } else {
+            self.store.create_issue(input, "tui").map(|_| ())
+        };
         match result {
             Ok(_) => {
                 self.finish_write(Ok(()))?;

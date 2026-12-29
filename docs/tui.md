@@ -105,6 +105,7 @@ Without an argument, a command opens the existing dialog. With an argument, it a
 | Command | Alias | Action |
 |---|---|---|
 | `:create [type] [summary]` | `:new` | Open issue creation, optionally prefilling type and summary |
+| `:duplicate [summary]` | `:dup` | Open issue duplication, optionally prefilling a replacement summary |
 | `:transition <status>` | `:st` | Change status |
 | `:priority <name\|none>` | `:pri` | Change or clear priority |
 | `:due <date\|none>` / `:start <date\|none>` / `:dates` | — | Change or open date fields |
@@ -186,6 +187,8 @@ Start and Due begin with the destination ledger's effective create defaults: loc
 If the selected issue is a valid parent for the default type—one hierarchy level above it in the same project—its key is prefilled. The type is never changed to `SUBTASK` merely because a task is selected. In the Parent field, typing searches all unarchived, unfinished valid parents in the project, even when the Issues list is filtered. Matches in the key come before matches in the summary, newest keys first. Up to eight candidates are shown; `↑` / `↓` move the highlight and `Enter` picks the highlighted key without creating the issue. An empty parent is allowed where the hierarchy permits it, and a complete key can still be typed by hand. Changing Type reloads the candidates.
 
 `Enter` from any field (or from Parent when there is no highlighted candidate) validates the form before writing: summary, configured type and priority, parent existence/project/hierarchy, date syntax and order, and the selected type's required fields. A required description is missing only when its body is blank or whitespace. Problems are shown inside the dialog, all entered values remain, and focus moves to the first field with a problem. A valid form opens a confirmation view with the ledger/project and every value, including the parent summary and description summary. `y` or `Enter` writes exactly once; `n` or `Esc` returns to the form. `Esc` from the form cancels. A write rejected after confirmation also returns to the form with its message and the entered values intact.
+
+**Duplicate (`:duplicate [summary]` or `:dup`).** In Issues, Detail, Sprint, Planning, or WBS, open the creation dialog for the selected or displayed issue. In Planning, clear extra marks if more than one issue is marked. The dialog shows the source key and prefills type, summary, priority, parent, and description. An optional summary replaces the original. Changing the type preserves the description. Start and Due use the destination ledger's create defaults. The confirmation shows the copied points and labels. Confirm to create the issue in the source ledger and project, including in the all-ledger view. TUI duplication does not add a clones link.
 
 **Sprint (`:sprint add`, `:sprint move`).** Available for hierarchy-0 issues. Choose an active or future sprint of the project, or "Move to backlog" when the issue is already in a sprint. A number supplied to `:sprint add` applies immediately. Epics cannot be put into sprints; for a subtask, move its parent.
 

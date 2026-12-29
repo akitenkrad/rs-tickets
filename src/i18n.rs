@@ -996,6 +996,7 @@ pub fn query_labels(lang: Lang) -> QueryLabels {
 pub fn tui_command_description(lang: Lang, name: &str) -> &'static str {
     match (lang, name) {
         (Lang::En, "create") => "Open issue creation; arguments prefill type and summary",
+        (Lang::En, "duplicate") => "Duplicate the selected issue",
         (Lang::En, "transition") => "Change the selected issue status",
         (Lang::En, "priority") => "Change priority",
         (Lang::En, "due") => "Change or clear the due date",
@@ -1028,6 +1029,7 @@ pub fn tui_command_description(lang: Lang, name: &str) -> &'static str {
         (Lang::En, "help") => "Open help",
         (Lang::En, "q") => "Quit",
         (Lang::Ja, "create") => "課題作成画面を開く（種類と要約は省略可）",
+        (Lang::Ja, "duplicate") => "選択した課題の複製画面を開く（件名は省略可）",
         (Lang::Ja, "transition") => "選択した課題の状態を変更",
         (Lang::Ja, "priority") => "優先度を変更",
         (Lang::Ja, "due") => "期限を変更または解除",
@@ -1098,6 +1100,23 @@ pub fn tui_command_unavailable(lang: Lang) -> &'static str {
         Lang::En => "Command is not available on this screen",
         Lang::Ja => "この画面では使えません",
     }
+}
+
+pub fn tui_duplicate_select_one(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Select only one issue to duplicate",
+        Lang::Ja => "複製する課題を1件だけ選んでください",
+    }
+}
+
+pub fn tui_duplicate_title(lang: Lang, source: &str, confirm: bool) -> String {
+    let title = match (lang, confirm) {
+        (Lang::En, false) => "Duplicate",
+        (Lang::En, true) => "Confirm duplicate",
+        (Lang::Ja, false) => "複製",
+        (Lang::Ja, true) => "複製の確認",
+    };
+    format!("{title} ({source})")
 }
 
 pub fn tui_command_points_value(lang: Lang) -> &'static str {
@@ -1236,6 +1255,13 @@ pub fn issue_created(lang: Lang, key: &str, summary: &str) -> String {
     match lang {
         Lang::En => format!("Created {key}: {summary}"),
         Lang::Ja => format!("{key} を作成しました: {summary}"),
+    }
+}
+
+pub fn issue_duplicated(lang: Lang, source: &str, key: &str, summary: &str) -> String {
+    match lang {
+        Lang::En => format!("Duplicated {source} as {key}: {summary}"),
+        Lang::Ja => format!("{source} を複製して {key} を作成しました: {summary}"),
     }
 }
 

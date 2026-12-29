@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandId {
     Create,
+    Duplicate,
     Transition,
     Priority,
     Due,
@@ -74,6 +75,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: &["new"],
         usage: "create [type] [summary]",
         screens: LIST_ONLY,
+    },
+    CommandSpec {
+        id: CommandId::Duplicate,
+        name: "duplicate",
+        aliases: &["dup"],
+        usage: "duplicate [summary]",
+        screens: ISSUES,
     },
     CommandSpec {
         id: CommandId::Transition,

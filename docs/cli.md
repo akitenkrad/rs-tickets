@@ -12,7 +12,7 @@ The examples use a project with the key `DEMO`. They omit `--db` and `--store`, 
 - [Exit statuses and errors](#exit-statuses-and-errors)
 - [Concepts](#concepts)
 - Projects: [`project`](#project), [`status`](#status), [`priority`](#priority), [`workflow`](#workflow)
-- Issues: [`create`](#create), [`show`](#show), [`edit`](#edit), [`transitions`](#transitions), [`transition`](#transition), [`comment`](#comment), [`link` and `unlink`](#link-and-unlink), [`log`](#log)
+- Issues: [`create`](#create), [`duplicate`](#duplicate), [`show`](#show), [`edit`](#edit), [`transitions`](#transitions), [`transition`](#transition), [`comment`](#comment), [`link` and `unlink`](#link-and-unlink), [`log`](#log)
 - Queries: [`list`](#list), [`view`](#view), [`stats`](#stats), [`pick`](#pick)
 - Recurring issues: [`recur`](#recur)
 - Sprints: [`sprint`](#sprint)
@@ -232,6 +232,19 @@ rs-tickets create --project DEMO --type Task --summary "Write the landing page" 
   --parent DEMO-1 --priority High --due 2026-12-20 --label web
 rs-tickets create --project DEMO --type Subtask --summary "Draft the hero copy" --parent DEMO-2
 ```
+
+## duplicate
+
+```text
+rs-tickets duplicate <KEY> [--summary <SUMMARY>] [--parent <KEY> | --no-parent]
+                     [--start <DATE>] [--due <DATE>] [--link]
+```
+
+Create one issue in the source issue's project. The new issue copies the type, summary, parent, priority, story points, labels, and exact description. Use `--summary` to replace the summary, or `--parent` or `--no-parent` to change the parent. Keys can be aliases or include the ledger name, as in `work:DEMO-2`. Completed and archived issues can also be duplicated.
+
+The new issue starts in the first status of category `new`. Comments, links, sprint assignments, children, history, and resolved and archived timestamps are not copied. A subtask's displayed sprint still follows its parent. Start and Due are populated only from `--start` and `--due`. Missing required fields produce the same `missing_fields` error as `create` and leave the next issue number available.
+
+With `--link`, the new issue **clones** the source issue. Creation, labels, and the optional link are recorded together as one `duplicate` operation. With `--json`, the command returns the new issue as `rs-tickets.issue/v1`.
 
 ## show
 

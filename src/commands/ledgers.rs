@@ -26,6 +26,10 @@ pub fn take_ledger_names(command: &mut Command) -> AppResult<Option<String>> {
         | Command::Transition { key, .. }
         | Command::Notes { key }
         | Command::Open { key, .. } => keys.push(key),
+        Command::Duplicate(arguments) => {
+            keys.push(&mut arguments.key);
+            keys.extend(arguments.parent.as_mut());
+        }
         Command::Edit(arguments) => {
             keys.push(&mut arguments.key);
             keys.extend(arguments.parent.as_mut());

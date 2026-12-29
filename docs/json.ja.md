@@ -8,7 +8,7 @@
 
 | Schema | Top-level keys in serialization order | Produced by |
 |---|---|---|
-| `rs-tickets.issue/v1` | `schema`, `key`, `project`, `seq`, `type`, `hierarchy`, `parent`, `summary`, `description`, `note_links`, `status`, `category`, `pinned`, `priority`, `start`, `due`, `story_points`, `labels`, `links`, `sprint`, `closed_sprints`, `created`, `updated`, `resolved`, `archived`, `version`, `comments?`, `history?` | `create`，`show`，`edit`，`transition`，`comment`，`link`，`unlink` |
+| `rs-tickets.issue/v1` | `schema`, `key`, `project`, `seq`, `type`, `hierarchy`, `parent`, `summary`, `description`, `note_links`, `status`, `category`, `pinned`, `priority`, `start`, `due`, `story_points`, `labels`, `links`, `sprint`, `closed_sprints`, `created`, `updated`, `resolved`, `archived`, `version`, `comments?`, `history?` | `create`，`duplicate`，`show`，`edit`，`transition`，`comment`，`link`，`unlink` |
 | `rs-tickets.list/v1` | `schema`, `query`, `total`, `issues` | `list` |
 | `rs-tickets.tree/v1` | `schema`, `query`, `groups` | `list --tree` |
 | `rs-tickets.stats/v1` | `schema`, `by_category`, `pinned_open`, `due_open` | `stats` |

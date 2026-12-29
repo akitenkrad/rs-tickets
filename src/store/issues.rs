@@ -15,7 +15,7 @@ use crate::sync::{EntityUid, OpId, Operation};
 
 use super::Store;
 use super::oplog::{OpGroup, append_apply_commit};
-use super::projects::{canonical_priority, ensure_project, resolve_issue_type, status};
+use super::projects::{canonical_priority, ensure_project, resolve_issue_type, resolve_project_key, status};
 use super::sprints::{SprintReference, issue_sprints};
 
 #[derive(Debug)]
@@ -30,6 +30,20 @@ pub struct CreateIssueInput {
     pub points: Option<f64>,
     pub labels: Vec<String>,
     pub description: String,
+}
+
+#[derive(Debug, Default)]
+pub struct DuplicateIssueInput {
+    pub issue_type: Option<String>,
+    pub summary: Option<String>,
+    pub parent: Option<Option<String>>,
+    pub priority: Option<Option<String>>,
+    pub start: Option<String>,
+    pub due: Option<String>,
+    pub points: Option<Option<f64>>,
+    pub labels: Option<Vec<String>>,
+    pub description: Option<String>,
+    pub link: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -205,86 +219,47 @@ impl Store {
     }
 
     pub fn create_issue(&mut self, input: CreateIssueInput, actor: &str) -> AppResult<IssueView> {
-        let mut input = input;
-        input.project = self.resolve_project_key(&input.project)?;
-        input.parent = input.parent.as_deref().map(|key| self.resolve_issue_key(key)).transpose()?;
-        model::validate_summary(&input.summary)?;
-        model::validate_points(input.points)?;
-        model::validate_dates(input.start.as_deref(), input.due.as_deref())?;
-        for label in &input.labels {
-            model::validate_label(label)?;
-        }
-        let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure_project(&transaction, &input.project)?;
-        input.priority = canonical_priority(&transaction, &input.project, input.priority.as_deref())?;
-        let (issue_type, hierarchy) = resolve_issue_type(&transaction, &input.project, &input.issue_type)?;
-        validate_hierarchy(&transaction, &input.project, hierarchy, input.parent.as_deref())?;
-        validate_required(
-            &transaction,
-            &input.project,
-            &issue_type,
-            RequiredValues {
-                due: input.due.as_deref(),
-                start: input.start.as_deref(),
-                priority: input.priority.as_deref(),
-                points: input.points,
-                description: &input.description,
-            },
-        )?;
-        let initial_status: String = transaction
-            .query_row(
-                "SELECT name FROM statuses WHERE project_key = ?1 AND category = 'new' ORDER BY position, name LIMIT 1",
-                [&input.project],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| AppError::Workflow(format!("project {} has no new status", input.project)))?;
-        let seq: i64 = transaction.query_row("SELECT next_seq FROM projects WHERE key = ?1", [&input.project], |row| row.get(0))?;
-        let key = format!("{}-{seq}", input.project);
-        let project_uid: EntityUid = transaction
-            .query_row("SELECT uid FROM projects WHERE key=?1", [&input.project], |row| row.get::<_, String>(0))?
-            .parse()
-            .map_err(|error| AppError::Internal(format!("invalid project uid: {error}")))?;
-        let parent_uid: Option<EntityUid> = input
-            .parent
-            .as_deref()
-            .map(|parent| {
-                transaction
-                    .query_row("SELECT uid FROM issues WHERE key=?1", [parent], |row| row.get::<_, String>(0))?
-                    .parse()
-                    .map_err(|error| AppError::Internal(format!("invalid parent uid: {error}")))
-            })
-            .transpose()?;
-        let mut fields = BTreeMap::<String, Value>::new();
-        fields.insert("issue_type".to_owned(), json!(issue_type));
-        fields.insert("parent".to_owned(), json!(parent_uid));
-        fields.insert("summary".to_owned(), json!(input.summary));
-        fields.insert("description".to_owned(), json!(input.description));
-        fields.insert("status".to_owned(), json!(initial_status));
-        fields.insert("priority".to_owned(), json!(input.priority));
-        fields.insert("start_date".to_owned(), json!(input.start));
-        fields.insert("due_date".to_owned(), json!(input.due));
-        fields.insert("story_points".to_owned(), json!(input.points));
-        fields.insert("resolved_at".to_owned(), Value::Null);
-        fields.insert("archived_at".to_owned(), Value::Null);
-        let labels = input.labels.into_iter().collect::<BTreeSet<_>>();
-        let mut group = OpGroup::new(&transaction, actor, now)?;
-        let issue_uid = group.new_entity();
-        group.push(
-            issue_uid,
-            Operation::IssueCreate {
-                project: project_uid.to_string(),
-                seq: u64::try_from(seq).map_err(|_| AppError::Internal("negative project sequence".to_owned()))?,
-                fields,
-            },
-        );
-        for label in labels {
-            group.push(issue_uid, Operation::LabelAdd { label });
-        }
+        let (key, _, group) = prepare_issue_creation(&transaction, input, actor)?;
         let operations = group.finish("create", format!("create {key}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.issue(&key, false, false)
+    }
+
+    /// Returns the resolved source key and the new issue.
+    pub fn duplicate_issue(&mut self, source: &str, input: DuplicateIssueInput, actor: &str) -> AppResult<(String, IssueView)> {
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let source = resolve_issue_key(&transaction, source)?;
+        let original = raw_issue(&transaction, &source)?;
+        let creation = CreateIssueInput {
+            project: original.project,
+            issue_type: input.issue_type.unwrap_or(original.issue_type),
+            summary: input.summary.unwrap_or(original.summary),
+            parent: input.parent.unwrap_or(original.parent),
+            priority: input.priority.unwrap_or(original.priority),
+            start: input.start,
+            due: input.due,
+            points: input.points.unwrap_or(original.points),
+            labels: match input.labels {
+                Some(labels) => labels,
+                None => labels(&transaction, &source)?,
+            },
+            description: input.description.unwrap_or(original.description),
+        };
+        let (key, new_uid, mut group) = prepare_issue_creation(&transaction, creation, actor)?;
+        if input.link {
+            group.push(
+                new_uid,
+                Operation::LinkAdd {
+                    link_type: LinkType::Cloners.database_name().to_owned(),
+                    link: issue_uid(&transaction, &source)?,
+                    external_id: None,
+                },
+            );
+        }
+        let operations = group.finish("duplicate", format!("duplicate {source} as {key}"));
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        Ok((source, self.issue(&key, false, false)?))
     }
 
     pub fn issue(&self, key: &str, include_comments: bool, include_history: bool) -> AppResult<IssueView> {
@@ -662,6 +637,85 @@ impl Store {
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<HashMap<_, _>, _>>()?)
     }
+}
+
+fn prepare_issue_creation(transaction: &Transaction<'_>, mut input: CreateIssueInput, actor: &str) -> AppResult<(String, EntityUid, OpGroup)> {
+    input.project = resolve_project_key(transaction, &input.project)?;
+    input.parent = input.parent.as_deref().map(|key| resolve_issue_key(transaction, key)).transpose()?;
+    model::validate_summary(&input.summary)?;
+    model::validate_points(input.points)?;
+    model::validate_dates(input.start.as_deref(), input.due.as_deref())?;
+    for label in &input.labels {
+        model::validate_label(label)?;
+    }
+    let now = clock::now()?;
+    ensure_project(transaction, &input.project)?;
+    input.priority = canonical_priority(transaction, &input.project, input.priority.as_deref())?;
+    let (issue_type, hierarchy) = resolve_issue_type(transaction, &input.project, &input.issue_type)?;
+    validate_hierarchy(transaction, &input.project, hierarchy, input.parent.as_deref())?;
+    validate_required(
+        transaction,
+        &input.project,
+        &issue_type,
+        RequiredValues {
+            due: input.due.as_deref(),
+            start: input.start.as_deref(),
+            priority: input.priority.as_deref(),
+            points: input.points,
+            description: &input.description,
+        },
+    )?;
+    let initial_status: String = transaction
+        .query_row(
+            "SELECT name FROM statuses WHERE project_key = ?1 AND category = 'new' ORDER BY position, name LIMIT 1",
+            [&input.project],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::Workflow(format!("project {} has no new status", input.project)))?;
+    let seq: i64 = transaction.query_row("SELECT next_seq FROM projects WHERE key = ?1", [&input.project], |row| row.get(0))?;
+    let key = format!("{}-{seq}", input.project);
+    let project_uid: EntityUid = transaction
+        .query_row("SELECT uid FROM projects WHERE key=?1", [&input.project], |row| row.get::<_, String>(0))?
+        .parse()
+        .map_err(|error| AppError::Internal(format!("invalid project uid: {error}")))?;
+    let parent_uid: Option<EntityUid> = input
+        .parent
+        .as_deref()
+        .map(|parent| {
+            transaction
+                .query_row("SELECT uid FROM issues WHERE key=?1", [parent], |row| row.get::<_, String>(0))?
+                .parse()
+                .map_err(|error| AppError::Internal(format!("invalid parent uid: {error}")))
+        })
+        .transpose()?;
+    let mut fields = BTreeMap::<String, Value>::new();
+    fields.insert("issue_type".to_owned(), json!(issue_type));
+    fields.insert("parent".to_owned(), json!(parent_uid));
+    fields.insert("summary".to_owned(), json!(input.summary));
+    fields.insert("description".to_owned(), json!(input.description));
+    fields.insert("status".to_owned(), json!(initial_status));
+    fields.insert("priority".to_owned(), json!(input.priority));
+    fields.insert("start_date".to_owned(), json!(input.start));
+    fields.insert("due_date".to_owned(), json!(input.due));
+    fields.insert("story_points".to_owned(), json!(input.points));
+    fields.insert("resolved_at".to_owned(), Value::Null);
+    fields.insert("archived_at".to_owned(), Value::Null);
+    let labels = input.labels.into_iter().collect::<BTreeSet<_>>();
+    let mut group = OpGroup::new(transaction, actor, now)?;
+    let issue_uid = group.new_entity();
+    group.push(
+        issue_uid,
+        Operation::IssueCreate {
+            project: project_uid.to_string(),
+            seq: u64::try_from(seq).map_err(|_| AppError::Internal("negative project sequence".to_owned()))?,
+            fields,
+        },
+    );
+    for label in labels {
+        group.push(issue_uid, Operation::LabelAdd { label });
+    }
+    Ok((key, issue_uid, group))
 }
 
 /// Resolves a key typed by the user: an issue's current key first, then an alias. A key that was
