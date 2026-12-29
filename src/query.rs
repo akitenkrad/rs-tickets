@@ -153,10 +153,9 @@ pub(crate) fn combine_and(left: &str, right: &str, order_override: Option<&str>)
         (false, true) => left_filter,
         (false, false) => format!("({left_filter}) AND ({right_filter})"),
     };
-    let order = order_override.map_or_else(
-        || if right_order.is_empty() { left_order } else { right_order },
-        |order| format!("ORDER BY {}", order.trim()),
-    );
+    let order = order_override.map_or(if right_order.is_empty() { left_order } else { right_order }, |order| {
+        format!("ORDER BY {}", order.trim())
+    });
     join_filter_order(filter, order)
 }
 

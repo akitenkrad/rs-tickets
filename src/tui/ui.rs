@@ -801,7 +801,7 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
             &app.graphics_detection,
             &points,
             &versions,
-            crate::clock::today().unwrap_or_else(|_| points.first().map_or_else(|| Date::MIN, |point| point.date)),
+            crate::clock::today().unwrap_or_else(|_| points.first().map_or(Date::MIN, |point| point.date)),
             plot.width,
             plot.height,
         )
