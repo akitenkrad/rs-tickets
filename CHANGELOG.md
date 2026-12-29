@@ -39,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Planning gives the focused table 75% of the width. Backlog starts ordered by
+  due date and grouped by parent, with fold controls, a live search, and counts
+  for matches and marks. Overdue dates and group counts are highlighted, and
+  the optional velocity graph is toggled with `V`.
+
 - Give each group in the full TUI key guide its own left-aligned row and match
   the space after the app name to the spacing between screen tabs.
 

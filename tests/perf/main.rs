@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use term_graphics::graphics::GraphicsPreference;
 
 #[test]
-fn planning_switch_and_move_three_thousand_issues() {
+fn planning_switch_search_and_move_three_thousand_issues() {
     unsafe {
         std::env::set_var("RS_TICKETS_NOW", "2026-12-02T03:04:05.678Z");
         std::env::set_var("TZ", "Asia/Tokyo");
@@ -22,17 +22,27 @@ fn planning_switch_and_move_three_thousand_issues() {
     Store::open(&db).unwrap().create_project("TASK", "TASK", "perf").unwrap();
     let mut connection = rusqlite::Connection::open(&db).unwrap();
     let transaction = connection.transaction().unwrap();
+    for index in 1..=30 {
+        transaction
+            .execute(
+                "INSERT INTO issues(key, project_key, seq, issue_type, summary, status, created_at, updated_at)
+                 VALUES (?1, 'TASK', ?2, 'Epic', ?3, 'To Do', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                rusqlite::params![format!("TASK-{}", index + 3_000), index + 3_000, format!("Planning group {index}")],
+            )
+            .unwrap();
+    }
     for index in 1..=3_000 {
         transaction
             .execute(
-                "INSERT INTO issues(key, project_key, seq, issue_type, summary, status, priority, story_points, created_at, updated_at)
-                 VALUES (?1, 'TASK', ?2, 'Task', ?3, 'To Do', ?4, ?5, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                "INSERT INTO issues(key, project_key, seq, issue_type, summary, status, priority, story_points, created_at, updated_at, parent_key)
+                 VALUES (?1, 'TASK', ?2, 'Task', ?3, 'To Do', ?4, ?5, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?6)",
                 rusqlite::params![
                     format!("TASK-{index}"),
                     index,
                     format!("Planning performance issue {index}"),
                     (index % 3 == 0).then_some("High"),
                     (index % 5 != 0).then_some((index % 13) as f64),
+                    format!("TASK-{}", 3_001 + index % 30),
                 ],
             )
             .unwrap();
@@ -47,15 +57,6 @@ fn planning_switch_and_move_three_thousand_issues() {
                     if index == 95 { "future" } else { "closed" },
                     (index != 95).then_some("2026-01-08T00:00:00Z"),
                 ],
-            )
-            .unwrap();
-    }
-    let target = transaction.last_insert_rowid();
-    for index in 1..=1_000 {
-        transaction
-            .execute(
-                "INSERT INTO sprint_issues(sprint_id, issue_key, added_at) VALUES (?1, ?2, '2026-01-01T00:00:00Z')",
-                rusqlite::params![target, format!("TASK-{index}")],
             )
             .unwrap();
     }
@@ -81,29 +82,49 @@ fn planning_switch_and_move_three_thousand_issues() {
     )
     .unwrap();
     let switch_started = Instant::now();
-    app.handle_key(Key::Char('5')).unwrap();
+    app.handle_key(Key::Char('3')).unwrap();
     let switch_elapsed = switch_started.elapsed();
-    let move_started = Instant::now();
-    app.handle_key(Key::Char('>')).unwrap();
-    let move_elapsed = move_started.elapsed();
+    assert!(app.is_planning());
+    assert_eq!(app.planning_backlog_keys().len(), 3_000);
+
     let memory_started = Instant::now();
     app.handle_key(Key::Char('o')).unwrap();
     app.handle_key(Key::Char('/')).unwrap();
-    for character in "issue 299".chars() {
+    let mut slowest_key = std::time::Duration::ZERO;
+    for character in "\"issue 299\" type:task".chars() {
+        let key_started = Instant::now();
         app.handle_key(Key::Char(character)).unwrap();
+        slowest_key = slowest_key.max(key_started.elapsed());
     }
+    assert_eq!(app.planning_backlog_keys().len(), 11);
     app.handle_key(Key::Enter).unwrap();
     let memory_elapsed = memory_started.elapsed();
+
+    app.handle_key(Key::Char('p')).unwrap();
+    app.handle_key(Key::Char('g')).unwrap();
+    let selected = app.planning_selected_key().unwrap().to_owned();
+    app.handle_key(Key::Char(':')).unwrap();
+    for character in "sprint add".chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+    let move_started = Instant::now();
+    app.handle_key(Key::Enter).unwrap();
+    let move_elapsed = move_started.elapsed();
+    assert_eq!(app.planning_sprint_keys(), vec![selected.as_str()]);
+    assert_eq!(app.planning_backlog_keys().len(), 10);
+
     eprintln!(
-        "planning 3,000 issues: switch {:.3} ms, move {:.3} ms, sort+filter {:.3} ms",
+        "planning 3,000 issues: switch {:.3} ms, move {:.3} ms, sort+filter {:.3} ms, slowest filter key {:.3} ms",
         switch_elapsed.as_secs_f64() * 1_000.0,
         move_elapsed.as_secs_f64() * 1_000.0,
         memory_elapsed.as_secs_f64() * 1_000.0,
+        slowest_key.as_secs_f64() * 1_000.0,
     );
     if !cfg!(debug_assertions) {
         assert!(switch_elapsed.as_millis() < 1_000, "planning switch took {switch_elapsed:?}");
         assert!(move_elapsed.as_millis() < 1_000, "planning move took {move_elapsed:?}");
         assert!(memory_elapsed.as_millis() < 250, "in-memory planning sort/filter took {memory_elapsed:?}");
+        assert!(slowest_key.as_millis() < 50, "one in-memory filter update took {slowest_key:?}");
     }
 }
 

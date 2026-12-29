@@ -120,7 +120,7 @@ fn tui_footer_defaults_to_compact_on_all_seven_screens() {
         (None, &["Enter 詳細", "/ 検索", "f フィルタ", "v ビュー"]),
         (Some('d'), &["Esc 戻る", "O ノート"]),
         (Some('2'), &["Enter 詳細", "x 完了済み", "[] スプリント"]),
-        (Some('3'), &["Space 印", "[] スプリント", "Enter 詳細"]),
+        (Some('3'), &["Space 印/開閉", "/ 絞込", "[] スプリント", "Enter 詳細/開閉"]),
         (Some('4'), &["Enter 詳細", "[] 7日移動", "+/- 拡大縮小", "t/T 今日"]),
         (Some('5'), &["Enter 詳細", "m 月⇄週", "[] 前/次", "v 保存ビュー"]),
         (Some('6'), &["Enter/e 変更"]),

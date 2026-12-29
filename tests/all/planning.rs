@@ -214,7 +214,11 @@ fn empty_planning_sprint_shows_actionable_dim_message() {
     let (_temp, db) = fixture();
     sprint(&mut Store::open(&db).unwrap(), "Empty");
     let mut app = app(&db);
-    app.handle_key(Key::Char('3')).unwrap();
+    press(&mut app, &[Key::Char('3')]);
+    let narrow = render(&app, 100, 24);
+    let first = narrow.lines().position(|line| line.contains("No issues. Use :sprint")).unwrap();
+    assert!(narrow.lines().skip(first + 1).any(|line| line.contains("Backlog to add")), "{narrow}");
+    press(&mut app, &[Key::Right]);
     let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
     terminal.draw(|frame| ui::draw(frame, &app)).unwrap();
     let buffer = terminal.backend().buffer();
@@ -233,7 +237,7 @@ fn empty_planning_sprint_shows_actionable_dim_message() {
         Box::new(NoopEditor),
     )
     .unwrap();
-    japanese.handle_key(Key::Char('3')).unwrap();
+    press(&mut japanese, &[Key::Char('3'), Key::Right]);
     let mut terminal = Terminal::new(TestBackend::new(160, 24)).unwrap();
     terminal.draw(|frame| ui::draw(frame, &japanese)).unwrap();
     let buffer = terminal.backend().buffer();
@@ -342,4 +346,428 @@ fn planning_points_typing_replaces_the_current_value() {
     app.handle_key(Key::Char('5')).unwrap();
     app.handle_key(Key::Enter).unwrap();
     assert_eq!(Store::open(&db).unwrap().issue(&key, false, false).unwrap().story_points, Some(5.0));
+}
+
+fn planning_issue(store: &mut Store, kind: &str, summary: &str, parent: Option<&str>, due: Option<String>, labels: &[&str]) -> String {
+    store
+        .create_issue(
+            CreateIssueInput {
+                project: "TASK".into(),
+                issue_type: kind.into(),
+                summary: summary.into(),
+                parent: parent.map(str::to_owned),
+                due,
+                labels: labels.iter().map(|label| (*label).to_owned()).collect(),
+                priority: None,
+                start: None,
+                points: None,
+                description: String::new(),
+            },
+            "test",
+        )
+        .unwrap()
+        .key
+}
+
+fn press(app: &mut App, keys: &[Key]) {
+    for key in keys {
+        app.handle_key(*key).unwrap();
+    }
+}
+
+fn type_text(app: &mut App, text: &str) {
+    for character in text.chars() {
+        app.handle_key(Key::Char(character)).unwrap();
+    }
+}
+
+#[test]
+fn planning_groups_start_by_due_state_and_headings_never_target_issues() {
+    let _clock = super::support::environment_lock();
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let urgent = planning_issue(&mut store, "Epic", "Urgent parent", None, None, &[]);
+    let quiet = planning_issue(&mut store, "Epic", "Quiet parent", None, None, &[]);
+    let future = planning_issue(&mut store, "Task", "Quiet child", Some(&quiet), None, &[]);
+    let today = rs_tickets::clock::today().unwrap();
+    let soon = planning_issue(
+        &mut store,
+        "Task",
+        "Soon child",
+        Some(&urgent),
+        Some(rs_tickets::time::saturating_add_days(today, 1).to_string()),
+        &[],
+    );
+    let overdue = planning_issue(
+        &mut store,
+        "Task",
+        "Overdue child",
+        Some(&urgent),
+        Some(rs_tickets::time::saturating_add_days(today, -1).to_string()),
+        &[],
+    );
+    let orphan = issue(&mut store, "Orphan", None);
+    let sprint_id = sprint(&mut store, "Plan");
+    let version = store.issue(&urgent, false, false).unwrap().version;
+    store.transition_issue(&urgent, "Done", Some(version), "test").unwrap();
+    drop(store);
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute("UPDATE issues SET archived_at = updated_at WHERE key = ?1", [&urgent])
+        .unwrap();
+    drop(connection);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3')]);
+    let screen = render(&app, 120, 26);
+    assert!(screen.contains(&format!("▾ {urgent} Urgent parent  2  overdue 1")), "{screen}");
+    assert!(
+        screen.contains(&format!("▸ {quiet} Quiet parent  1")) && screen.contains("▸ (no parent)"),
+        "{screen}"
+    );
+    assert!(!screen.contains("Quiet child"), "{screen}");
+    assert_eq!(app.planning_backlog_keys(), vec![&overdue, &soon, &future, &orphan]);
+    assert_eq!(app.planning_selected_key(), None);
+    press(&mut app, &[Key::Down, Key::Up]);
+    for command in ["sprint add", "sprint add 1", "points", "points 9"] {
+        super::support::tui_command(&mut app, command);
+        assert_eq!(
+            app.status_message(),
+            Some(rs_tickets::i18n::tui_command_unavailable(Lang::En)),
+            "{command}"
+        );
+    }
+    for key in ['s', 'O'] {
+        press(&mut app, &[Key::Char(key)]);
+        assert_eq!(app.status_message(), Some(rs_tickets::i18n::tui_command_unavailable(Lang::En)));
+    }
+    assert!(Store::open(&db).unwrap().sprint(sprint_id, true).unwrap().issues.unwrap().is_empty());
+    assert_eq!(Store::open(&db).unwrap().issue(&overdue, false, false).unwrap().story_points, None);
+
+    press(&mut app, &[Key::Down, Key::Char('p')]);
+    assert_eq!(app.planning_selected_key(), Some(overdue.as_str()));
+    press(&mut app, &[Key::Char('p')]);
+    assert_eq!(app.planning_selected_key(), Some(overdue.as_str()));
+    press(&mut app, &[Key::Char('z'), Key::Char('G')]);
+    assert_eq!(app.planning_selected_key(), None);
+    press(&mut app, &[Key::Enter, Key::Down]);
+    assert_eq!(app.planning_selected_key(), Some(orphan.as_str()));
+    press(&mut app, &[Key::Char('g'), Key::Char('Z')]);
+    render(&app, 120, 16);
+    press(&mut app, &[Key::Ctrl('d')]);
+    assert!(app.cursor() > 0);
+    press(&mut app, &[Key::Ctrl('u')]);
+    assert_eq!(app.cursor(), 0);
+    press(&mut app, &[Key::Char('o'), Key::Char('o')]);
+    assert_eq!(app.planning_backlog_keys(), vec![&future, &soon, &overdue, &orphan]);
+    press(&mut app, &[Key::Char('o'), Key::Char('o')]);
+    assert_eq!(app.planning_backlog_keys(), vec![&overdue, &soon, &future, &orphan]);
+}
+
+#[test]
+fn planning_search_is_live_and_restores_folds_and_filter_on_escape() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let first = planning_issue(&mut store, "Epic", "first", None, None, &[]);
+    let second = planning_issue(&mut store, "Epic", "設計 見直し", None, None, &[]);
+    let marked = planning_issue(&mut store, "Task", "Hidden child", Some(&first), None, &[]);
+    let found = planning_issue(&mut store, "Task", "Match TODAY", Some(&second), None, &["team-blue"]);
+    let sprint_id = sprint(&mut store, "Plan");
+    drop(store);
+    let mut app = app(&db);
+    press(
+        &mut app,
+        &[Key::Char('3'), Key::Char(' '), Key::Down, Key::Char(' '), Key::Up, Key::Enter],
+    );
+    let folded = render(&app, 120, 26);
+    assert!(folded.contains("▸ ") && folded.contains("*1"), "{folded}");
+    press(&mut app, &[Key::Char('1'), Key::Char('3'), Key::Char('r'), Key::Char('/')]);
+    type_text(&mut app, "parent:\"設計 見直し\"　label:TEAM-BLUE today");
+    assert_eq!(app.planning_backlog_keys(), vec![found.as_str()]);
+    let searching = render(&app, 120, 26);
+    assert!(
+        searching.contains("Backlog 1/2") && searching.contains("marked 1") && searching.contains("Match TODAY"),
+        "{searching}"
+    );
+    assert!(searching.lines().last().unwrap().contains("1 / 2"), "{searching}");
+    assert!(!searching.contains("Hidden child"), "{searching}");
+    press(&mut app, &[Key::Enter, Key::Char('/')]);
+    type_text(&mut app, " missing");
+    assert!(app.planning_backlog_keys().is_empty());
+    press(&mut app, &[Key::Esc]);
+    assert_eq!(app.planning_backlog_keys(), vec![found.as_str()]);
+    press(&mut app, &[Key::Esc]);
+    let cleared = render(&app, 120, 26);
+    assert!(
+        cleared.contains(&format!("▸ {first} first  1  *1")) && cleared.contains(&format!("▸ {second}")),
+        "{cleared}"
+    );
+    press(&mut app, &[Key::Char('/')]);
+    type_text(&mut app, "\"設計 見直し");
+    assert_eq!(app.planning_backlog_keys(), vec![found.as_str()]);
+    press(&mut app, &[Key::Enter]);
+    super::support::tui_command(&mut app, "points 7");
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.issue(&marked, false, false).unwrap().story_points, Some(7.0));
+    assert_eq!(store.issue(&found, false, false).unwrap().story_points, None);
+    drop(store);
+    super::support::tui_command(&mut app, "sprint add");
+    assert_eq!(app.planning_sprint_keys(), vec![marked.as_str()]);
+    assert_eq!(Store::open(&db).unwrap().sprint(sprint_id, true).unwrap().issues.unwrap().len(), 1);
+}
+
+#[test]
+fn planning_search_checks_exact_parent_numbers_and_due_boundaries() {
+    let _clock = super::support::environment_lock();
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let first = planning_issue(&mut store, "Epic", "first", None, None, &[]);
+    let second = planning_issue(&mut store, "Epic", "second", None, None, &[]);
+    drop(store);
+    let connection = Connection::open(&db).unwrap();
+    for (key, seq) in [(first, 268), (second, 2681)] {
+        connection
+            .execute(
+                "UPDATE issues SET key = ?1, seq = ?2 WHERE key = ?3",
+                params![format!("TASK-{seq}"), seq, key],
+            )
+            .unwrap();
+    }
+    drop(connection);
+    let mut store = Store::open(&db).unwrap();
+    let today = rs_tickets::clock::today().unwrap();
+    let date = |offset| Some(rs_tickets::time::saturating_add_days(today, offset).to_string());
+    let overdue = planning_issue(&mut store, "Task", "tool rs-tickets: cli", Some("TASK-268"), date(-1), &[]);
+    let boundary = planning_issue(&mut store, "Task", "Boundary", Some("TASK-2681"), date(14), &[]);
+    let later = planning_issue(&mut store, "Task", "Later", Some("TASK-2681"), date(15), &[]);
+    let none = issue(&mut store, "Without due", None);
+    drop(store);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3')]);
+    for (query, expected) in [
+        ("parent:268", vec![&overdue]),
+        ("PARENT:2681", vec![&boundary, &later]),
+        ("due:2w TYPE:as status:\"TO DO\" priority:none", vec![&overdue, &boundary]),
+        ("due:0d", vec![&overdue]),
+        ("due:overdue", vec![&overdue]),
+        ("due:none parent:none", vec![&none]),
+        ("rs-tickets:", vec![&overdue]),
+        ("due:abc due: label:", vec![&overdue, &boundary, &later, &none]),
+    ] {
+        press(&mut app, &[Key::Char('/')]);
+        type_text(&mut app, query);
+        assert_eq!(app.planning_backlog_keys(), expected, "{query}");
+        if query.starts_with("due:abc") {
+            assert!(render(&app, 120, 26).lines().last().unwrap().contains("ignored"));
+        }
+        press(&mut app, &[Key::Esc]);
+    }
+}
+
+#[test]
+fn planning_focus_and_filter_keep_columns_based_on_unfiltered_rows() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let due = planning_issue(&mut store, "Task", "Earlier", None, Some("2020-06-15".to_owned()), &[]);
+    store.add_issue_type("TASK", "Defect", 0, None, "test").unwrap();
+    let undated = planning_issue(&mut store, "Defect", "Undated", None, None, &[]);
+    let sprint_id = sprint(&mut store, "Plan");
+    let member = issue(&mut store, "Sprint member", None);
+    store.add_to_sprint(sprint_id, &[member], "test").unwrap();
+    drop(store);
+    let connection = Connection::open(&db).unwrap();
+    connection.execute("UPDATE issues SET priority = 'High' WHERE key = ?1", [&due]).unwrap();
+    connection
+        .execute("UPDATE issues SET story_points = 2 WHERE key = ?1", [&undated])
+        .unwrap();
+    drop(connection);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3')]);
+    assert_eq!(app.planning_backlog_keys(), vec![&due, &undated]);
+    let screen = render(&app, 120, 24);
+    let heading = screen.lines().find(|line| line.contains("Backlog 2")).unwrap();
+    assert_eq!(heading.chars().position(|character| character == '┐'), Some(89), "{screen}");
+    assert!(heading.contains("sort: due") && heading.contains("Sprint 1"), "{screen}");
+    let columns = screen.lines().find(|line| line.contains("Priority")).unwrap();
+    assert!(columns.split('│').nth(1).unwrap().contains("Type"), "{screen}");
+    assert!(!columns.split('│').nth(3).unwrap().contains("Type"), "{screen}");
+    assert!(screen.contains("2020-06-15"), "{screen}");
+    press(&mut app, &[Key::Char('/'), Key::Char('U'), Key::Enter]);
+    let filtered = render(&app, 120, 24);
+    assert!(
+        filtered
+            .lines()
+            .any(|line| line.contains("Priority") && line.contains("Type") && line.contains("Due")),
+        "{filtered}"
+    );
+    press(&mut app, &[Key::Esc, Key::Char('o')]);
+    assert_eq!(app.planning_backlog_keys(), vec![&undated, &due]);
+    press(&mut app, &[Key::Char('l')]);
+    let focused = render(&app, 120, 24);
+    let heading = focused.lines().find(|line| line.contains("Backlog 2")).unwrap();
+    assert_eq!(heading.chars().position(|character| character == '┐'), Some(29), "{focused}");
+    let columns = focused.lines().find(|line| line.contains("Points")).unwrap();
+    assert!(!columns.contains("Priority") && !columns.contains("Type"), "{focused}");
+    let backlog_columns = columns.split('│').nth(1).unwrap();
+    assert!(
+        backlog_columns.contains("Key") && !backlog_columns.contains("Points") && !backlog_columns.contains("Due"),
+        "{focused}"
+    );
+    assert_eq!(columns.matches("Summary").count(), 2, "{focused}");
+}
+
+#[test]
+fn planning_returns_sprint_issue_to_its_folded_group() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let parent = planning_issue(&mut store, "Epic", "Parent", None, None, &[]);
+    let returning = planning_issue(&mut store, "Task", "Returning", Some(&parent), None, &[]);
+    let staying = planning_issue(&mut store, "Task", "Staying", Some(&parent), None, &[]);
+    let sprint_id = sprint(&mut store, "Plan");
+    store.add_to_sprint(sprint_id, std::slice::from_ref(&returning), "test").unwrap();
+    drop(store);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3'), Key::Right]);
+    super::support::tui_command(&mut app, "backlog");
+    assert_eq!(app.planning_selected_key(), Some(returning.as_str()));
+    assert_eq!(app.planning_backlog_keys(), vec![&returning, &staying]);
+    let screen = render(&app, 120, 24);
+    assert!(screen.contains(&format!("▾ {parent} Parent  2")), "{screen}");
+}
+
+#[test]
+fn planning_velocity_toggles_history_while_summary_stays_visible() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let closed = sprint(&mut store, "Previous sprint");
+    sprint(&mut store, "Current sprint");
+    drop(store);
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute(
+            "UPDATE sprints SET state = 'closed', completed_at = '2026-01-08T00:00:00Z' WHERE id = ?1",
+            [closed],
+        )
+        .unwrap();
+    drop(connection);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3')]);
+    let hidden = render(&app, 120, 30);
+    assert!(!hidden.contains("Previous sprint") && hidden.contains("velocity "), "{hidden}");
+    press(&mut app, &[Key::Char('V')]);
+    let shown = render(&app, 120, 30);
+    assert!(
+        shown.contains("Previous sprint") && shown.contains("Planned 0 · completed 0 · velocity"),
+        "{shown}"
+    );
+    let short = render(&app, 120, 21);
+    assert!(
+        !short.contains("Previous sprint") && short.contains("Planned 0 · completed 0 · velocity"),
+        "{short}"
+    );
+    press(&mut app, &[Key::Char('1'), Key::Char('3')]);
+    assert!(render(&app, 120, 30).contains("Previous sprint"));
+    press(&mut app, &[Key::Char('V')]);
+    assert!(!render(&app, 120, 30).contains("Previous sprint"));
+}
+
+#[test]
+fn planning_due_dates_align_and_overdue_spans_keep_selection_style() {
+    use ratatui::style::{Color, Modifier};
+
+    let _clock = super::support::environment_lock();
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let parent = planning_issue(&mut store, "Epic", "Parent", None, None, &[]);
+    let old = planning_issue(&mut store, "Task", "Old due", Some(&parent), Some("2020-06-15".into()), &[]);
+    let today = rs_tickets::clock::today().unwrap();
+    let current = today.to_string();
+    let same_year = planning_issue(&mut store, "Task", "This year", Some(&parent), Some(current.clone()), &[]);
+    let without = planning_issue(&mut store, "Task", "No due", Some(&parent), None, &[]);
+    drop(store);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3')]);
+    let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+    terminal.draw(|frame| ui::draw(frame, &app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let (column, row) = (0..24)
+        .find_map(|row| {
+            let line = (0..120).map(|column| buffer[(column, row)].symbol()).collect::<String>();
+            line.find("overdue 1").map(|start| (u16::try_from(start).unwrap(), row))
+        })
+        .unwrap();
+    assert_eq!(buffer[(column, row)].fg, Color::Red);
+    assert!(buffer[(column, row)].modifier.contains(Modifier::REVERSED));
+
+    press(&mut app, &[Key::Down]);
+    assert_eq!(app.planning_selected_key(), Some(old.as_str()));
+    terminal.draw(|frame| ui::draw(frame, &app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let rows = [old, same_year, without].map(|key| {
+        (0..24)
+            .find_map(|row| {
+                let line = (0..120).map(|column| buffer[(column, row)].symbol()).collect::<String>();
+                line.contains(&key).then_some((row, line))
+            })
+            .unwrap()
+    });
+    let due_start = rows[0].1.find("2020-06-15").unwrap();
+    let date_cell = &buffer[(u16::try_from(due_start).unwrap(), rows[0].0)];
+    assert_eq!(date_cell.fg, Color::Red);
+    assert!(date_cell.modifier.contains(Modifier::REVERSED));
+    assert!(rows[1].1[due_start..].starts_with(&current[5..]), "{rows:?}");
+    assert!(rows[2].1[due_start..].starts_with("- "), "{rows:?}");
+    assert_eq!(rows[0].1.find("Old due"), rows[1].1.find("This year"));
+    assert_eq!(rows[1].1.find("This year"), rows[2].1.find("No due"));
+}
+
+#[test]
+fn planning_configured_keys_take_precedence_over_screen_actions() {
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let first = issue(&mut store, "First", None);
+    let second = issue(&mut store, "Second", None);
+    let sprint_id = sprint(&mut store, "Plan");
+    drop(store);
+
+    std::fs::write(
+        rs_tickets::config::path(&db),
+        "[tui]\nlayout = \"dvorak\"\n[tui.keys]\nup = \"p\"\ntransition = \"z\"\n",
+    )
+    .unwrap();
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3'), Key::Char('h')]);
+    assert_eq!(app.planning_selected_key(), Some(second.as_str()));
+    press(&mut app, &[Key::Char('p')]);
+    assert_eq!(app.planning_selected_key(), Some(first.as_str()));
+    press(&mut app, &[Key::Char('z')]);
+    let screen = render(&app, 120, 26);
+    assert!(screen.contains("Select status"), "{screen}");
+    press(&mut app, &[Key::Esc, Key::Char('n')]);
+    assert_eq!(app.planning_selected_key(), None);
+    press(&mut app, &[Key::Char('d')]);
+    assert_eq!(app.planning_selected_key(), Some(first.as_str()));
+    assert!(Store::open(&db).unwrap().sprint(sprint_id, true).unwrap().issues.unwrap().is_empty());
+}
+
+#[test]
+fn planning_group_with_an_issue_due_today_starts_open() {
+    let _clock = super::support::environment_lock();
+    let (_temp, db) = fixture();
+    let mut store = Store::open(&db).unwrap();
+    let parent = planning_issue(&mut store, "Epic", "Parent", None, None, &[]);
+    let today = rs_tickets::clock::today().unwrap().to_string();
+    planning_issue(&mut store, "Task", "Due today", Some(&parent), Some(today), &[]);
+    drop(store);
+
+    let mut app = app(&db);
+    press(&mut app, &[Key::Char('3')]);
+    let screen = render(&app, 120, 26);
+    assert!(screen.contains(&format!("▾ {parent} Parent  1")), "{screen}");
+    assert!(screen.contains("Due today"), "{screen}");
 }

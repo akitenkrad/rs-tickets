@@ -252,8 +252,7 @@ impl Store {
         })
     }
 
-    /// Loads the planning backlog without the labels, links, and sprint history
-    /// enrichment required by the general-purpose list command.
+    /// Loads the planning backlog with searchable labels, without links or sprint history.
     pub(crate) fn planning_backlog_issues(&self, project: &str) -> AppResult<Vec<ListIssue>> {
         let project = self.resolve_project_key(project)?;
         let sql = format!(
@@ -273,7 +272,30 @@ impl Store {
             issue_select(),
             issue_from()
         );
-        query_issue_rows_basic(self.connection(), &sql, &[project.into()], clock::today()?)
+        let values = [project.into()];
+        let mut issues = query_issue_rows_basic(self.connection(), &sql, &values, clock::today()?)?;
+        let positions = issue_positions(&issues);
+        enrich_labels(
+            self.connection(),
+            &mut issues,
+            &positions,
+            "SELECT issue_key, label FROM labels
+             WHERE issue_key IN (SELECT key FROM issues WHERE project_key = ?1)
+             ORDER BY issue_key, label",
+            &values,
+        )?;
+        Ok(issues)
+    }
+
+    /// Fetches parent summaries in one query, including completed and archived parents.
+    pub(crate) fn planning_parent_summaries(&self, project: &str) -> AppResult<HashMap<String, String>> {
+        let mut statement = self.connection().prepare(
+            "SELECT key, summary FROM issues
+             WHERE key IN (SELECT parent_key FROM issues WHERE project_key = ?1 AND parent_key IS NOT NULL)",
+        )?;
+        Ok(statement
+            .query_map([project], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?)
     }
 
     /// Loads current members of one sprint using a single query and no list-only enrichment.
@@ -551,21 +573,37 @@ fn load_issue(connection: &Connection, key: &str, today: jiff::civil::Date) -> A
     issues.pop().ok_or_else(|| AppError::NotFound(format!("issue {key}")))
 }
 
-fn enrich_issues(connection: &Connection, issues: &mut [ListIssue]) -> AppResult<()> {
-    let positions = issues
-        .iter()
-        .enumerate()
-        .map(|(index, issue)| (issue.key.clone(), index))
-        .collect::<HashMap<_, _>>();
-    let mut label_statement = connection.prepare("SELECT issue_key, label FROM labels ORDER BY issue_key, label")?;
-    let labels = label_statement
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
-        .collect::<Result<Vec<_>, _>>()?;
-    for (key, label) in labels {
+fn issue_positions(issues: &[ListIssue]) -> HashMap<String, usize> {
+    issues.iter().enumerate().map(|(index, issue)| (issue.key.clone(), index)).collect()
+}
+
+fn enrich_labels(
+    connection: &Connection,
+    issues: &mut [ListIssue],
+    positions: &HashMap<String, usize>,
+    sql: &str,
+    values: &[rusqlite::types::Value],
+) -> AppResult<()> {
+    let mut statement = connection.prepare(sql)?;
+    let labels = statement.query_map(params_from_iter(values), |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+    for label in labels {
+        let (key, label) = label?;
         if let Some(index) = positions.get(&key) {
             issues[*index].labels.push(label);
         }
     }
+    Ok(())
+}
+
+fn enrich_issues(connection: &Connection, issues: &mut [ListIssue]) -> AppResult<()> {
+    let positions = issue_positions(issues);
+    enrich_labels(
+        connection,
+        issues,
+        &positions,
+        "SELECT issue_key, label FROM labels ORDER BY issue_key, label",
+        &[],
+    )?;
     let mut link_statement = connection.prepare("SELECT link_type, source_key, target_key FROM links ORDER BY id")?;
     let links = link_statement
         .query_map([], |row| {

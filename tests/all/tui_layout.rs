@@ -643,13 +643,35 @@ fn full_footer_and_help_show_every_group_and_pair_for_each_screen_and_language()
             &[Key::Char('3')],
             &[
                 ("Move", &[("↑↓/jk", "row"), ("←→/hl", "table"), ("[]", "sprint")]),
-                ("Issue", &[("Enter", "details"), ("O", "notes"), ("s", "status")]),
-                ("Plan", &[("Space", "mark"), ("o", "sort"), ("/", "filter"), ("Esc", "clear filter")]),
+                ("Issue", &[("Enter", "details/fold"), ("O", "notes"), ("s", "status")]),
+                (
+                    "Plan",
+                    &[
+                        ("Space", "mark/fold"),
+                        ("p", "group"),
+                        ("z/Z", "fold/open all"),
+                        ("o", "sort"),
+                        ("/", "filter"),
+                        ("Esc", "cancel/clear filter"),
+                        ("V", "velocity"),
+                    ],
+                ),
             ],
             &[
                 ("移動", &[("↑↓/jk", "行"), ("←→/hl", "表"), ("[]", "スプリント")]),
-                ("課題", &[("Enter", "詳細"), ("O", "ノート"), ("s", "ステータス")]),
-                ("計画", &[("Space", "印"), ("o", "並び"), ("/", "絞込"), ("Esc", "絞込を消す")]),
+                ("課題", &[("Enter", "詳細/開閉"), ("O", "ノート"), ("s", "ステータス")]),
+                (
+                    "計画",
+                    &[
+                        ("Space", "印/開閉"),
+                        ("p", "グループ"),
+                        ("z/Z", "すべて畳む/開く"),
+                        ("o", "並び"),
+                        ("/", "絞込"),
+                        ("Esc", "絞込の取消/解除"),
+                        ("V", "velocity"),
+                    ],
+                ),
             ],
         ),
         (

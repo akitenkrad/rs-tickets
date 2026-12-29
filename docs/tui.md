@@ -66,7 +66,7 @@ Resolved movement keys are used on every screen and in every dialog that uses th
 | `g` / `G` | First / last row (top / end of the details; also in choice dialogs) |
 | `Ctrl+d` / `Ctrl+u` | Half a page down / up (half the rows shown) |
 | `Enter` | Show the details of the selected issue |
-| `Esc` | Go back from the details; on Issues, leave a search, or else clear the filter; on Planning, clear the filter; otherwise nothing |
+| `Esc` | Go back from the details; on Issues, leave a search, or else clear the filter; on Planning, cancel filter entry or clear the confirmed filter; otherwise nothing |
 | `←` `→`, `h` `l` | The arrows always mean the same as `h` / `l`: on Issues and WBS fold / open (or select the parent); on Planning switch tables; on Calendar move one day |
 
 ### Keyboard layouts
@@ -222,7 +222,7 @@ If the selected issue is a valid parent for the default type—one hierarchy lev
 
 ## Detail view
 
-`Enter` on the Issues, Sprint, Planning, WBS, or Calendar screen opens the details of an issue: fields, links, the Markdown description, comments, and history.
+`Enter` on an issue row in Issues, Sprint, Planning, WBS, or Calendar opens its details: fields, links, the Markdown description, comments, and history.
 
 | Key | Action |
 |---|---|
@@ -387,9 +387,37 @@ All writes use the same operations as the CLI, record the actor `tui`, and pass 
 
 ## Sprint planning
 
-Open Planning with `3`. Tab order is Issues → Sprint → Planning → WBS → Calendar → Settings. The left table contains incomplete, unarchived level-zero Backlog issues which are not in an active or future sprint. The right table contains every issue in the selected active or future sprint, including dimmed completed issues.
+Open Planning with `3`. The left table contains incomplete, unarchived level-zero Backlog issues outside active and future sprints. The right table shows the selected sprint, with completed issues dimmed. The focused table uses 75% of the width. The other table shows only Key and Summary. In the focused table, Type and Priority appear when their values vary across the table’s unfiltered rows. Due dates in the current year show as `MM-DD`, other years as `YYYY-MM-DD`, and unset dates as `-`. Overdue dates and group overdue counts are red.
 
-Use `[`/`]` to select a sprint, the configured left/right keys or the arrow keys to change tables, the configured up/down keys, `g`/`G`, and `Ctrl+d`/`Ctrl+u` to move, and Space to mark multiple rows. The transition key (`s` by default) opens the status chooser for the selected issue. `:sprint add` moves marked Backlog issues into the selected sprint and `:backlog` returns marked incomplete sprint issues to the Backlog. Each batch is one operation. `:points` edits points, `o` cycles Backlog ordering, `/` filters by key or summary (`Esc` clears the filter), `:sprint new` creates a sprint, and Enter opens details. The summary shows planned and completed points, the average velocity of the latest three closed sprints, load, and unestimated count. Up to six closed-sprint velocity rows are shown when space permits.
+| Key | Action |
+|---|---|
+| `←` `→` or the configured left/right keys | Focus Backlog or Sprint |
+| `↑` `↓`, configured up/down keys, `g` / `G`, `Ctrl+d` / `Ctrl+u` | Move through visible rows, including group headings |
+| `[` / `]` | Select the previous / next sprint |
+| `Enter` / `Space` | On a heading, fold or open the group. On an issue, open details / toggle the mark |
+| `p` | Switch between grouping by parent and a flat Backlog |
+| `z` / `Z` | Fold / open all Backlog groups |
+| `o` | Cycle Priority → Due → Points → Key |
+| `/` / `Esc` | Start editing the filter / cancel editing or clear a confirmed filter |
+| `V` | Toggle the velocity graph when there is room |
+| `s` (configurable) / `O` | Open the issue’s status chooser / notes |
+
+Backlog starts sorted by Due, with undated issues last. Unestimated issues sort last under Points. Groups follow the order of their first issue, with the no-parent group last. If all Backlog issues have no parent, the table is flat. Groups with an overdue issue or one due today or within the next seven days start open. Changes to folds survive refreshes and tab switches.
+
+Typing after `/` filters Backlog immediately and shows the match count and total. `Enter` confirms the filter. `Esc` while editing restores the previous filter, and `Esc` after confirmation clears it. Separate terms with whitespace, including full-width spaces. All terms must match and case is ignored. Quotes keep spaces inside one term, including when the closing quote is still being typed. Plain terms match part of the issue key, summary, label, parent key, or parent summary. Use these conditions for specific fields.
+
+| Condition | Matches |
+|---|---|
+| `due:overdue` / `due:none` | An overdue issue / an issue with no due date |
+| `due:Nd` / `due:Nw` | Due on or before today plus N days / weeks, including overdue issues |
+| `type:`, `status:`, `priority:`, `label:` | Part of the field value. `priority:none` matches issues with no priority |
+| `parent:268`, `parent:"Design review"`, `parent:none` | Exact parent number, part of the parent key or summary, or no parent |
+
+Empty or invalid conditions are reported in the input line and ignored. An unrecognized prefix is part of a plain term. Matching groups open while filtered, and clearing the filter restores their previous folds.
+
+Marks count even when a group is folded or a filter hides the issue. The table title shows the total marked, and folded headings show the marks they contain. `:sprint add` moves marked Backlog issues to the selected sprint, or the selected Backlog issue if there are no marks there. `:backlog` returns incomplete sprint issues. Each batch is one operation. `:points` edits points and `:sprint new` creates a sprint. A group heading without marks provides no issue target.
+
+The summary shows planned and completed points, the average velocity of the latest three closed sprints, load, and the unestimated count. The graph starts hidden. When enabled, it shows up to six closed sprints if the terminal is tall enough.
 
 ## Obsidian notes
 

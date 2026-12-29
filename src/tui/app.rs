@@ -32,6 +32,7 @@ use crate::viz::progress::ProgressCounts;
 use super::calendar::{self, CalendarIssue, CalendarMode};
 use super::command::{self, CommandId, History, ParseError};
 use super::editor::{CrosstermTerminalMode, Editor, EditorCommand, ProcessEditor, command_exists, resolve_editor_command};
+use super::planning::Backlog;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const WBS_ZOOM_DAYS: [i64; 6] = [14, 30, 60, 90, 180, 365];
@@ -101,25 +102,6 @@ impl Screen {
 pub(crate) enum PlanningFocus {
     Backlog,
     Sprint,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PlanningSort {
-    Priority,
-    Due,
-    Points,
-    Key,
-}
-
-impl PlanningSort {
-    fn next(self) -> Self {
-        match self {
-            Self::Priority => Self::Due,
-            Self::Due => Self::Points,
-            Self::Points => Self::Key,
-            Self::Key => Self::Priority,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -747,9 +729,6 @@ pub(crate) enum Modal {
         field: ObsidianSettingField,
         value: String,
     },
-    PlanningSearch {
-        value: String,
-    },
     PlanningPoints {
         key: String,
         version: i64,
@@ -975,16 +954,13 @@ pub struct App {
     sprint_selected: usize,
     sprint_sort: SprintSort,
     planning_focus: PlanningFocus,
-    planning_backlog_all: Vec<ListIssue>,
-    planning_backlog: Vec<ListIssue>,
+    planning_backlog: Backlog,
     planning_sprint: Vec<ListIssue>,
     planning_velocity: Option<VelocityView>,
-    planning_backlog_selected: usize,
     planning_sprint_selected: usize,
     planning_backlog_marks: BTreeSet<String>,
     planning_sprint_marks: BTreeSet<String>,
-    planning_sort: PlanningSort,
-    planning_filter: String,
+    planning_show_velocity: bool,
     wbs_source: WbsSource,
     wbs_sprint_id: Option<i64>,
     wbs_tree: TreeView,
@@ -1149,16 +1125,13 @@ impl App {
             sprint_selected: 0,
             sprint_sort: SprintSort::Key,
             planning_focus: PlanningFocus::Backlog,
-            planning_backlog_all: Vec::new(),
-            planning_backlog: Vec::new(),
+            planning_backlog: Backlog::default(),
             planning_sprint: Vec::new(),
             planning_velocity: None,
-            planning_backlog_selected: 0,
             planning_sprint_selected: 0,
             planning_backlog_marks: BTreeSet::new(),
             planning_sprint_marks: BTreeSet::new(),
-            planning_sort: PlanningSort::Priority,
-            planning_filter: String::new(),
+            planning_show_velocity: false,
             wbs_source: WbsSource::Issues,
             wbs_sprint_id: None,
             wbs_tree: tree.clone(),
@@ -1225,6 +1198,10 @@ impl App {
 
     pub fn handle_key(&mut self, key: Key) -> AppResult<()> {
         self.status = None;
+        if self.screen == Screen::Planning && self.planning_backlog.editing() {
+            self.planning_backlog.handle_search_key(key, crate::clock::today()?);
+            return Ok(());
+        }
         if self.command_line.is_some() {
             return self.handle_command_key(key);
         }
@@ -1323,7 +1300,7 @@ impl App {
     }
 
     pub fn planning_backlog_keys(&self) -> Vec<&str> {
-        self.planning_backlog.iter().map(|issue| issue.key.as_str()).collect()
+        self.planning_backlog.matching().map(|issue| issue.key.as_str()).collect()
     }
 
     pub fn planning_sprint_keys(&self) -> Vec<&str> {
@@ -1504,7 +1481,7 @@ impl App {
             Screen::Detail => usize::from(self.detail_scroll),
             Screen::Sprint => self.sprint_selected,
             Screen::Planning => match self.planning_focus {
-                PlanningFocus::Backlog => self.planning_backlog_selected,
+                PlanningFocus::Backlog => self.planning_backlog.cursor(),
                 PlanningFocus::Sprint => self.planning_sprint_selected,
             },
             Screen::Wbs => self.wbs_selected,
@@ -1549,7 +1526,7 @@ impl App {
                 .sum(),
             Screen::List | Screen::Detail => self.tree.groups.iter().map(matched_group_count).sum(),
             Screen::Sprint => self.sprint_rows.len(),
-            Screen::Planning => self.planning_backlog.len() + self.planning_sprint.len(),
+            Screen::Planning => self.planning_backlog.matching().len() + self.planning_sprint.len(),
             Screen::Wbs => self.wbs_all_rows.len(),
             Screen::Calendar => self.calendar_issues.len() + self.calendar_undated,
             Screen::Settings => 0,
@@ -1682,16 +1659,12 @@ impl App {
         self.planning_focus
     }
 
-    pub(crate) fn planning_backlog(&self) -> &[ListIssue] {
+    pub(crate) fn planning_backlog(&self) -> &Backlog {
         &self.planning_backlog
     }
 
     pub(crate) fn planning_sprint(&self) -> &[ListIssue] {
         &self.planning_sprint
-    }
-
-    pub(crate) fn planning_backlog_selected(&self) -> usize {
-        self.planning_backlog_selected
     }
 
     pub(crate) fn planning_sprint_selected(&self) -> usize {
@@ -1704,6 +1677,10 @@ impl App {
 
     pub(crate) fn planning_sprint_marks(&self) -> &BTreeSet<String> {
         &self.planning_sprint_marks
+    }
+
+    pub(crate) fn planning_show_velocity(&self) -> bool {
+        self.planning_show_velocity
     }
 
     pub(crate) fn planning_velocity(&self) -> Option<&VelocityView> {
@@ -1909,7 +1886,7 @@ impl App {
         let mut issue_keys = BTreeSet::new();
         issue_keys.extend(self.rows.iter().map(|row| split_row_key(&row.key).1.to_owned()));
         issue_keys.extend(self.sprint_rows.iter().map(|issue| issue.key.clone()));
-        issue_keys.extend(self.planning_backlog.iter().map(|issue| issue.key.clone()));
+        issue_keys.extend(self.planning_backlog.matching().map(|issue| issue.key.clone()));
         issue_keys.extend(self.planning_sprint.iter().map(|issue| issue.key.clone()));
         issue_keys.extend(self.wbs_all_rows.iter().map(|row| row.key.clone()));
         issue_keys.extend(self.calendar_issues.iter().map(|issue| split_row_key(&issue.key).1.to_owned()));
@@ -2113,8 +2090,7 @@ impl App {
                 Ok(())
             }
             CommandId::Sort => {
-                self.planning_sort = self.planning_sort.next();
-                self.sort_planning_backlog();
+                self.planning_backlog.cycle_sort();
                 Ok(())
             }
             CommandId::View if parsed.args.is_empty() && self.screen == Screen::Calendar => self.open_calendar_views(),
@@ -2239,7 +2215,7 @@ impl App {
             return self.selected_identity().into_iter().collect();
         }
         self.planning_backlog
-            .iter()
+            .all()
             .filter(|issue| self.planning_backlog_marks.contains(&issue.key))
             .chain(
                 self.planning_sprint
@@ -2483,7 +2459,8 @@ impl App {
         if let Some(step) = self.movement(key) {
             match self.planning_focus {
                 PlanningFocus::Backlog => {
-                    self.planning_backlog_selected = moved(self.planning_backlog_selected, step, self.planning_backlog.len());
+                    let cursor = moved(self.planning_backlog.cursor(), step, self.planning_backlog.row_count());
+                    self.planning_backlog.set_cursor(cursor);
                 }
                 PlanningFocus::Sprint => {
                     self.planning_sprint_selected = moved(self.planning_sprint_selected, step, self.planning_sprint.len());
@@ -2492,27 +2469,19 @@ impl App {
             return Ok(());
         }
         match key {
-            Key::Esc if !self.planning_filter.is_empty() => {
-                self.planning_filter.clear();
-                self.apply_planning_filter();
-            }
+            Key::Esc if !self.planning_backlog.filter().is_empty() => self.planning_backlog.clear_filter(),
             Key::Char('[') => self.cycle_sprint(-1)?,
             Key::Char(']') => self.cycle_sprint(1)?,
+            Key::Enter | Key::Char(' ') if self.planning_focus == PlanningFocus::Backlog && self.planning_backlog.toggle_selected_group() => {}
             Key::Char(' ') => self.toggle_planning_mark(),
-            Key::Char('o') => {
-                let selected = self.planning_backlog.get(self.planning_backlog_selected).map(|issue| issue.key.clone());
-                self.planning_sort = self.planning_sort.next();
-                self.sort_planning_backlog();
-                if let Some(selected) = selected
-                    && let Some(index) = self.planning_backlog.iter().position(|issue| issue.key == selected)
-                {
-                    self.planning_backlog_selected = index;
-                }
-            }
+            Key::Char('o') => self.planning_backlog.cycle_sort(),
+            Key::Char('p') => self.planning_backlog.toggle_grouping(),
+            Key::Char('z') => self.planning_backlog.set_all_open(false),
+            Key::Char('Z') => self.planning_backlog.set_all_open(true),
+            Key::Char('V') => self.planning_show_velocity = !self.planning_show_velocity,
             Key::Char('/') => {
-                self.modal = Some(Modal::PlanningSearch {
-                    value: self.planning_filter.clone(),
-                })
+                self.planning_focus = PlanningFocus::Backlog;
+                self.planning_backlog.begin_search();
             }
             Key::Enter => self.enter_planning_issue()?,
             Key::Char('O') => self.open_selected_notes()?,
@@ -3487,28 +3456,6 @@ impl App {
                 }
                 _ => true,
             },
-            Modal::PlanningSearch { value } => match key {
-                Key::Backspace => {
-                    value.pop();
-                    true
-                }
-                Key::Char(character) => {
-                    value.push(character);
-                    true
-                }
-                Key::Enter => {
-                    self.planning_filter.clone_from(value);
-                    let selected = self.planning_backlog.get(self.planning_backlog_selected).map(|issue| issue.key.clone());
-                    self.apply_planning_filter();
-                    if let Some(selected) = selected
-                        && let Some(index) = self.planning_backlog.iter().position(|issue| issue.key == selected)
-                    {
-                        self.planning_backlog_selected = index;
-                    }
-                    false
-                }
-                _ => true,
-            },
             Modal::PlanningPoints {
                 key: issue_key,
                 version,
@@ -3940,7 +3887,7 @@ impl App {
         self.selected_row()
             .map(|row| row.project.clone())
             .or_else(|| self.sprint_rows.first().map(|issue| issue.project.clone()))
-            .or_else(|| self.planning_backlog.first().map(|issue| issue.project.clone()))
+            .or_else(|| self.planning_backlog.all().next().map(|issue| issue.project.clone()))
             .or_else(|| self.planning_sprint.first().map(|issue| issue.project.clone()))
             .or_else(|| self.wbs_rows.first().map(|row| row.project.clone()))
             .or_else(|| self.calendar_issues.first().map(|issue| issue.project.clone()))
@@ -4008,34 +3955,22 @@ impl App {
     }
 
     fn reload_planning_rows(&mut self) -> AppResult<()> {
-        let backlog_key = self.planning_backlog.get(self.planning_backlog_selected).map(|issue| issue.key.clone());
-        let sprint_key = self.planning_sprint.get(self.planning_sprint_selected).map(|issue| issue.key.clone());
         let project = self
             .selected_sprint()
             .map(|sprint| sprint.project.clone())
             .or_else(|| self.store.projects().ok()?.projects.first().map(|project| project.key.clone()));
-        let Some(project) = project else {
-            self.planning_backlog_all.clear();
-            self.planning_backlog.clear();
-            self.planning_sprint.clear();
-            self.planning_velocity = None;
-            return Ok(());
+        let (issues, parents) = match project {
+            Some(project) => (
+                self.store.planning_backlog_issues(&project)?,
+                self.store.planning_parent_summaries(&project)?,
+            ),
+            None => (Vec::new(), HashMap::new()),
         };
-        self.planning_backlog_all = self.store.planning_backlog_issues(&project)?;
-        self.apply_planning_filter();
+        let today = crate::clock::today()?;
+        let keys = issues.iter().map(|issue| issue.key.as_str()).collect::<BTreeSet<_>>();
+        self.planning_backlog_marks.retain(|key| keys.contains(key.as_str()));
+        self.planning_backlog.replace(issues, parents, today);
         self.reload_planning_sprint_rows()?;
-        self.planning_backlog_selected = backlog_key
-            .as_deref()
-            .and_then(|key| self.planning_backlog.iter().position(|issue| issue.key == key))
-            .unwrap_or(self.planning_backlog_selected.min(self.planning_backlog.len().saturating_sub(1)));
-        self.planning_sprint_selected = sprint_key
-            .as_deref()
-            .and_then(|key| self.planning_sprint.iter().position(|issue| issue.key == key))
-            .unwrap_or(self.planning_sprint_selected.min(self.planning_sprint.len().saturating_sub(1)));
-        self.planning_backlog_marks
-            .retain(|key| self.planning_backlog_all.iter().any(|issue| &issue.key == key));
-        self.planning_sprint_marks
-            .retain(|key| self.planning_sprint.iter().any(|issue| &issue.key == key));
         Ok(())
     }
 
@@ -4059,37 +3994,9 @@ impl App {
         Ok(())
     }
 
-    fn apply_planning_filter(&mut self) {
-        let needle = self.planning_filter.to_lowercase();
-        self.planning_backlog = self
-            .planning_backlog_all
-            .iter()
-            .filter(|issue| needle.is_empty() || issue.key.to_lowercase().contains(&needle) || issue.summary.to_lowercase().contains(&needle))
-            .cloned()
-            .collect();
-        self.sort_planning_backlog();
-        self.planning_backlog_selected = self.planning_backlog_selected.min(self.planning_backlog.len().saturating_sub(1));
-    }
-
-    fn sort_planning_backlog(&mut self) {
-        let sort = self.planning_sort;
-        self.planning_backlog.sort_by(|left, right| match sort {
-            PlanningSort::Priority => optional_order(left.priority_position, right.priority_position, SortDirection::Asc)
-                .then_with(|| left.due.cmp(&right.due))
-                .then_with(|| left.key.cmp(&right.key)),
-            PlanningSort::Due => left.due.cmp(&right.due).then_with(|| left.key.cmp(&right.key)),
-            PlanningSort::Points => left
-                .story_points
-                .partial_cmp(&right.story_points)
-                .unwrap_or(Ordering::Equal)
-                .then_with(|| left.key.cmp(&right.key)),
-            PlanningSort::Key => left.key.cmp(&right.key),
-        });
-    }
-
     fn planning_selected_issue(&self) -> Option<&ListIssue> {
         match self.planning_focus {
-            PlanningFocus::Backlog => self.planning_backlog.get(self.planning_backlog_selected),
+            PlanningFocus::Backlog => self.planning_backlog.selected_issue(),
             PlanningFocus::Sprint => self.planning_sprint.get(self.planning_sprint_selected),
         }
     }
@@ -4109,16 +4016,15 @@ impl App {
 
     fn move_planning_to_sprint(&mut self) -> AppResult<()> {
         let Some(row) = self.selected_sprint_row else { return Ok(()) };
+        let selected = self.planning_backlog.selected_issue().map(|issue| issue.key.clone());
         let keys = if self.planning_backlog_marks.is_empty() {
-            self.planning_backlog
-                .get(self.planning_backlog_selected)
-                .map(|issue| vec![issue.key.clone()])
-                .unwrap_or_default()
+            selected.iter().cloned().collect()
         } else {
-            self.planning_backlog_marks.iter().cloned().collect()
+            self.planning_backlog_marks.iter().cloned().collect::<Vec<_>>()
         };
-        let selected = self.planning_backlog.get(self.planning_backlog_selected).map(|issue| issue.key.clone());
-        if !keys.is_empty() {
+        if keys.is_empty() {
+            self.command_unavailable();
+        } else {
             let result = self.store.add_to_sprint_at(SprintAt::Row(row), &keys, "tui").map(|_| ());
             self.finish_planning_write(result)?;
             if let Some(selected) = selected
@@ -4151,10 +4057,9 @@ impl App {
             let result = self.store.remove_from_sprints(&keys, "tui").map(|_| ());
             self.finish_planning_write(result)?;
             if let Some(selected) = selected
-                && let Some(index) = self.planning_backlog.iter().position(|issue| issue.key == selected)
+                && self.planning_backlog.select_issue(&selected)
             {
                 self.planning_focus = PlanningFocus::Backlog;
-                self.planning_backlog_selected = index;
             }
         }
         if skipped > 0 {
@@ -4504,6 +4409,9 @@ impl App {
 
     fn open_selected_notes(&mut self) -> AppResult<()> {
         let Some((key, _)) = self.selected_identity() else {
+            if self.screen == Screen::Planning {
+                self.command_unavailable();
+            }
             return Ok(());
         };
         let notes = self.notes_for_key(&key)?;
@@ -6420,7 +6328,7 @@ impl App {
         self.rows.clear();
         // current_project() falls back on these rows: rows of another ledger name its projects.
         self.sprint_rows.clear();
-        self.planning_backlog.clear();
+        self.planning_backlog.clear_ledger();
         self.planning_sprint.clear();
         self.wbs_rows.clear();
         self.calendar_issues.clear();
@@ -6431,7 +6339,6 @@ impl App {
         self.sprint_selected = 0;
         self.planning_backlog_marks.clear();
         self.planning_sprint_marks.clear();
-        self.planning_backlog_selected = 0;
         self.planning_sprint_selected = 0;
         self.wbs_source = WbsSource::Issues;
         self.wbs_sprint_id = None;

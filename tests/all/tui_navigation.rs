@@ -502,7 +502,9 @@ fn esc_clears_the_planning_filter() {
         press(&mut app, &[Key::Char(character)]);
     }
     press(&mut app, &[Key::Enter]);
-    assert_eq!(app.planning_backlog_keys().len(), 10);
+    // "3" can match either the issue key or the summary once the terms are split.
+    let matches = [23, 24].into_iter().chain(30..=40).map(|seq| format!("MYTASK-{seq}")).collect::<Vec<_>>();
+    assert_eq!(app.planning_backlog_keys(), matches);
     press(&mut app, &[Key::Esc]);
     assert_eq!(app.planning_backlog_keys().len(), ISSUES - SPRINT_ISSUES);
     assert!(app.is_planning());

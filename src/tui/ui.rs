@@ -1,7 +1,7 @@
 //! Ratatui rendering for the list, detail, and modal windows.
 
 use crate::i18n::{self, Lang};
-use crate::text::{pad_to_width, truncate_to_width};
+use crate::text::{pad_left_to_width, pad_to_width, truncate_to_width};
 use jiff::civil::{Date, Weekday};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -20,6 +20,7 @@ use super::app::{
 use super::calendar::{self, CalendarIssue, CalendarMode, PlacedBand};
 use super::command::{self, CommandId, CommandSpec};
 use super::editor::EditorCommandSource;
+use super::planning::{BacklogRow, Sort as PlanningSort};
 
 const TREE_WIDTH: usize = 20;
 const TYPE_WIDTH: usize = 9;
@@ -109,7 +110,9 @@ mod terminal_sanitize_tests {
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
     let labels = i18n::tui_labels(app.lang);
     let short = frame.area().height < 20;
+    let planning_search = app.screen() == Screen::Planning && app.planning_backlog().editing();
     let footer_height = match app.command_line() {
+        _ if planning_search => 1,
         Some(line) => u16::try_from(line.candidates.len().min(8) + 1).unwrap_or(9),
         None => match app.footer_mode() {
             crate::config::FooterMode::Full if short => 3,
@@ -135,7 +138,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         Screen::Calendar => draw_calendar(frame, app, content),
         Screen::Settings => draw_settings(frame, app, content),
     }
-    draw_footer(frame, app, &labels, footer, short);
+    if planning_search {
+        draw_planning_search(frame, app, &labels, footer);
+    } else {
+        draw_footer(frame, app, &labels, footer, short);
+    }
     if let Some(modal) = &app.modal {
         draw_modal(frame, app, modal);
     }
@@ -914,16 +921,18 @@ fn draw_planning(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .block(Block::new().borders(Borders::ALL)),
         summary_area,
     );
-    let show_history = rest.height >= 15;
+    let show_history = app.planning_show_velocity() && velocity.is_some() && rest.height >= 15;
     let (tables, history) = if show_history {
         let [tables, history] = Layout::vertical([Constraint::Fill(1), Constraint::Length(7)]).areas(rest);
         (tables, Some(history))
     } else {
         (rest, None)
     };
-    let [left, right] = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(tables);
-    draw_planning_table(frame, app, left, PlanningFocus::Backlog);
-    draw_planning_table(frame, app, right, PlanningFocus::Sprint);
+    let left_percentage = if app.planning_focus() == PlanningFocus::Backlog { 75 } else { 25 };
+    let [left, right] = Layout::horizontal([Constraint::Percentage(left_percentage), Constraint::Percentage(100 - left_percentage)]).areas(tables);
+    let year = crate::clock::today().ok().map(|today| today.year());
+    draw_planning_table(frame, app, left, PlanningFocus::Backlog, year);
+    draw_planning_table(frame, app, right, PlanningFocus::Sprint, year);
     if let (Some(history), Some(velocity)) = (history, velocity) {
         let max = velocity.sprints.iter().map(|sprint| sprint.completed_points).fold(0.0_f64, f64::max);
         let lines = velocity
@@ -951,90 +960,323 @@ fn draw_planning(frame: &mut Frame<'_>, app: &App, area: Rect) {
     }
 }
 
-fn draw_planning_table(frame: &mut Frame<'_>, app: &App, area: Rect, focus: PlanningFocus) {
-    let labels = i18n::tui_labels(app.lang);
-    let (issues, selected, marks, title) = match focus {
-        PlanningFocus::Backlog => (
-            app.planning_backlog(),
-            app.planning_backlog_selected(),
-            app.planning_backlog_marks(),
-            " Backlog ",
-        ),
-        PlanningFocus::Sprint => (
-            app.planning_sprint(),
-            app.planning_sprint_selected(),
-            app.planning_sprint_marks(),
-            " Sprint ",
-        ),
+fn draw_planning_search(frame: &mut Frame<'_>, app: &App, labels: &i18n::TuiLabels, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
+    let backlog = app.planning_backlog();
+    let matches = backlog.matching().len();
+    let total = backlog.all().len();
+    let ignored = backlog.ignored_conditions();
+    let mut prefix = format!("{matches} / {total}");
+    if ignored != 0 {
+        prefix.push_str(&format!(" · {} {ignored}", labels.planning_ignored));
+    }
+    prefix.push_str("  / ");
+    let width = usize::from(area.width);
+    let query = terminal_title(backlog.filter());
+    let available = width.saturating_sub(prefix.width() + 1);
+    let displayed = if query.width() <= available {
+        query
+    } else if available == 0 {
+        String::new()
+    } else {
+        let mut used = 0;
+        let start = query
+            .char_indices()
+            .rev()
+            .take_while(|&(_, character)| {
+                used += character.width().unwrap_or(0);
+                used < available
+            })
+            .last()
+            .map_or(query.len(), |(index, _)| index);
+        format!("…{}", &query[start..])
     };
+    let line = Line::from(vec![
+        Span::styled(truncate_to_width(&prefix, width), Style::new().fg(Color::Cyan)),
+        Span::raw(displayed),
+    ]);
+    let cursor = u16::try_from(line.width()).unwrap_or(u16::MAX).min(area.width - 1);
+    frame.render_widget(Paragraph::new(line), area);
+    frame.set_cursor_position((area.x + cursor, area.y));
+}
+
+struct PlanningColumns {
+    key: usize,
+    kind: Option<usize>,
+    priority: Option<usize>,
+    detailed: bool,
+}
+
+impl PlanningColumns {
+    fn new<'a>(issues: impl Iterator<Item = &'a crate::store::query::ListIssue>, width: usize, grouped: bool, detailed: bool) -> Self {
+        let mut issues = issues.peekable();
+        let first = issues.peek().copied();
+        let mut key = 10;
+        let mut show_type = false;
+        let mut show_priority = false;
+        let mut priority = PRIORITY_WIDTH;
+        for issue in issues {
+            key = key.max(issue.key.width() + 2 * usize::from(grouped));
+            if detailed && let Some(first) = first {
+                show_type |= issue.issue_type != first.issue_type;
+                show_priority |= issue.priority != first.priority;
+                if let Some(value) = &issue.priority {
+                    priority = priority.max(value.width().min(PRIORITY_MAX_WIDTH));
+                }
+            }
+        }
+        Self {
+            key: key.min((width / 3).max(3)),
+            kind: show_type.then_some(TYPE_WIDTH),
+            priority: show_priority.then_some(priority),
+            detailed,
+        }
+    }
+
+    fn header(&self, labels: &i18n::TuiLabels) -> String {
+        let mut columns = format!("  {} ", pad_to_width(labels.planning_key_column, self.key));
+        if let Some(width) = self.kind {
+            columns.push_str(&format!("{} ", pad_to_width(labels.planning_type_column, width)));
+        }
+        if let Some(width) = self.priority {
+            columns.push_str(&format!("{} ", pad_to_width(labels.planning_priority_column, width)));
+        }
+        if self.detailed {
+            columns.push_str(&format!(
+                "{} {} ",
+                pad_left_to_width(labels.planning_points_column, 8),
+                pad_to_width(labels.planning_due_column, 10),
+            ));
+        }
+        columns.push_str(labels.planning_summary_column);
+        columns
+    }
+
+    fn issue(
+        &self,
+        issue: &crate::store::query::ListIssue,
+        year: Option<i16>,
+        selected: bool,
+        marked: bool,
+        grouped: bool,
+        width: usize,
+    ) -> Line<'static> {
+        let cursor = if selected { '>' } else { ' ' };
+        let mark = if marked { '*' } else { ' ' };
+        let key = if grouped { format!("  {}", issue.key) } else { issue.key.clone() };
+        let mut prefix = format!("{cursor}{mark}{} ", pad_to_width(&key, self.key));
+        if let Some(width) = self.kind {
+            prefix.push_str(&format!("{} ", pad_to_width(&terminal_title(&issue.issue_type), width)));
+        }
+        if let Some(width) = self.priority {
+            let priority = terminal_title(issue.priority.as_deref().unwrap_or("-"));
+            prefix.push_str(&format!("{} ", pad_to_width(&priority, width)));
+        }
+        let mut spans = Vec::new();
+        if self.detailed {
+            let points = issue.story_points.map_or_else(|| "-".into(), crate::text::format_points);
+            prefix.push_str(&format!("{} ", pad_left_to_width(&points, 8)));
+            let due = issue.due.as_deref().unwrap_or("-");
+            let due = match crate::time::parse_date(due) {
+                Some(date) if Some(date.year()) == year => due.get(5..).unwrap_or(due),
+                _ => due,
+            };
+            let due_style = if issue.due_state == "overdue" {
+                Style::new().fg(Color::Red)
+            } else {
+                Style::new()
+            };
+            spans.push(Span::styled(format!("{} ", pad_to_width(&terminal_title(due), 10)), due_style));
+        }
+        let prefix_width = prefix.width() + spans.iter().map(Span::width).sum::<usize>();
+        spans.insert(0, Span::raw(prefix));
+        spans.push(Span::raw(truncate_to_width(
+            &terminal_title(&issue.summary),
+            width.saturating_sub(prefix_width),
+        )));
+        Line::from(spans).style(planning_row_style(selected, issue.category == "done"))
+    }
+}
+
+fn planning_row_style(selected: bool, done: bool) -> Style {
+    let mut style = Style::new();
+    if done {
+        style = style.fg(Color::DarkGray);
+    }
+    if selected {
+        style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+    }
+    style
+}
+
+fn planning_group_line(row: BacklogRow<'_>, selected: bool, labels: &i18n::TuiLabels, width: usize) -> Line<'static> {
+    let BacklogRow::Group {
+        parent,
+        summary,
+        count,
+        overdue,
+        open,
+        hidden_marks,
+    } = row
+    else {
+        unreachable!()
+    };
+    let cursor = if selected { '>' } else { ' ' };
+    let arrow = if open { '▾' } else { '▸' };
+    let key = terminal_title(parent.unwrap_or(labels.planning_no_parent));
+    let mut prefix = format!("{cursor} {arrow} {key}");
+    let count = format!("  {count}");
+    let overdue = if overdue > 0 {
+        format!("  {} {overdue}", labels.planning_overdue)
+    } else {
+        String::new()
+    };
+    let marks = if hidden_marks > 0 { format!("  *{hidden_marks}") } else { String::new() };
+    let prefix_width = width.saturating_sub(count.width() + overdue.width() + marks.width());
+    let summary_width = prefix_width.saturating_sub(prefix.width() + 1);
+    if let Some(summary) = summary.filter(|_| summary_width > 0) {
+        prefix.push(' ');
+        prefix.push_str(&truncate_to_width(&terminal_title(summary), summary_width));
+    }
+    Line::from(vec![
+        Span::raw(truncate_to_width(&prefix, prefix_width)),
+        Span::raw(count),
+        Span::styled(overdue, Style::new().fg(Color::Red)),
+        Span::raw(marks),
+    ])
+    .style(planning_row_style(selected, false))
+}
+
+fn draw_planning_table(frame: &mut Frame<'_>, app: &App, area: Rect, focus: PlanningFocus, year: Option<i16>) {
+    let labels = i18n::tui_labels(app.lang);
+    let backlog = app.planning_backlog();
     let active = app.planning_focus() == focus;
+    let grouped = focus == PlanningFocus::Backlog && backlog.grouped();
     let border = if active { Color::Cyan } else { Color::DarkGray };
     let height = usize::from(area.height.saturating_sub(2));
-    if active {
-        // The table's own heading takes a row.
-        app.set_page_rows(height.saturating_sub(1));
-    }
-    let offset = selected.saturating_sub(height.saturating_sub(2));
-    let priority_width = issues
-        .iter()
-        .filter_map(|issue| issue.priority.as_deref())
-        .map(unicode_width::UnicodeWidthStr::width)
-        .max()
-        .unwrap_or(0)
-        .clamp(PRIORITY_WIDTH, PRIORITY_MAX_WIDTH);
-    let mut lines = vec![Line::styled(
-        format!(
-            "  Key        Type      {} Points Due         Summary",
-            pad_to_width("Priority", priority_width)
+    let width = usize::from(area.width.saturating_sub(2));
+    let (selected, marks, title, count, columns) = match focus {
+        PlanningFocus::Backlog => {
+            let total = backlog.all().len();
+            let count = if backlog.filtered() {
+                format!("{}/{total}", backlog.matching().len())
+            } else {
+                total.to_string()
+            };
+            (
+                backlog.cursor(),
+                app.planning_backlog_marks(),
+                labels.planning_backlog_title,
+                count,
+                PlanningColumns::new(backlog.all(), width, grouped, active),
+            )
+        }
+        PlanningFocus::Sprint => (
+            app.planning_sprint_selected(),
+            app.planning_sprint_marks(),
+            labels.planning_sprint_title,
+            app.planning_sprint().len().to_string(),
+            PlanningColumns::new(app.planning_sprint().iter(), width, false, active),
         ),
-        Style::new().fg(Color::DarkGray),
-    )];
-    if issues.is_empty() {
+    };
+    let title_room = width.saturating_sub(count.width() + 1);
+    let mut title = if title.width() < title_room {
+        format!(" {title} {count}")
+    } else if title_room > 0 {
+        format!("{} {count}", truncate_to_width(title, title_room))
+    } else {
+        count
+    };
+    let marked_in_columns = if marks.is_empty() {
+        None
+    } else {
+        let marked = format!(" · {} {}", labels.planning_marked, marks.len());
+        let compact = format!(" *{}", marks.len());
+        if title.width() + marked.width() <= width {
+            title.push_str(&marked);
+            None
+        } else if title.width() + compact.width() <= width {
+            title.push_str(&compact);
+            None
+        } else {
+            Some(compact.trim().to_owned())
+        }
+    };
+    if focus == PlanningFocus::Backlog && title.width() + 3 < width {
+        let grouping = if grouped {
+            labels.planning_group_parent
+        } else {
+            labels.planning_group_flat
+        };
+        let sort = match backlog.sort() {
+            PlanningSort::Due => labels.planning_sort_due,
+            PlanningSort::Priority => labels.planning_sort_priority,
+            PlanningSort::Points => labels.planning_sort_points,
+            PlanningSort::Key => labels.planning_sort_key,
+        };
+        if backlog.filtered() {
+            title.push_str(&format!(" · /{}", backlog.filter()));
+        }
+        title.push_str(&format!(" · {grouping} · {sort}"));
+    }
+    if title.width() < width {
+        title.push(' ');
+    }
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_style(Style::new().fg(border))
+        .title(truncate_to_width(&terminal_title(title), width));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let rows = height.saturating_sub(1);
+    if active {
+        app.set_page_rows(rows);
+    }
+    let mut header = columns.header(&labels);
+    if let Some(marked) = marked_in_columns {
+        if marked.width() + 1 < width {
+            header = format!("{} {marked}", pad_to_width(&header, width - marked.width() - 1));
+        } else {
+            header = marked;
+        }
+    }
+    let header = Line::styled(truncate_to_width(&header, width), Style::new().fg(Color::DarkGray));
+    let [header_area, body] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
+    frame.render_widget(Paragraph::new(header), header_area);
+    let row_count = match focus {
+        PlanningFocus::Backlog => backlog.row_count(),
+        PlanningFocus::Sprint => app.planning_sprint().len(),
+    };
+    if row_count == 0 {
         let message = match focus {
             PlanningFocus::Sprint => labels.planning_no_issues,
             PlanningFocus::Backlog => labels.planning_no_backlog_issues,
         };
-        lines.push(Line::styled(message, Style::new().fg(Color::DarkGray)));
-    } else {
-        lines.extend(
-            issues
-                .iter()
-                .enumerate()
-                .skip(offset)
-                .take(height.saturating_sub(1))
-                .map(|(index, issue)| {
-                    let mark = if marks.contains(&issue.key) { "*" } else { " " };
-                    let cursor = if active && index == selected { ">" } else { " " };
-                    let priority = pad_to_width(issue.priority.as_deref().unwrap_or("-"), priority_width);
-                    let text = format!(
-                        "{cursor}{mark}{:<10} {:<9} {priority} {:>6} {:<11} {}",
-                        issue.key,
-                        truncate_to_width(&issue.issue_type, 9),
-                        issue.story_points.map_or_else(|| "-".into(), crate::text::format_points),
-                        issue.due.as_deref().unwrap_or("-"),
-                        issue.summary
-                    );
-                    let mut style = if issue.category == "done" {
-                        Style::new().fg(Color::DarkGray)
-                    } else {
-                        Style::new()
-                    };
-                    if active && index == selected {
-                        style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
-                    }
-                    Line::styled(truncate_to_width(&text, usize::from(area.width.saturating_sub(2))), style)
-                }),
+        frame.render_widget(
+            Paragraph::new(Line::styled(message, Style::new().fg(Color::DarkGray))).wrap(Wrap { trim: true }),
+            body,
         );
+        return;
     }
-    frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::new()
-                .borders(Borders::ALL)
-                .border_style(Style::new().fg(border))
-                .title(terminal_title(title)),
-        ),
-        area,
-    );
+    let offset = selected.saturating_sub(rows.saturating_sub(1));
+    let lines = (offset..row_count)
+        .take(rows)
+        .filter_map(|index| {
+            let row = match focus {
+                PlanningFocus::Backlog => backlog.row(index, marks)?,
+                PlanningFocus::Sprint => BacklogRow::Issue(&app.planning_sprint()[index]),
+            };
+            let selected = active && index == selected;
+            Some(match row {
+                BacklogRow::Issue(issue) => columns.issue(issue, year, selected, marks.contains(&issue.key), grouped, width),
+                group @ BacklogRow::Group { .. } => planning_group_line(group, selected, &labels, width),
+            })
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines), body);
 }
 
 fn draw_burndown_terminal_axes(frame: &mut Frame<'_>, points: &[crate::viz::burndown::BurndownPoint], inner: Rect, plot: Rect, max: usize) {
@@ -2255,14 +2497,6 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             vec![
                 Line::raw(value.clone()),
                 Line::styled(labels.editor_setting_hint, Style::new().fg(Color::DarkGray)),
-            ],
-            4,
-        ),
-        Modal::PlanningSearch { value } => (
-            if lang == Lang::Ja { "Backlog の絞り込み" } else { "Filter Backlog" },
-            vec![
-                Line::raw(value.clone()),
-                Line::styled(labels.search_hint, Style::new().fg(Color::DarkGray)),
             ],
             4,
         ),
