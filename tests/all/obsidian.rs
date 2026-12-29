@@ -338,13 +338,14 @@ fn rs_tickets_opener_receives_uri_as_one_argument() {
     unsafe { std::env::set_var("RS_TICKETS_OPENER", &script) };
     rs_tickets::obsidian::open_uri("obsidian://open?vault=My%20Vault&file=One", None).unwrap();
     unsafe { std::env::remove_var("RS_TICKETS_OPENER") };
-    for _ in 0..100 {
-        if captured.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    // The shell creates the file before printf fills it, so wait for the content, not the file.
+    let mut received = String::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while received.is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        received = fs::read_to_string(&captured).unwrap_or_default();
     }
-    assert_eq!(fs::read_to_string(captured).unwrap(), "obsidian://open?vault=My%20Vault&file=One");
+    assert_eq!(received, "obsidian://open?vault=My%20Vault&file=One");
 }
 
 #[test]
