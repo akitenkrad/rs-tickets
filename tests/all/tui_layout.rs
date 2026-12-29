@@ -708,6 +708,10 @@ fn help_modal_mentions_screen_switching_in_both_languages() {
 
 #[test]
 fn list_detail_sprint_and_wbs_keep_columns_and_borders_at_110_and_80_cells() {
+    // The due dates of the fixture, which may fall in different years.
+    let today = rs_tickets::clock::today().unwrap();
+    let ja_year = format!("{}-", today.checked_add(2.days()).unwrap().year());
+    let en_year = format!("{}-", today.checked_add(4.days()).unwrap().year());
     for (width, height) in [(110, 28), (80, 26)] {
         let (_temp, mut app) = fixture();
         let list = draw(&app, width, height);
@@ -715,7 +719,7 @@ fn list_detail_sprint_and_wbs_keep_columns_and_borders_at_110_and_80_cells() {
         let en_row = row_with(&list, width, height, "MYTASK-3");
         assert_eq!(find_symbol(&list, width, ja_row, "今"), find_ascii(&list, width, en_row, "In Progress"));
         assert_eq!(find_ascii(&list, width, ja_row, "High"), find_ascii(&list, width, en_row, "Medium"));
-        assert_eq!(find_ascii(&list, width, ja_row, "2026-"), find_ascii(&list, width, en_row, "2026-"));
+        assert_eq!(find_ascii(&list, width, ja_row, &ja_year), find_ascii(&list, width, en_row, &en_year));
 
         app.handle_key(Key::Enter).unwrap();
         let detail = draw(&app, width, height);
@@ -735,7 +739,7 @@ fn list_detail_sprint_and_wbs_keep_columns_and_borders_at_110_and_80_cells() {
             find_symbol(&sprint, width, ja_row, "今"),
             find_ascii(&sprint, width, en_row, "In Progress")
         );
-        assert_eq!(find_ascii(&sprint, width, ja_row, "2026-"), find_ascii(&sprint, width, en_row, "2026-"));
+        assert_eq!(find_ascii(&sprint, width, ja_row, &ja_year), find_ascii(&sprint, width, en_row, &en_year));
         assert_eq!(find_ascii(&sprint, width, ja_row, "JIRA"), find_ascii(&sprint, width, en_row, "TUI"));
         for y in 2..7 {
             assert!(matches!(sprint[(width - 1, y)].symbol(), "┐" | "│" | "┘"));
