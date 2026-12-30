@@ -541,6 +541,7 @@ printf '%s' '{"suggestions":[{"key":"PROJ-1","points":5,"reason":"Original reaso
             "timeout_seconds=5",
         );
         let ledgers = TuiLedgers {
+            registry_file: None,
             current: Some("original".to_owned()),
             default: Some("original".to_owned()),
             ledgers: vec![
@@ -754,6 +755,7 @@ fn tui_all_ledgers_apply_to_the_focused_or_selected_ledger() {
         std::fs::write(db.parent().unwrap().join("config.toml"), "[[points.rules]]\ntype='Task'\npoints=3\n").unwrap();
     }
     let ledgers = TuiLedgers {
+        registry_file: None,
         current: Some("first".to_owned()),
         default: Some("first".to_owned()),
         ledgers: vec![

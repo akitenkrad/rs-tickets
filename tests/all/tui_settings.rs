@@ -151,6 +151,7 @@ fn create_ledger_database(data: &Path, name: &str) -> PathBuf {
 
 fn ledger_app(data: &Path, current: &str, names: &[&str], lang: Lang) -> App {
     let ledgers = TuiLedgers {
+        registry_file: None,
         current: Some(current.into()),
         default: Some(current.into()),
         ledgers: names

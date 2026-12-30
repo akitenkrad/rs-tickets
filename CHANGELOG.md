@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The TUI keeps the all-ledger view across Planning and Sprint. Browse and
+  manage sprint groups, move marked issues within their own ledgers, and
+  review each ledger's status, progress, and estimates. Planning supports
+  `store:<name>` filters.
+
 - Create, link, list, and unlink sprint groups across registered ledgers.
   Linked lifecycle commands validate every side and can resume interrupted
   creates with the same sprint UIDs and dates. Group membership stays in

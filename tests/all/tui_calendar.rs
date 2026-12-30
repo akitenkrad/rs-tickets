@@ -635,6 +635,7 @@ fn ledger_app(temp: &TempDir) -> App {
     store.save_view("CAL", "Personal", &view_definition(false), false, "test").unwrap();
     drop(store);
     let ledgers = TuiLedgers {
+        registry_file: None,
         current: Some("personal".into()),
         default: Some("personal".into()),
         ledgers: vec![

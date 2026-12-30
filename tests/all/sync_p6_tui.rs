@@ -87,6 +87,7 @@ impl SyncLauncher for WorkRejectingRecorder {
 
 fn ledgers(machine: &Machine, current: &str) -> TuiLedgers {
     TuiLedgers {
+        registry_file: None,
         current: Some(current.to_owned()),
         default: Some("personal".to_owned()),
         ledgers: ["personal", "work"]
@@ -200,6 +201,11 @@ fn the_view_of_every_ledger_names_keys_with_their_ledger_and_is_left_again() {
     let shown = screen(&app, 110, 30);
     assert!(shown.contains("work:TASK-1"), "{shown}");
     assert!(shown.contains("All ledgers: personal, work"), "{shown}");
+
+    for screen in ['3', '2', '1'] {
+        app.handle_key(Key::Char(screen)).unwrap();
+        assert!(app.is_all_stores());
+    }
 
     // The choice offers the view of every ledger too.
     super::support::tui_command(&mut app, "store all");

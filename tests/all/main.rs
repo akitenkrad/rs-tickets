@@ -89,6 +89,7 @@ mod tui_properties;
 mod tui_refresh;
 mod tui_settings;
 mod tui_sprint;
+mod tui_sprint_groups;
 mod tui_wbs;
 mod version;
 mod views;

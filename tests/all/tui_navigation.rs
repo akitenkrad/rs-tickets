@@ -98,6 +98,7 @@ fn ledger_fixture(lang: Lang) -> (TempDir, App) {
     seed(&personal);
     seed(&work);
     let ledgers = TuiLedgers {
+        registry_file: None,
         current: Some("personal".into()),
         default: Some("personal".into()),
         ledgers: vec![

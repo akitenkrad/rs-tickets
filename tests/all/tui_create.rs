@@ -128,6 +128,7 @@ pub(super) fn create_ledger_database(data: &Path, name: &str) -> PathBuf {
 
 pub(super) fn ledger_app(data: &Path, current: &str, editor: Box<dyn Editor>) -> App {
     let ledgers = TuiLedgers {
+        registry_file: None,
         current: Some(current.into()),
         default: Some("personal".into()),
         ledgers: ["personal", "work"]

@@ -1,8 +1,13 @@
 //! TUI state and key handling, independent of drawing and terminal setup.
 
+#[path = "ledger_sprints.rs"]
+pub(crate) mod ledger_sprints;
+#[path = "sprint_group_dialog.rs"]
+pub(crate) mod sprint_group_dialog;
+
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
@@ -757,6 +762,7 @@ pub(crate) enum Modal {
         goal: String,
         field: SprintCreateField,
     },
+    GroupSprint(sprint_group_dialog::Dialog),
     SprintDelete {
         id: i64,
         name: String,
@@ -793,6 +799,7 @@ pub struct LedgerEntry {
 /// order. Empty for a single file: the TUI then behaves as before ledgers existed.
 #[derive(Clone, Debug, Default)]
 pub struct TuiLedgers {
+    pub registry_file: Option<PathBuf>,
     pub current: Option<String>,
     pub default: Option<String>,
     pub ledgers: Vec<LedgerEntry>,
@@ -802,6 +809,7 @@ impl TuiLedgers {
     /// The registered ledgers of `stores.toml`, showing `current`.
     pub fn from_registry(current: &str, registry: &crate::store::ledger::Registry) -> Self {
         Self {
+            registry_file: Some(registry.file.clone()),
             current: Some(current.to_owned()),
             default: registry.default.clone(),
             ledgers: registry
@@ -932,6 +940,7 @@ pub struct App {
     note_index_receiver: Option<Receiver<NoteIndexMessage>>,
     note_indexing: bool,
     points_job: Option<point_suggestions::Job>,
+    points_queue: VecDeque<(PathBuf, suggest::Plan)>,
     pending_points: BTreeMap<PathBuf, SuggestionReport>,
     pub(crate) detail_scroll: u16,
     /// The last line the details can scroll to, as last drawn.
@@ -944,6 +953,7 @@ pub struct App {
     command_line: Option<CommandLine>,
     command_history: History,
     status: Option<String>,
+    pub(crate) terminal_columns: Cell<usize>,
     quit: bool,
     revision: i64,
     last_revision_check: Instant,
@@ -955,6 +965,8 @@ pub struct App {
     keymap: config::TuiKeyMap,
     full_redraw: bool,
     sprints: Vec<SprintData>,
+    ledger_sprints: ledger_sprints::View,
+    group_retry: Option<sprint_group_dialog::Retry>,
     navigable_sprint_rows: Vec<i64>,
     selected_sprint_row: Option<i64>,
     sprint_selected_from_search: bool,
@@ -1001,6 +1013,7 @@ pub struct App {
     all_stores_query: String,
     /// The tree of each ledger in the view of every ledger, in name order.
     all_store_trees: Vec<(String, TreeView)>,
+    unavailable_ledgers: Vec<String>,
     sync_launcher: Box<dyn SyncLauncher>,
     /// When the background sync of each ledger was last started.
     last_sync_launch: BTreeMap<String, Instant>,
@@ -1104,6 +1117,7 @@ impl App {
             note_index_receiver: None,
             note_indexing: false,
             points_job: None,
+            points_queue: VecDeque::new(),
             pending_points: BTreeMap::new(),
             detail_scroll: 0,
             detail_max_scroll: Cell::new(0),
@@ -1113,6 +1127,7 @@ impl App {
             command_line: None,
             command_history: History::default(),
             status,
+            terminal_columns: Cell::new(80),
             quit: false,
             revision,
             last_revision_check: Instant::now(),
@@ -1128,6 +1143,8 @@ impl App {
             keymap,
             full_redraw: false,
             sprints: Vec::new(),
+            ledger_sprints: ledger_sprints::View::default(),
+            group_retry: None,
             navigable_sprint_rows: Vec::new(),
             selected_sprint_row: None,
             sprint_selected_from_search: false,
@@ -1172,6 +1189,7 @@ impl App {
             all_stores: false,
             all_stores_query: ALL_STORES_QUERY.to_owned(),
             all_store_trees: Vec::new(),
+            unavailable_ledgers: Vec::new(),
             sync_launcher,
             last_sync_launch: BTreeMap::new(),
             sync_glance: None,
@@ -1231,6 +1249,9 @@ impl App {
                     return self.switch_screen(screen);
                 }
             }
+            Key::Char('A') if matches!(self.screen, Screen::List | Screen::Sprint | Screen::Planning | Screen::Calendar) => {
+                return self.set_all_stores(!self.all_stores);
+            }
             Key::Tab => return self.switch_screen(self.screen.tab_after(1)),
             Key::BackTab => return self.switch_screen(self.screen.tab_after(-1)),
             _ => {}
@@ -1272,7 +1293,7 @@ impl App {
         }
         self.last_revision_check = now;
         let revision = self.combined_revision()?;
-        if revision == self.revision {
+        if revision == self.revision && !self.ledger_sprint_file_changed() {
             return Ok(changed);
         }
         self.reload()?;
@@ -1646,16 +1667,34 @@ impl App {
     }
 
     pub(crate) fn selected_sprint(&self) -> Option<&SprintData> {
+        if self.all_stores {
+            return self
+                .ledger_sprints
+                .selected()
+                .and_then(|sprint| sprint.sides.first())
+                .map(|side| &side.sprint);
+        }
         self.selected_sprint_row
             .and_then(|row| self.sprints.iter().find(|sprint| sprint.row == row))
     }
 
     pub(crate) fn sprint_selected_from_search(&self) -> bool {
-        self.sprint_selected_from_search
+        if self.all_stores {
+            self.ledger_sprints.from_search
+        } else {
+            self.sprint_selected_from_search
+        }
     }
 
-    pub(crate) fn sprint_search_results(&self, value: &str) -> Vec<&SprintData> {
+    pub(crate) fn sprint_search_results(&self, value: &str) -> Vec<(String, &SprintData)> {
         let needle = value.to_lowercase();
+        if self.all_stores {
+            return self
+                .ledger_sprints
+                .search(needle)
+                .filter_map(|group| group.sides.first().map(|side| (group.title(), &side.sprint)))
+                .collect();
+        }
         self.sprints
             .iter()
             .filter(|sprint| {
@@ -1664,6 +1703,7 @@ impl App {
                     || sprint.start.as_deref().is_some_and(|date| date.to_lowercase().contains(&needle))
                     || sprint.end.as_deref().is_some_and(|date| date.to_lowercase().contains(&needle))
             })
+            .map(|sprint| (sprint.name.clone(), sprint))
             .collect()
     }
 
@@ -1898,7 +1938,15 @@ impl App {
             values.priorities.push("none".to_owned());
         }
         values.ledgers = self.ledger_names().into_iter().map(str::to_owned).collect();
-        values.sprint_numbers = self.sprints.iter().map(|sprint| sprint.id.to_string()).collect();
+        values.sprint_numbers = if let Some(view) = self.ledger_sprint_view() {
+            view.selected()
+                .into_iter()
+                .flat_map(|group| group.sides.iter())
+                .map(|side| side.sprint.id.to_string())
+                .collect()
+        } else {
+            self.sprints.iter().map(|sprint| sprint.id.to_string()).collect()
+        };
         values.settings = [
             "editor",
             "footer",
@@ -1911,7 +1959,9 @@ impl App {
         .into_iter()
         .map(str::to_owned)
         .collect();
-        if let Ok(project) = self.current_project() {
+        if let Ok(project) = self.current_project()
+            && !self.all_stores
+        {
             values.views = self.store.views(&project)?.into_iter().map(|view| view.name).collect();
         }
         let mut issue_keys = BTreeSet::new();
@@ -1963,28 +2013,32 @@ impl App {
             self.command_unavailable();
             return Ok(());
         }
-        if self.all_stores && matches!(parsed.id, CommandId::Filter | CommandId::Sort | CommandId::View | CommandId::ViewSave) {
+        if self.all_stores
+            && (matches!(parsed.id, CommandId::Filter | CommandId::View | CommandId::ViewSave)
+                || (parsed.id == CommandId::Sort && self.screen == Screen::List))
+        {
             self.not_in_all_stores();
             return Ok(());
         }
         if self.all_stores
-            && self.screen == Screen::List
+            && matches!(self.screen, Screen::List | Screen::Sprint | Screen::Planning)
             && matches!(
                 parsed.id,
                 CommandId::Create
                     | CommandId::Duplicate
+                    | CommandId::Points
                     | CommandId::Transition
                     | CommandId::Priority
                     | CommandId::Due
                     | CommandId::Start
                     | CommandId::Dates
                     | CommandId::Prop
-                    | CommandId::SprintAdd
                     | CommandId::SprintMove
                     | CommandId::Open
             )
+            || (self.all_stores && self.screen == Screen::List && parsed.id == CommandId::SprintAdd)
         {
-            self.focus_selected_row()?;
+            self.focus_issue_for_command()?;
         }
         if matches!(
             parsed.id,
@@ -2018,6 +2072,11 @@ impl App {
                     return Ok(());
                 }
                 let status = parsed.args.join(" ");
+                if self.all_stores && matches!(self.screen, Screen::Sprint | Screen::Planning) {
+                    return self.apply_issue_targets_by_ledger(targets, |store, key, version| {
+                        store.transition_issue_with_descendants(&key, &status, Some(version), "tui").map(|_| ())
+                    });
+                }
                 let result = targets.into_iter().try_for_each(|(key, version)| {
                     self.store
                         .transition_issue_with_descendants(&key, &status, Some(version), "tui")
@@ -2070,48 +2129,19 @@ impl App {
             CommandId::Edit => self.edit_description(),
             CommandId::Comment => self.add_comment(),
             CommandId::SprintAdd if parsed.args.is_empty() && self.screen == Screen::Planning => self.move_planning_to_sprint(),
-            CommandId::SprintAdd if parsed.args.is_empty() && self.screen == Screen::Sprint => {
-                self.open_sprint_move();
-                Ok(())
-            }
+            CommandId::SprintAdd if parsed.args.is_empty() && self.screen == Screen::Sprint => self.open_sprint_move(),
             CommandId::SprintAdd if parsed.args.is_empty() => self.open_issue_sprint_move(),
             CommandId::SprintAdd => self.command_sprint_add(&parsed.args),
-            CommandId::SprintMove if self.screen == Screen::Sprint => {
-                self.open_sprint_move();
-                Ok(())
-            }
+            CommandId::SprintMove if self.screen == Screen::Sprint => self.open_sprint_move(),
             CommandId::SprintMove => self.open_issue_sprint_move(),
             CommandId::Backlog => self.move_planning_to_backlog(),
-            CommandId::SprintNew => {
-                let start = self.store.default_sprint_start(&self.current_project()?, crate::clock::today()?)?;
-                let (name, start, end) = default_sprint_fields(start);
-                self.modal = Some(Modal::SprintCreate {
-                    editing: None,
-                    name,
-                    start,
-                    end,
-                    goal: String::new(),
-                    field: SprintCreateField::Name,
-                });
-                Ok(())
-            }
-            CommandId::SprintEdit => {
-                self.open_sprint_edit();
-                Ok(())
-            }
-            CommandId::SprintStart => {
-                let Some(row) = self.selected_sprint_row else {
-                    self.command_unavailable();
-                    return Ok(());
-                };
-                let result = self.store.start_sprint_at(SprintAt::Row(row), "tui");
-                self.finish_write(result.map(|_| ()))
-            }
-            CommandId::SprintComplete => {
-                self.open_sprint_complete();
-                Ok(())
-            }
-            CommandId::SprintDelete => self.open_sprint_delete(),
+            CommandId::SprintNew => self.command_group_sprint(sprint_group_dialog::Command::New),
+            CommandId::SprintEdit => self.command_group_sprint(sprint_group_dialog::Command::Edit),
+            CommandId::SprintStart => self.command_group_sprint(sprint_group_dialog::Command::Start),
+            CommandId::SprintComplete => self.command_group_sprint(sprint_group_dialog::Command::Complete),
+            CommandId::SprintDelete => self.command_group_sprint(sprint_group_dialog::Command::Delete),
+            CommandId::SprintLink => self.command_group_sprint(sprint_group_dialog::Command::Link),
+            CommandId::SprintUnlink => self.command_group_sprint(sprint_group_dialog::Command::Unlink),
             CommandId::Store if parsed.args.is_empty() => {
                 self.open_ledger_choice();
                 Ok(())
@@ -2169,7 +2199,7 @@ impl App {
             CommandId::Reload => {
                 self.restart_note_index()?;
                 self.reload()?;
-                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
+                self.status.get_or_insert_with(|| i18n::tui_labels(self.lang).refreshed.to_owned());
                 Ok(())
             }
             CommandId::Help => {
@@ -2202,6 +2232,9 @@ impl App {
         if self.points_job.is_some() {
             self.status = Some(i18n::tui_point_suggest_busy(self.lang).to_owned());
             return Ok(());
+        }
+        if !all && self.all_stores && matches!(self.screen, Screen::Planning | Screen::Sprint) {
+            return self.command_ledger_point_suggestions();
         }
         if !self.pending_points.contains_key(&self.database) && !all && self.screen == Screen::List && self.all_stores {
             self.focus_selected_row()?;
@@ -2240,12 +2273,14 @@ impl App {
             Screen::Sprint => self
                 .sprint_rows
                 .get(self.sprint_selected)
+                .filter(|issue| !self.all_stores || split_row_key(&issue.key).0 == self.active_store.as_deref())
                 .map(|issue| issue.project.as_str())
-                .or_else(|| self.selected_sprint().map(|sprint| sprint.project.as_str())),
+                .or_else(|| self.active_sprint_project()),
             Screen::Planning => self
                 .planning_selected_issue()
+                .filter(|issue| !self.all_stores || split_row_key(&issue.key).0 == self.active_store.as_deref())
                 .map(|issue| issue.project.as_str())
-                .or_else(|| self.selected_sprint().map(|sprint| sprint.project.as_str())),
+                .or_else(|| self.active_sprint_project()),
             Screen::Wbs => self.wbs_rows.get(self.wbs_selected).map(|row| row.project.as_str()),
             _ => None,
         };
@@ -2289,6 +2324,9 @@ impl App {
             }
             Err(error) => self.status = Some(error.render(false, self.lang)),
         }
+        if let Some((database, plan)) = self.points_queue.pop_front() {
+            self.points_job = Some(point_suggestions::Job::start(database, plan, self.lang));
+        }
         true
     }
 
@@ -2324,6 +2362,9 @@ impl App {
         if targets.is_empty() {
             self.command_unavailable();
             return Ok(());
+        }
+        if self.all_stores && matches!(self.screen, Screen::Sprint | Screen::Planning) {
+            return self.apply_issue_targets_by_ledger(targets, |store, key, version| store.edit_issue(&key, edit(version), "tui").map(|_| ()));
         }
         let result = (|| {
             if let [(key, version)] = targets.as_slice() {
@@ -2395,6 +2436,17 @@ impl App {
     }
 
     fn command_targets(&self) -> Vec<(String, i64)> {
+        if self.all_stores
+            && (self.screen == Screen::Sprint
+                || (self.screen == Screen::Planning && self.planning_backlog_marks.is_empty() && self.planning_sprint_marks.is_empty()))
+        {
+            let issue = if self.screen == Screen::Planning {
+                self.planning_selected_issue()
+            } else {
+                self.sprint_rows.get(self.sprint_selected)
+            };
+            return issue.map(|issue| (issue.key.clone(), issue.version)).into_iter().collect();
+        }
         if self.screen != Screen::Planning || (self.planning_backlog_marks.is_empty() && self.planning_sprint_marks.is_empty()) {
             return self.selected_identity().into_iter().collect();
         }
@@ -2414,6 +2466,14 @@ impl App {
         let number = one_argument(arguments, self.lang)?
             .parse::<i64>()
             .map_err(|_| AppError::Invalid(i18n::tui_command_sprint_number(self.lang).to_owned()))?;
+        if self.all_stores && self.screen == Screen::Planning {
+            return self.move_ledger_planning_issues(false, Some(number));
+        }
+        if self.all_stores && self.screen == Screen::Sprint {
+            return self.apply_issue_targets_by_ledger(self.command_targets(), |store, key, _| {
+                store.add_to_sprint_at(SprintAt::Number(number), &[key], "tui").map(|_| ())
+            });
+        }
         let keys = self.command_targets().into_iter().map(|(key, _)| key).collect::<Vec<_>>();
         if keys.is_empty() {
             self.command_unavailable();
@@ -2555,7 +2615,7 @@ impl App {
             Key::Char('r') => {
                 self.restart_note_index()?;
                 self.reload()?;
-                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
+                self.status.get_or_insert_with(|| i18n::tui_labels(self.lang).refreshed.to_owned());
             }
             Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             Key::Char('q') => self.quit = true,
@@ -2588,7 +2648,7 @@ impl App {
             Key::Char('r') => {
                 self.restart_note_index()?;
                 self.reload()?;
-                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
+                self.status.get_or_insert_with(|| i18n::tui_labels(self.lang).refreshed.to_owned());
             }
             Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             _ => {}
@@ -2622,7 +2682,7 @@ impl App {
             Key::Char('r') => {
                 self.restart_note_index()?;
                 self.reload()?;
-                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
+                self.status.get_or_insert_with(|| i18n::tui_labels(self.lang).refreshed.to_owned());
             }
             Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             Key::Char('q') => self.quit = true,
@@ -2666,7 +2726,12 @@ impl App {
             Key::Char('p') => self.planning_backlog.toggle_grouping(),
             Key::Char('z') => self.planning_backlog.set_all_open(false),
             Key::Char('Z') => self.planning_backlog.set_all_open(true),
-            Key::Char('V') => self.planning_show_velocity = !self.planning_show_velocity,
+            Key::Char('V') => {
+                self.planning_show_velocity = !self.planning_show_velocity;
+                if self.all_stores && self.planning_show_velocity {
+                    self.reload_ledger_sprint_rows()?;
+                }
+            }
             Key::Char('/') => {
                 self.planning_focus = PlanningFocus::Backlog;
                 self.planning_backlog.begin_search();
@@ -2676,7 +2741,7 @@ impl App {
             Key::Char('r') => {
                 self.restart_note_index()?;
                 self.reload()?;
-                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
+                self.status.get_or_insert_with(|| i18n::tui_labels(self.lang).refreshed.to_owned());
             }
             Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             Key::Char('q') => self.quit = true,
@@ -2730,7 +2795,7 @@ impl App {
             Key::Char('r') => {
                 self.restart_note_index()?;
                 self.reload()?;
-                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
+                self.status.get_or_insert_with(|| i18n::tui_labels(self.lang).refreshed.to_owned());
             }
             Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             Key::Char('q') => self.quit = true,
@@ -2806,7 +2871,7 @@ impl App {
             Key::Char('r') => {
                 self.restart_note_index()?;
                 self.reload()?;
-                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
+                self.status.get_or_insert_with(|| i18n::tui_labels(self.lang).refreshed.to_owned());
             }
             Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             Key::Char('q') => self.quit = true,
@@ -2981,7 +3046,7 @@ impl App {
             Key::Char('r') => {
                 self.restart_note_index()?;
                 self.reload()?;
-                self.status = Some(i18n::tui_labels(self.lang).refreshed.to_owned());
+                self.status.get_or_insert_with(|| i18n::tui_labels(self.lang).refreshed.to_owned());
             }
             Key::Char('?') => self.modal = Some(Modal::Help(HelpDialog::new(HelpPage::Keys))),
             Key::Char('q') => self.quit = true,
@@ -2994,6 +3059,9 @@ impl App {
         let up_key = self.keymap.up;
         let down_key = self.keymap.down;
         let Some(mut modal) = self.modal.take() else { return Ok(()) };
+        if let Modal::GroupSprint(dialog) = modal {
+            return self.handle_group_dialog(dialog, key);
+        }
         if let Modal::PointSuggestions(mut dialog) = modal {
             match dialog.key(key, self.keymap) {
                 SuggestionAction::Keep => self.modal = Some(Modal::PointSuggestions(dialog)),
@@ -3569,7 +3637,11 @@ impl App {
                     true
                 }
                 Key::Enter => {
-                    let selected_id = self.sprint_search_results(value).get(*selected).map(|sprint| sprint.row);
+                    if self.all_stores {
+                        self.select_ledger_sprint_from_search(value, *selected)?;
+                        return Ok(());
+                    }
+                    let selected_id = self.sprint_search_results(value).get(*selected).map(|(_, sprint)| sprint.row);
                     if let Some(id) = selected_id {
                         self.selected_sprint_row = Some(id);
                         self.sprint_selected_from_search = true;
@@ -3807,6 +3879,7 @@ impl App {
                 }
                 _ => true,
             },
+            Modal::GroupSprint(_) => unreachable!(),
             Modal::SprintDelete { id, .. } => match key {
                 Key::Char('y') => {
                     let number = self.sprints.iter().find(|sprint| sprint.row == *id).map(|sprint| sprint.id);
@@ -3942,15 +4015,17 @@ impl App {
     }
 
     fn switch_screen(&mut self, screen: Screen) -> AppResult<()> {
-        // The other screens show one ledger: leaving the list leaves the view of every ledger.
-        if self.all_stores && !matches!(screen, Screen::List | Screen::Detail | Screen::Calendar) {
+        if self.all_stores && matches!(screen, Screen::Wbs | Screen::Settings) {
             self.set_all_stores(false)?;
         }
         self.detail = None;
         self.detail_notes.clear();
         self.detail_scroll = 0;
         self.screen = screen;
-        if screen == Screen::Sprint {
+        if self.all_stores && matches!(screen, Screen::Sprint | Screen::Planning) {
+            self.reload_ledger_sprints()?;
+            self.append_sprint_status(self.unavailable_ledgers.clone());
+        } else if screen == Screen::Sprint {
             self.reload_sprints()?;
         } else if screen == Screen::Planning {
             self.reload_planning_rows()?;
@@ -4128,6 +4203,9 @@ impl App {
     }
 
     fn cycle_sprint(&mut self, delta: isize) -> AppResult<()> {
+        if self.all_stores {
+            return self.cycle_ledger_sprint(delta);
+        }
         if self.navigable_sprint_rows.is_empty() {
             return Ok(());
         }
@@ -4166,7 +4244,7 @@ impl App {
         let today = crate::clock::today()?;
         let keys = issues.iter().map(|issue| issue.key.as_str()).collect::<BTreeSet<_>>();
         self.planning_backlog_marks.retain(|key| keys.contains(key.as_str()));
-        self.planning_backlog.replace(issues, parents, today);
+        self.planning_backlog.replace(issues, parents, today, self.active_store.as_deref());
         self.reload_planning_sprint_rows()?;
         Ok(())
     }
@@ -4212,6 +4290,9 @@ impl App {
     }
 
     fn move_planning_to_sprint(&mut self) -> AppResult<()> {
+        if self.all_stores {
+            return self.move_ledger_planning_issues(false, None);
+        }
         let Some(row) = self.selected_sprint_row else {
             self.status = Some(i18n::tui_labels(self.lang).planning_no_sprint.to_owned());
             return Ok(());
@@ -4242,6 +4323,9 @@ impl App {
     }
 
     fn move_planning_to_backlog(&mut self) -> AppResult<()> {
+        if self.all_stores {
+            return self.move_ledger_planning_issues(true, None);
+        }
         let cursor = self.planning_sprint_selected;
         let candidates = if self.planning_sprint_marks.is_empty() {
             self.planning_sprint.get(cursor).into_iter().collect::<Vec<_>>()
@@ -4297,7 +4381,7 @@ impl App {
     fn open_planning_points(&mut self) {
         if let Some(issue) = self.planning_selected_issue() {
             self.modal = Some(Modal::PlanningPoints {
-                key: issue.key.clone(),
+                key: split_row_key(&issue.key).1.to_owned(),
                 version: issue.version,
                 value: issue.story_points.map_or_else(String::new, crate::text::format_points),
                 pristine: true,
@@ -4309,6 +4393,7 @@ impl App {
         let Some(key) = self.planning_selected_issue().map(|issue| issue.key.clone()) else {
             return Ok(());
         };
+        let key = self.focus_issue_key(&key)?;
         self.detail = Some(self.store.issue(&key, true, true)?);
         self.detail_notes = self.notes_for_key(&key)?;
         self.detail_return = Screen::Planning;
@@ -4373,6 +4458,10 @@ impl App {
     }
 
     fn toggle_sprint_done(&mut self) -> AppResult<()> {
+        if self.all_stores {
+            self.ledger_sprints.toggle_done();
+            return self.reload_ledger_sprint_rows();
+        }
         let Some(id) = self.selected_sprint_row else {
             return Ok(());
         };
@@ -4387,46 +4476,16 @@ impl App {
         Ok(())
     }
 
-    fn open_sprint_complete(&mut self) {
-        let Some(id) = self.selected_sprint_row else { return };
-        let labels = i18n::tui_labels(self.lang);
-        let previous_end = self
-            .sprints
-            .iter()
-            .find(|sprint| sprint.row == id)
-            .and_then(|sprint| sprint.end.as_deref())
-            .and_then(crate::time::parse_date);
-        let today = crate::clock::today().unwrap_or_default();
-        let (name, start, end) = crate::store::sprints::next_sprint_fields(previous_end, today);
-        let mut options = vec![
-            (
-                labels
-                    .carry_to_new_sprint
-                    .replace("{name}", &name)
-                    .replace("{start}", &start.to_string())
-                    .replace("{end}", &end.to_string()),
-                SprintTarget::NewSprint,
-            ),
-            (labels.backlog.to_owned(), SprintTarget::Backlog),
-        ];
-        options.extend(
-            self.sprints
-                .iter()
-                .filter(|sprint| sprint.row != id && sprint.state == "future")
-                .map(|sprint| (sprint_choice_label(sprint), SprintTarget::Sprint(sprint.row))),
-        );
+    fn open_sprint_complete(&mut self, sprint: &SprintData, sprints: &[SprintData]) {
         self.modal = Some(Modal::SprintChoice {
-            kind: SprintChoiceKind::Complete(id),
+            kind: SprintChoiceKind::Complete(sprint.row),
             issue_key: None,
-            options,
+            options: local_completion_choices(self.lang, sprint, sprints),
             selected: 0,
         });
     }
 
-    fn open_sprint_edit(&mut self) {
-        let Some(sprint) = self.selected_sprint() else {
-            return;
-        };
+    fn open_sprint_edit(&mut self, sprint: &SprintData) {
         if sprint.state == "closed" {
             self.status = Some(i18n::tui_labels(self.lang).closed_sprint_edit.to_owned());
             return;
@@ -4441,10 +4500,7 @@ impl App {
         });
     }
 
-    fn open_sprint_delete(&mut self) -> AppResult<()> {
-        let Some(sprint) = self.selected_sprint() else {
-            return Ok(());
-        };
+    fn open_sprint_delete(&mut self, sprint: &SprintData) -> AppResult<()> {
         if sprint.state == "closed" {
             self.status = Some(i18n::tui_labels(self.lang).closed_sprint_delete.to_owned());
             return Ok(());
@@ -4456,9 +4512,12 @@ impl App {
         Ok(())
     }
 
-    fn open_sprint_move(&mut self) {
+    fn open_sprint_move(&mut self) -> AppResult<()> {
+        if self.all_stores {
+            return self.open_issue_sprint_move();
+        }
         let Some(issue) = self.sprint_rows.get(self.sprint_selected) else {
-            return;
+            return Ok(());
         };
         let mut options = vec![(i18n::tui_labels(self.lang).backlog.to_owned(), SprintTarget::Backlog)];
         options.extend(
@@ -4473,9 +4532,11 @@ impl App {
             options,
             selected: 0,
         });
+        Ok(())
     }
 
     fn open_issue_sprint_move(&mut self) -> AppResult<()> {
+        self.focus_issue_for_command()?;
         let Some((key, _)) = self.selected_identity() else {
             return Ok(());
         };
@@ -4533,6 +4594,7 @@ impl App {
             return Ok(());
         };
         self.selected = Some(key.clone());
+        let key = self.focus_issue_key(&key)?;
         self.detail = Some(self.store.issue(&key, true, true)?);
         self.detail_notes = self.notes_for_key(&key)?;
         self.detail_return = Screen::Sprint;
@@ -4631,6 +4693,7 @@ impl App {
     }
 
     fn open_selected_notes(&mut self) -> AppResult<()> {
+        self.focus_issue_for_command()?;
         let Some((key, _)) = self.selected_identity() else {
             if self.screen == Screen::Planning {
                 self.command_unavailable();
@@ -4945,6 +5008,7 @@ impl App {
             self.command_unavailable();
             return Ok(());
         };
+        let key = self.focus_issue_key(&key)?;
         let source = self.store.issue(&key, false, false)?;
         let mut dialog = self.create_dialog(source.project, Some(&source.issue_type))?;
         dialog.summary = if arguments.is_empty() { source.summary } else { arguments.join(" ") };
@@ -5484,7 +5548,11 @@ impl App {
         match result {
             Ok(value) => {
                 let warning = self.after_write();
-                self.reload_planning_rows()?;
+                if self.all_stores {
+                    self.reload_ledger_sprint_rows()?;
+                } else {
+                    self.reload_planning_rows()?;
+                }
                 self.revision = self.combined_revision()?;
                 self.status = warning;
                 let notices = self.store.take_point_notices();
@@ -5492,7 +5560,11 @@ impl App {
                 Ok(Some(value))
             }
             Err(AppError::Conflict { .. }) => {
-                self.reload_planning_rows()?;
+                if self.all_stores {
+                    self.reload_ledger_sprint_rows()?;
+                } else {
+                    self.reload_planning_rows()?;
+                }
                 self.revision = self.combined_revision()?;
                 self.status = Some(i18n::tui_labels(self.lang).changed_elsewhere.to_owned());
                 Ok(None)
@@ -5814,7 +5886,9 @@ impl App {
             sort_tree(&mut self.tree, self.list_sort, &self.status_ranks);
         }
         self.rebuild_rows()?;
-        if !self.all_stores {
+        if self.all_stores && self.showing_ledger_sprints() {
+            self.reload_ledger_sprints()?;
+        } else if !self.all_stores {
             self.reload_wbs_tree()?;
             self.rebuild_wbs_rows()?;
             self.reload_sprints()?;
@@ -6195,8 +6269,13 @@ impl App {
 
     fn selected_identity(&self) -> Option<(String, i64)> {
         match self.screen {
-            Screen::Sprint => self.sprint_rows.get(self.sprint_selected).map(|issue| (issue.key.clone(), issue.version)),
-            Screen::Planning => self.planning_selected_issue().map(|issue| (issue.key.clone(), issue.version)),
+            Screen::Sprint => self
+                .sprint_rows
+                .get(self.sprint_selected)
+                .map(|issue| (split_row_key(&issue.key).1.to_owned(), issue.version)),
+            Screen::Planning => self
+                .planning_selected_issue()
+                .map(|issue| (split_row_key(&issue.key).1.to_owned(), issue.version)),
             Screen::Wbs => self.wbs_rows.get(self.wbs_selected).map(|row| (row.key.clone(), row.version)),
             Screen::Calendar => None,
             // The detail screen acts on the issue it shows. It may have been opened from the
@@ -6387,40 +6466,18 @@ impl App {
     /// replica lost, writes the snapshot, commits the files the write touched and starts the
     /// background sync. Returns the warnings to show; none of this fails the write.
     fn after_write(&mut self) -> Option<String> {
-        let mut warnings = Vec::new();
-        let root = self.store.ledger_root().map(Path::to_owned);
-        if let Some(root) = &root {
-            match self.store.rekey_losers("tui") {
-                Ok(rekeyed) => {
-                    crate::store::git_sync::record_rekeys(root, &rekeyed, false);
-                    warnings.extend(rekeyed.iter().map(crate::store::rekey::Rekeyed::line));
-                }
-                Err(error) => crate::store::git_sync::append_log(root, "rekey-failed", &error.to_string()),
-            }
-        }
-        if let Err(error) = snapshot::write_configured(&self.store) {
-            warnings.push(i18n::snapshot_warning(self.lang, &error.to_string()));
-        }
-        if let Some(root) = &root {
-            let writes = self.store.take_ledger_writes();
-            match crate::store::git_sync::commit_writes(root, &writes) {
-                crate::store::git_sync::CommitOutcome::Nothing => {}
-                crate::store::git_sync::CommitOutcome::GitMissing => warnings.push(i18n::sync_disabled_no_git(self.lang).to_owned()),
-                crate::store::git_sync::CommitOutcome::Committed | crate::store::git_sync::CommitOutcome::Failed(_) => {
-                    let (label, selector) = match self.active_store.as_deref() {
-                        Some(name) => (name.to_owned(), vec![OsString::from("--store"), OsString::from(name)]),
-                        None => (
-                            self.database.display().to_string(),
-                            vec![OsString::from("--db"), self.database.clone().into_os_string()],
-                        ),
-                    };
-                    self.sync_launcher.launch(root, &selector);
-                    self.last_sync_launch.insert(label, Instant::now());
-                }
-            }
+        let warning = after_store_write(
+            &mut self.store,
+            &self.database,
+            self.active_store.as_deref(),
+            self.lang,
+            &mut *self.sync_launcher,
+            &mut self.last_sync_launch,
+        );
+        if self.store.ledger_root().is_some() {
             self.read_sync_glance(Instant::now());
         }
-        (!warnings.is_empty()).then(|| warnings.join(" · "))
+        warning
     }
 
     /// The revision of every ledger shown, to see writes of other processes (a sync, the CLI).
@@ -6472,6 +6529,17 @@ impl App {
             .ledgers
             .database_of(name)
             .ok_or_else(|| AppError::NotFound(format!("ledger {name}")))?;
+        if self.ledgers.registry_file.is_some()
+            && let Some(root) = database.parent().and_then(Path::parent)
+        {
+            crate::store::ledger::read_ledger(root).map_err(|error| {
+                if matches!(&error, AppError::Io(io) if io.kind() == std::io::ErrorKind::NotFound) {
+                    AppError::NotFound(root.join(crate::store::ledger::LEDGER_FILE).display().to_string())
+                } else {
+                    error
+                }
+            })?;
+        }
         let mut store = Store::open(database)?;
         store.set_names(self.ledgers.names(Some(name)));
         Ok(store)
@@ -6523,6 +6591,7 @@ impl App {
         self.focus(name)?;
         self.parked.clear();
         self.all_store_trees.clear();
+        self.unavailable_ledgers.clear();
         self.ledgers.current = Some(name.to_owned());
         self.query = match config::load(&self.database)?.tui.default_jql {
             Some(query) => query,
@@ -6567,9 +6636,8 @@ impl App {
             self.all_stores_query = ALL_STORES_QUERY.to_owned();
             self.reset_view_state();
             self.reload()?;
-            if !failures.is_empty() {
-                self.status = Some(failures.join(" · "));
-            }
+            self.unavailable_ledgers = failures;
+            self.append_sprint_status(self.unavailable_ledgers.clone());
         } else {
             let current = self.ledgers.current.clone();
             self.all_stores = false;
@@ -6578,6 +6646,7 @@ impl App {
             }
             self.parked.clear();
             self.all_store_trees.clear();
+            self.unavailable_ledgers.clear();
             self.reset_view_state();
             self.reload()?;
         }
@@ -6605,6 +6674,7 @@ impl App {
         self.calendar_undated = 0;
         self.calendar_view = None;
         self.selected_sprint_row = None;
+        self.ledger_sprints = ledger_sprints::View::default();
         self.sprint_selected_from_search = false;
         self.sprint_selected = 0;
         self.planning_backlog_marks.clear();
@@ -6620,7 +6690,7 @@ impl App {
         if self.screen == Screen::Detail {
             self.screen = self.detail_return;
         }
-        if self.all_stores && self.screen != Screen::Calendar {
+        if self.all_stores && !matches!(self.screen, Screen::Calendar | Screen::Sprint | Screen::Planning) {
             self.screen = Screen::List;
         }
     }
@@ -7295,6 +7365,74 @@ fn validate_create_date(warnings: &mut Vec<CreateWarning>, field: CreateField, v
     }
 }
 
+fn local_completion_choices(lang: Lang, sprint: &SprintData, sprints: &[SprintData]) -> Vec<(String, SprintTarget)> {
+    let labels = i18n::tui_labels(lang);
+    let previous_end = sprint.end.as_deref().and_then(crate::time::parse_date);
+    let today = crate::clock::today().unwrap_or_default();
+    let (name, start, end) = crate::store::sprints::next_sprint_fields(previous_end, today);
+    let mut options = vec![
+        (
+            labels
+                .carry_to_new_sprint
+                .replace("{name}", &name)
+                .replace("{start}", &start.to_string())
+                .replace("{end}", &end.to_string()),
+            SprintTarget::NewSprint,
+        ),
+        (labels.backlog.to_owned(), SprintTarget::Backlog),
+    ];
+    options.extend(
+        sprints
+            .iter()
+            .filter(|other| other.row != sprint.row && other.state == "future")
+            .map(|other| (sprint_choice_label(other), SprintTarget::Sprint(other.row))),
+    );
+    options
+}
+
+fn after_store_write(
+    store: &mut Store,
+    database: &Path,
+    name: Option<&str>,
+    lang: Lang,
+    launcher: &mut dyn SyncLauncher,
+    last_sync_launch: &mut BTreeMap<String, Instant>,
+) -> Option<String> {
+    let mut warnings = Vec::new();
+    let root = store.ledger_root().map(Path::to_owned);
+    if let Some(root) = &root {
+        match store.rekey_losers("tui") {
+            Ok(rekeyed) => {
+                crate::store::git_sync::record_rekeys(root, &rekeyed, false);
+                warnings.extend(rekeyed.iter().map(crate::store::rekey::Rekeyed::line));
+            }
+            Err(error) => crate::store::git_sync::append_log(root, "rekey-failed", &error.to_string()),
+        }
+    }
+    if let Err(error) = snapshot::write_configured(store) {
+        warnings.push(i18n::snapshot_warning(lang, &error.to_string()));
+    }
+    if let Some(root) = &root {
+        let writes = store.take_ledger_writes();
+        match crate::store::git_sync::commit_writes(root, &writes) {
+            crate::store::git_sync::CommitOutcome::Nothing => {}
+            crate::store::git_sync::CommitOutcome::GitMissing => warnings.push(i18n::sync_disabled_no_git(lang).to_owned()),
+            crate::store::git_sync::CommitOutcome::Committed | crate::store::git_sync::CommitOutcome::Failed(_) => {
+                let (label, selector) = match name {
+                    Some(name) => (name.to_owned(), vec![OsString::from("--store"), OsString::from(name)]),
+                    None => (
+                        database.display().to_string(),
+                        vec![OsString::from("--db"), database.as_os_str().to_owned()],
+                    ),
+                };
+                launcher.launch(root, &selector);
+                last_sync_launch.insert(label, Instant::now());
+            }
+        }
+    }
+    (!warnings.is_empty()).then(|| warnings.join(" · "))
+}
+
 fn active_sprint_create<'a>(
     name: &'a mut String,
     start: &'a mut String,
@@ -7433,7 +7571,7 @@ mod tests {
             }
             let mut rows = app.store.list_issues("project = PROJ ORDER BY key DESC", None, false).unwrap().issues;
             rows.retain(|issue| issue.key != "PROJ-3");
-            app.planning_backlog.replace(rows, HashMap::new(), crate::clock::today().unwrap());
+            app.planning_backlog.replace(rows, HashMap::new(), crate::clock::today().unwrap(), None);
             app.planning_backlog_marks = BTreeSet::from(["PROJ-1".to_owned(), "PROJ-2".to_owned()]);
             assert_eq!(app.command_targets().first().unwrap().0, "PROJ-2");
             app.execute_command_text(&format!("points {points}")).unwrap();

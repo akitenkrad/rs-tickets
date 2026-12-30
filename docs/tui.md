@@ -127,7 +127,8 @@ Without an argument, a command opens the existing dialog. With an argument, it a
 | Command | Alias | Action |
 |---|---|---|
 | `:sprint add [number]` / `:sprint move` / `:backlog` | — | Move issues between a sprint and the backlog |
-| `:sprint new` / `:sprint edit` / `:sprint start` / `:sprint complete` / `:sprint delete` | — | Operate on the selected sprint; delete still asks for confirmation |
+| `:sprint new` / `:sprint edit` / `:sprint start` / `:sprint complete` / `:sprint delete` | — | Operate on the selected sprint or group |
+| `:sprint link` / `:sprint unlink` | — | Add another ledger to a sprint group or dissolve the group |
 
 ### View
 
@@ -153,7 +154,7 @@ Without an argument, a command opens the existing dialog. With an argument, it a
 
 ### Review point suggestions
 
-In Issues, Detail, Sprint, Planning, and WBS, run `:points suggest` for the selected issue. In Planning, marks take precedence over the selection. Run `:points suggest all` for unfinished, unarchived issues without points at hierarchy 0 or below in the current project. In the all-ledger view, `:points suggest` uses the selected issue's ledger, and `all` uses the focused ledger.
+In Issues, Detail, Sprint, Planning, and WBS, run `:points suggest` for the selected issue. In Planning, marks take precedence over the selection. Run `:points suggest all` for unfinished, unarchived issues without points at hierarchy 0 or below in the current project. In the all-ledger view, `:points suggest` prepares a separate review for each ledger with selected or marked issues. Run the command again to open the next review. Each ledger's `points.suggest.external` setting controls whether its issues can be sent to an external estimator. `:points suggest all` uses the focused ledger.
 
 A ledger with `points.suggest.external = false` uses child totals and rules. Remaining issues appear as undecided, and the external command stays off.
 
@@ -379,12 +380,24 @@ When [ledgers](sync.md) are registered, the TUI opens the ledger chosen as for a
 
 **Switching (`:store`).** Without an argument, shows the registered ledgers, the default marked `(default)` and the shown one `*`, followed by "All ledgers". `↑` `↓` select and `Enter` opens. `:store <name>` switches immediately. The ledger opens with its own `[tui] default_jql` or default query, and the filters, sort, and view of the previous ledger are reset.
 
-**Every ledger (`:store all`).** The Issues screen lists the unfinished issues of every ledger as a tree, and Calendar shows them as bands, with keys such as `work:TASK-12`. In this view:
+**Every ledger (`A` or `:store all`).** The Issues screen lists the unfinished issues of every ledger as a tree, and Calendar shows them as bands, with keys such as `work:TASK-12`. In this view:
 
 - `x` shows or hides completed issues, and `Z` opens every branch.
 - `Enter`, issue commands, `O`, and the transition shortcut act on the selected issue in its own ledger, so changes are written there.
-- Query, filter, sort, saved views, backlog, and creating issues are not available; the status line says so. Run `:store all` again to leave the view.
-- Moving to the Sprint, Planning, WBS, or Settings screen leaves the view, since those screens show one ledger. Calendar remains available. `:create` in the all-ledger Issues view targets the ledger of the selected row and uses that ledger's create settings.
+- On the Issues screen, the query, list filter, sort and saved views require a single ledger. Press `A` or run `:store all` again to return to the current ledger.
+- Sprint, Planning, and Calendar keep the all-ledger view. WBS and Settings return to the current ledger. `:create` in the all-ledger Issues view targets the ledger of the selected row and uses that ledger's create settings.
+- An unavailable ledger is omitted. The status line names the ledger and reports the reason.
+
+### Weekly planning across ledgers
+
+1. Open Planning with `3`, then press `A`. Use `:sprint new` to enter shared dates and a name, and enter a separate goal for each ledger. `Tab` and `Shift+Tab` move between fields. All registered ledgers are selected initially. Use `Space` on a ledger field to change the selection. Selecting one ledger creates an individual sprint.
+2. Mark Backlog issues with `Space` and move them with `m`. Each issue goes to the selected group's side in its own ledger. Use `:sprint link` to add a missing side. When there is an unlinked, unfinished sprint with the same dates, choose it. Otherwise choose to create a sprint with the same name and dates. Confirm the link. If the source is active, a second confirmation offers to start the added side. Linking also works from a single ledger.
+3. Use `:sprint start` to start the group. Switch to Sprint with `2` to see total and per-ledger progress or to change issue status. `[` and `]` step through groups and individual sprints. Individual sprint names have a ledger prefix. Sprint search (`/`) also finds closed groups and sprints.
+4. Use `:sprint complete` to carry open work to the next group, to Backlog, or to an existing unfinished group with the necessary sides. The choices show the name and dates of the next group and any existing groups. The next group's dates are shared across ledgers. If the source group or the proposed dates change before you confirm the next group, choose again. A retry shows the dates recorded for the next group. From a single-ledger view, starting, editing, completing, or deleting a linked sprint asks whether to act on the entire group or only the current ledger.
+
+Successful sprint operations report results by ledger in the status line. If any ledger fails, the result dialog shows each ledger's result and wraps the full reasons. Use the arrow keys to scroll when needed. Press `Enter` to retry, or reopen the same command to resume a partial operation. If sprint creation stops before writing, press `Esc` to return to the form with your entries and goals intact. When moving issues, the result dialog opens if a failure reason would be cut off in the status line. Only marks for ledgers that could not move are kept. Correct the reported problem or add a missing side and press `m` again.
+
+To delete, select the ledgers with `Space` before confirming. The dialog starts with no ledgers selected and shows each side's issue count. Use `:sprint unlink` to dissolve the group while keeping its sprints.
 
 **Sync.** Writes from the TUI are committed and start a background sync, as on the command line, and creating an issue or sprint fetches first. The TUI also starts a background sync of the ledgers it shows when it opens and then every `[sync] tui_fetch_minutes` (5 minutes by default; `0` turns the periodic sync off). When `[sync] tui_import_inbox = true`, the sync at start-up and after switching ledgers imports the inbox first; periodic syncs do not. `:inbox` explicitly starts an inbox import and background sync for every ledger shown, regardless of `sync.tui_import_inbox`; in the every-ledger view it starts one for each ledger. When a sync imports something, the revision check below reloads the screen. See [Synchronization](sync.md#synchronization).
 
@@ -424,6 +437,7 @@ Typing after `/` filters Backlog immediately and shows the match count and total
 |---|---|
 | `due:overdue` / `due:none` | An overdue issue / an issue with no due date |
 | `due:Nd` / `due:Nw` | Due on or before today plus N days / weeks, including overdue issues |
+| `store:alpha` | Exact ledger name, case-insensitive. Also matches the displayed ledger in single-ledger mode |
 | `type:`, `status:`, `priority:`, `label:` | Part of the field value. `priority:none` matches issues with no priority |
 | `parent:268`, `parent:"Design review"`, `parent:none` | Exact parent number, part of the parent key or summary, or no parent |
 
@@ -433,7 +447,7 @@ Marks count even when a group is folded or a filter hides the issue. The table t
 
 Each batch is one operation, and the status line shows what moved and what was skipped. Focus stays on the source table, with the cursor at the same row number or at the last row if the table is shorter. The other table selects a moved issue when visible, so you can switch tables and press `m` again to move it back. A confirmed Backlog filter stays in effect. Use `:sprint new` to create a sprint and `:points` to edit points.
 
-The summary shows planned and completed points, the average velocity of the latest three closed sprints, load, and the unestimated count. The graph starts hidden. When enabled, it shows up to six closed sprints if the terminal is tall enough.
+The summary shows planned and completed points, the average velocity of the latest three closed sprints, load, and the unestimated count. The graph starts hidden. When enabled, it shows up to six closed sprints if the terminal is tall enough. In the all-ledger view, Backlog groups without a parent are separated by ledger. The summary shows each side's status, points and unestimated count, and shows differing names or periods per side. Total velocity and load require velocity for every side. The `V` panel shows average velocity by ledger.
 
 ## Obsidian notes
 

@@ -113,6 +113,15 @@ fn read_stores(path: &Path) -> AppResult<toml_edit::DocumentMut> {
     }
 }
 
+/// The insertion order from the machine-local registry.
+pub(crate) fn registration_order(path: &Path) -> AppResult<Vec<String>> {
+    let document = read_stores(path)?;
+    Ok(document
+        .get("stores")
+        .and_then(|item| item.as_table_like())
+        .map_or_else(Vec::new, |stores| stores.iter().map(|(name, _)| name.to_owned()).collect()))
+}
+
 fn registered_path(document: &toml_edit::DocumentMut, name: &str) -> Option<String> {
     document.get("stores")?.get(name)?.get("path")?.as_str().map(str::to_owned)
 }

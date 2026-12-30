@@ -150,6 +150,8 @@ fn command_pages_show_classified_commands_in_order_and_cover_the_registry() {
                 "sprint start",
                 "sprint complete",
                 "sprint delete",
+                "sprint link",
+                "sprint unlink",
             ],
         ),
         ("View", &["filter", "sort", "view", "view save"]),

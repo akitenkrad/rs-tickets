@@ -231,11 +231,18 @@ impl Store {
         self.sprint_by_uid(uid)
     }
 
-    pub(super) fn create_planned_sprint(&mut self, uid: EntityUid, project: &str, fields: &SprintFields, actor: &str) -> AppResult<SprintView> {
+    pub(super) fn create_planned_sprint(
+        &mut self,
+        uid: EntityUid,
+        project: &str,
+        fields: &SprintFields,
+        goal: &str,
+        actor: &str,
+    ) -> AppResult<SprintView> {
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut group = OpGroup::new(&transaction, actor, now)?;
-        push_create_sprint(&transaction, &mut group, uid, project, fields, "")?;
+        push_create_sprint(&transaction, &mut group, uid, project, fields, goal)?;
         let operations = group.finish("sprint_create", format!("sprint create {}", fields.name));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
         self.sprint_by_uid(uid)
@@ -411,11 +418,11 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn sprint_uid_at(&self, at: SprintAt) -> AppResult<EntityUid> {
+    pub fn sprint_uid_at(&self, at: SprintAt) -> AppResult<EntityUid> {
         sprint_uid(&self.connection, raw_sprint_at(&self.connection, at)?.id)
     }
 
-    pub(super) fn sprint_by_uid(&self, uid: EntityUid) -> AppResult<SprintView> {
+    pub fn sprint_by_uid(&self, uid: EntityUid) -> AppResult<SprintView> {
         let row = self
             .connection
             .query_row("SELECT id FROM sprints WHERE uid = ?1", [uid.to_string()], |row| row.get(0))

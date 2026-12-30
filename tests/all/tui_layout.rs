@@ -637,12 +637,12 @@ fn full_footer_and_help_show_every_group_and_pair_for_each_screen_and_language()
             &[
                 ("Move", &[("↑↓/jk", "row"), ("[]", "sprint")]),
                 ("Issue", &[("Enter", "details"), ("O", "notes"), ("s", "status")]),
-                ("View", &[("/", "search"), ("o", "sort"), ("x", "completed")]),
+                ("View", &[("/", "search"), ("o", "sort"), ("x", "completed"), ("A", "all ledgers")]),
             ],
             &[
                 ("移動", &[("↑↓/jk", "行"), ("[]", "スプリント")]),
                 ("課題", &[("Enter", "詳細"), ("O", "ノート"), ("s", "ステータス")]),
-                ("表示", &[("/", "検索"), ("o", "並べ替え"), ("x", "完了済み")]),
+                ("表示", &[("/", "検索"), ("o", "並べ替え"), ("x", "完了済み"), ("A", "全台帳")]),
             ],
         ),
         (
@@ -661,6 +661,7 @@ fn full_footer_and_help_show_every_group_and_pair_for_each_screen_and_language()
                         ("/", "filter"),
                         ("Esc", "cancel/clear filter"),
                         ("V", "velocity"),
+                        ("A", "all ledgers"),
                     ],
                 ),
             ],
@@ -678,6 +679,7 @@ fn full_footer_and_help_show_every_group_and_pair_for_each_screen_and_language()
                         ("/", "絞込"),
                         ("Esc", "絞込の取消/解除"),
                         ("V", "velocity"),
+                        ("A", "全台帳"),
                     ],
                 ),
             ],

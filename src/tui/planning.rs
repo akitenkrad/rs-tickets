@@ -7,7 +7,7 @@ use jiff::civil::Date;
 
 use crate::store::query::ListIssue;
 
-use super::app::Key;
+use super::app::{Key, split_row_key};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) enum Sort {
@@ -53,13 +53,18 @@ struct Entry {
     priority: Option<String>,
     labels: Vec<String>,
     parent_key: Option<String>,
+    group: Option<String>,
+    store: Option<String>,
     parent_summary: Option<String>,
     due: Option<Date>,
 }
 
 impl Entry {
-    fn new(issue: ListIssue, parents: &HashMap<String, String>) -> Self {
+    fn new(issue: ListIssue, parents: &HashMap<String, String>, current_store: Option<&str>) -> Self {
+        let (prefix, _) = split_row_key(&issue.key);
         Self {
+            group: issue.parent.clone().or_else(|| prefix.map(|name| format!("{name}:"))),
+            store: prefix.or(current_store).map(str::to_lowercase),
             key: issue.key.to_lowercase(),
             summary: issue.summary.to_lowercase(),
             kind: issue.issue_type.to_lowercase(),
@@ -77,6 +82,7 @@ impl Entry {
 enum Condition {
     Text(String),
     Type(String),
+    Store(String),
     Status(String),
     Priority(String),
     NoPriority,
@@ -96,6 +102,7 @@ impl Condition {
         };
         let contains = match field {
             "type" => Self::Type,
+            "store" => Self::Store,
             "status" => Self::Status,
             "priority" if value == "none" => return Some(Self::NoPriority),
             "priority" => Self::Priority,
@@ -135,6 +142,7 @@ impl Condition {
         let label_contains = |value: &str| entry.labels.iter().any(|label| label.contains(value));
         match self {
             Self::Text(value) => entry.key.contains(value) || entry.summary.contains(value) || label_contains(value) || parent_contains(value),
+            Self::Store(value) => entry.store.as_ref() == Some(value),
             Self::Type(value) => entry.kind.contains(value),
             Self::Status(value) => entry.status.contains(value),
             Self::Priority(value) => entry.priority.as_ref().is_some_and(|priority| priority.contains(value)),
@@ -209,6 +217,7 @@ enum Row {
 pub(crate) enum BacklogRow<'a> {
     Group {
         parent: Option<&'a str>,
+        ledger: Option<&'a str>,
         summary: Option<&'a str>,
         count: usize,
         overdue: usize,
@@ -266,14 +275,14 @@ impl Default for Backlog {
 }
 
 impl Backlog {
-    pub(crate) fn replace(&mut self, issues: Vec<ListIssue>, parents: HashMap<String, String>, today: Date) {
+    pub(crate) fn replace(&mut self, issues: Vec<ListIssue>, parents: HashMap<String, String>, today: Date, store: Option<&str>) {
         let selection = self.selection();
-        self.entries = issues.into_iter().map(|issue| Entry::new(issue, &parents)).collect();
+        self.entries = issues.into_iter().map(|issue| Entry::new(issue, &parents, store)).collect();
         self.parents = parents;
         // Keep groups opened by an earlier due date open across reloads.
         for entry in &self.entries {
-            let open = self.default_open.entry(entry.issue.parent.clone()).or_default();
-            *open |= matches!(entry.issue.due_state, "overdue" | "today" | "soon");
+            let open = self.default_open.entry(entry.group.clone()).or_default();
+            *open |= entry.group.as_deref().is_some_and(|key| key.ends_with(':')) || matches!(entry.issue.due_state, "overdue" | "today" | "soon");
         }
         self.search = Search::parse(&self.filter, today);
         self.sort_entries();
@@ -304,10 +313,12 @@ impl Backlog {
             Row::Issue(index) => BacklogRow::Issue(&self.entries[index].issue),
             Row::Group(index) => {
                 let group = &self.groups[index];
-                let parent = group.parent.as_deref();
+                let entry = &self.entries[group.issues[0]];
+                let parent = entry.issue.parent.as_deref();
                 let open = self.group_open(&group.parent);
                 BacklogRow::Group {
                     parent,
+                    ledger: split_row_key(&entry.issue.key).0,
                     summary: parent.and_then(|key| self.parents.get(key)).map(String::as_str),
                     count: group.issues.len(),
                     overdue: group.overdue,
@@ -348,23 +359,28 @@ impl Backlog {
     fn selection(&self) -> Option<Selection> {
         Some(match *self.rows.get(self.cursor)? {
             Row::Issue(index) => {
-                let issue = &self.entries[index].issue;
-                Selection::Issue(issue.key.clone(), issue.parent.clone())
+                let entry = &self.entries[index];
+                Selection::Issue(entry.issue.key.clone(), entry.group.clone())
             }
             Row::Group(index) => Selection::Group(self.groups[index].parent.clone()),
         })
     }
 
     pub(crate) fn select_issue(&mut self, key: &str) -> bool {
-        let Some(issue) = self.matching().find(|issue| issue.key == key) else {
+        let Some(entry) = self
+            .matches
+            .iter()
+            .map(|&index| &self.entries[index])
+            .find(|entry| entry.issue.key == key)
+        else {
             return false;
         };
-        self.rebuild(Some(Selection::Issue(issue.key.clone(), issue.parent.clone())), true);
+        self.rebuild(Some(Selection::Issue(entry.issue.key.clone(), entry.group.clone())), true);
         true
     }
 
     pub(crate) fn grouped(&self) -> bool {
-        self.group_by_parent && self.entries.iter().any(|entry| entry.issue.parent.is_some())
+        self.group_by_parent && self.entries.iter().any(|entry| entry.group.is_some())
     }
 
     pub(crate) fn toggle_grouping(&mut self) {
@@ -482,11 +498,11 @@ impl Backlog {
         if self.grouped() {
             let mut positions = HashMap::new();
             for (index, entry) in matching {
-                let parent = entry.issue.parent.as_deref();
+                let parent = entry.group.as_deref();
                 let position = *positions.entry(parent).or_insert_with(|| {
                     let position = self.groups.len();
                     self.groups.push(Group {
-                        parent: entry.issue.parent.clone(),
+                        parent: entry.group.clone(),
                         issues: Vec::new(),
                         overdue: 0,
                     });
@@ -496,10 +512,9 @@ impl Backlog {
                 group.issues.push(index);
                 group.overdue += usize::from(entry.issue.due_state == "overdue");
             }
-            if let Some(&position) = positions.get(&None) {
-                // No-parent issues come last. Preserve the first-issue order of the other groups.
-                self.groups[position..].rotate_left(1);
-            }
+            // No-parent groups come last. Preserve the first-issue order within each set.
+            self.groups
+                .sort_by_key(|group| group.parent.as_deref().is_none_or(|parent| parent.ends_with(':')));
             if reveal_issue && let Some(Selection::Issue(key, _)) = &selection {
                 for group in &self.groups {
                     if !self.group_open(&group.parent) && group.issues.iter().any(|&index| self.entries[index].issue.key == *key) {

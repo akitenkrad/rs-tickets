@@ -96,8 +96,7 @@ impl GroupFile {
                         }
                     }
                     Origin::Link { source, target } => {
-                        if group.members.len() != 2
-                            || !creation.projects.keys().eq([&target.store])
+                        if !creation.projects.keys().eq([&target.store])
                             || !group.members.values().any(|uid| uid == source)
                             || group.members.get(&target.store).is_none_or(|uid| uid == source)
                         {

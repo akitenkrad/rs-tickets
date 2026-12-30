@@ -12,6 +12,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph as RatatuiParagraph, Wid
 use term_graphics::image_cache::{ImageRegions, place_image};
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
+use super::app::sprint_group_dialog::{Dialog as GroupDialog, Retry as GroupRetry};
 use super::app::{
     App, CreateDialog, CreateField, CreateView, DateField, DueFilter, FilterEditor, FilterField, HelpDialog, HelpPage, ListSortField, Modal,
     ObsidianSettingField, PlanningFocus, PropertyEditor, Row, Screen, SettingsItem, SortEditor, SprintChoiceKind, SprintCreateField, command_screen,
@@ -108,6 +109,7 @@ mod terminal_sanitize_tests {
 }
 
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
+    app.terminal_columns.set(usize::from(frame.area().width));
     let labels = i18n::tui_labels(app.lang);
     let short = frame.area().height < 20;
     let planning_search = app.screen() == Screen::Planning && app.planning_backlog().editing();
@@ -663,8 +665,12 @@ fn settings_item_description(app: &App, item: &SettingsItem) -> String {
 
 fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let labels = i18n::tui_labels(app.lang);
-    let [card, body] = Layout::vertical([Constraint::Length(6), Constraint::Fill(1)]).areas(area);
-    let (table, chart) = if body.width >= 100 {
+    let ledger_card = app.ledger_sprint_view().map(|view| ledger_sprint_card(app.lang, view, false, area.width));
+    let height = ledger_card.as_ref().map_or(6, |lines| lines.len() as u16 + 2);
+    let [card, body] = Layout::vertical([Constraint::Length(height), Constraint::Fill(1)]).areas(area);
+    let (table, chart) = if app.is_all_stores() {
+        (body, Rect::default())
+    } else if body.width >= 100 {
         let [table, chart] = Layout::horizontal([Constraint::Percentage(66), Constraint::Fill(1)]).areas(body);
         (table, chart)
     } else {
@@ -672,44 +678,45 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
         (table, chart)
     };
     let card_width = usize::from(card.width.saturating_sub(2));
-    let card_lines = app
-        .selected_sprint()
-        .map_or_else(
-            || vec![Line::styled(labels.no_navigable_sprints, Style::new().fg(Color::DarkGray))],
-            |sprint| {
-                let (done, total) = app.selected_sprint_progress();
-                let search_marker = if app.sprint_selected_from_search() {
-                    format!(" · {}", labels.viewed_from_search)
-                } else {
-                    String::new()
-                };
-                vec![
-                    Line::styled(
-                        format!(
-                            "{} · {} · {}{}",
-                            sprint_title(&sprint.name, sprint.provisional_id.as_deref()),
-                            i18n::sprint_state(app.lang, &sprint.state),
-                            sprint.project,
-                            search_marker
+    let card_lines = ledger_card.unwrap_or_else(|| {
+        app.selected_sprint()
+            .map_or_else(
+                || vec![Line::styled(labels.no_navigable_sprints, Style::new().fg(Color::DarkGray))],
+                |sprint| {
+                    let (done, total) = app.selected_sprint_progress();
+                    let search_marker = if app.sprint_selected_from_search() {
+                        format!(" · {}", labels.viewed_from_search)
+                    } else {
+                        String::new()
+                    };
+                    vec![
+                        Line::styled(
+                            format!(
+                                "{} · {} · {}{}",
+                                sprint_title(&sprint.name, sprint.provisional_id.as_deref()),
+                                i18n::sprint_state(app.lang, &sprint.state),
+                                sprint.project,
+                                search_marker
+                            ),
+                            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
                         ),
-                        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-                    ),
-                    Line::raw(format!(
-                        "{}: {} — {}    {}: {}",
-                        labels.period,
-                        sprint.start.as_deref().unwrap_or("-"),
-                        sprint.end.as_deref().unwrap_or("-"),
-                        labels.remaining,
-                        sprint.days_left.map_or_else(|| "-".to_owned(), |days| days.to_string())
-                    )),
-                    Line::raw(format!("{}: {}", labels.goal, sprint.goal)),
-                    Line::raw(format!("{}: {done}/{total}", labels.done_total)),
-                ]
-            },
-        )
-        .into_iter()
-        .map(|line| Line::from(truncate_to_width(&line.to_string(), card_width)))
-        .collect::<Vec<_>>();
+                        Line::raw(format!(
+                            "{}: {} — {}    {}: {}",
+                            labels.period,
+                            sprint.start.as_deref().unwrap_or("-"),
+                            sprint.end.as_deref().unwrap_or("-"),
+                            labels.remaining,
+                            sprint.days_left.map_or_else(|| "-".to_owned(), |days| days.to_string())
+                        )),
+                        Line::raw(format!("{}: {}", labels.goal, sprint.goal)),
+                        Line::raw(format!("{}: {done}/{total}", labels.done_total)),
+                    ]
+                },
+            )
+            .into_iter()
+            .map(|line| Line::from(truncate_to_width(&line.to_string(), card_width)))
+            .collect::<Vec<_>>()
+    });
     frame.render_widget(Paragraph::new(card_lines).block(Block::new().borders(Borders::ALL)), card);
 
     let table_block = Block::new().borders(Borders::ALL);
@@ -723,11 +730,16 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
         table_inner.width,
         table_inner.height.saturating_sub(header_height),
     );
+    let key_width = if app.is_all_stores() {
+        app.sprint_rows().iter().map(|issue| issue.key.width()).max().unwrap_or(12).max(12)
+    } else {
+        12
+    };
     frame.render_widget(
         Paragraph::new(Line::styled(
             format!(
                 "   {} {} {} {}",
-                pad_to_width(i18n::query_labels(app.lang).key, 12),
+                pad_to_width(i18n::query_labels(app.lang).key, key_width),
                 pad_to_width(i18n::issue_labels(app.lang).status, 14),
                 pad_to_width(i18n::issue_labels(app.lang).due, 10),
                 labels.summary
@@ -745,7 +757,11 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
             let epic = issue
                 .parent
                 .as_deref()
-                .and_then(|key| app.issue_summary(key).map(|summary| format!("{key} · {summary}")))
+                .and_then(|key| {
+                    app.issue_summary(key)
+                        .map(|summary| format!("{key} · {summary}"))
+                        .or_else(|| app.is_all_stores().then(|| key.to_owned()))
+                })
                 .unwrap_or_else(|| i18n::query_labels(app.lang).no_epic.to_owned());
             table_lines.push(Line::styled(
                 truncate_to_width(&format!("── {epic} "), usize::from(rows_area.width)),
@@ -757,7 +773,7 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
         let text = truncate_to_width(
             &format!(
                 "{mark}{pinned} {} {} {} {}",
-                pad_to_width(&issue.key, 12),
+                pad_to_width(&issue.key, key_width),
                 pad_to_width(&issue.status, 14),
                 pad_to_width(issue.due.as_deref().unwrap_or("-"), 10),
                 issue.summary
@@ -850,6 +866,111 @@ fn draw_sprint(frame: &mut Frame<'_>, app: &App, area: Rect) {
     }
 }
 
+fn ledger_sprint_card(lang: Lang, view: &super::app::ledger_sprints::View, planning: bool, width: u16) -> Vec<Line<'static>> {
+    use i18n::{LedgerSprintText as Text, ledger_sprint_text as text};
+
+    let Some(group) = view.selected() else {
+        return vec![Line::raw(text(lang, Text::NoSprint))];
+    };
+    let labels = i18n::tui_labels(lang);
+    let width = usize::from(width.saturating_sub(2));
+    let fmt = crate::text::format_points;
+    let mut lines = Vec::new();
+    let states = group.members.keys().map(|name| {
+        let state = group.sides.iter().find(|side| &side.store == name).map_or_else(
+            || text(lang, Text::Unavailable),
+            |side| i18n::sprint_state(lang, &side.sprint.state).to_owned(),
+        );
+        let name = truncate_to_width(name, width.saturating_sub(state.width() + 1));
+        format!("{name} {state}")
+    });
+    push_card_fields(&mut lines, states, width);
+    let first = &group.sides[0].sprint;
+    let matches = group.sides.iter().all(|side| {
+        let sprint = &side.sprint;
+        (&sprint.name, &sprint.start, &sprint.end) == (&first.name, &first.start, &first.end)
+    });
+    let period =
+        |sprint: &crate::store::sprints::SprintData| format!("{} – {}", sprint.start.as_deref().unwrap_or("—"), sprint.end.as_deref().unwrap_or("—"));
+    if matches {
+        push_card_fields(&mut lines, [group.title(), period(first)], width);
+    } else {
+        for side in &group.sides {
+            push_card_fields(
+                &mut lines,
+                [format!("{} {}", side.store, period(&side.sprint)), side.sprint.name.clone()],
+                width,
+            );
+        }
+    }
+    if planning {
+        let planned = view.totals.values().map(|total| total.points).sum::<f64>();
+        let plan = match lang {
+            Lang::En => format!("Planned {} pt", fmt(planned)),
+            Lang::Ja => format!("計画ポイント {}", fmt(planned)),
+        };
+        let sides = view
+            .totals
+            .iter()
+            .map(|(name, total)| format!("{name} {} pt / {} {}", fmt(total.points), labels.planning_unestimated, total.unestimated));
+        push_card_fields(&mut lines, std::iter::once(plan).chain(sides), width);
+        let missing = view
+            .totals
+            .iter()
+            .filter(|(_, total)| total.velocity.is_none())
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>();
+        if missing.is_empty() {
+            let velocity = view.totals.values().filter_map(|total| total.velocity).sum::<f64>();
+            let mut load = format!("velocity {}", crate::text::format_points_one_decimal(velocity));
+            if velocity > 0.0 {
+                let percent = if planned == 0.0 { 0.0 } else { planned / velocity * 100.0 };
+                load.push_str(&format!(" · {} {percent:.0}%", labels.planning_load));
+            }
+            push_card_fields(&mut lines, [load], width);
+        } else {
+            push_card_fields(
+                &mut lines,
+                [format!("{} {}", text(lang, Text::MissingVelocity), missing.join(", "))],
+                width,
+            );
+        }
+    } else {
+        let done = view.totals.values().map(|total| total.complete).sum::<usize>();
+        let count = view.totals.values().map(|total| total.count).sum::<usize>();
+        let sides = view
+            .totals
+            .iter()
+            .map(|(name, total)| format!("{name} {}/{}", total.complete, total.count));
+        push_card_fields(
+            &mut lines,
+            std::iter::once(format!("{} {done}/{count}", labels.done_total)).chain(sides),
+            width,
+        );
+        if view.from_search && width >= 100 {
+            push_card_fields(&mut lines, [labels.viewed_from_search.to_owned()], width);
+        }
+    }
+    lines
+}
+
+fn push_card_fields(lines: &mut Vec<Line<'static>>, fields: impl IntoIterator<Item = String>, width: usize) {
+    let mut line = String::new();
+    for field in fields {
+        let field = truncate_to_width(&terminal_title(&field), width);
+        if !line.is_empty() && line.width() + 3 + field.width() > width {
+            lines.push(Line::raw(std::mem::take(&mut line)));
+        }
+        if !line.is_empty() {
+            line.push_str(" · ");
+        }
+        line.push_str(&field);
+    }
+    if !line.is_empty() {
+        lines.push(Line::raw(line));
+    }
+}
+
 fn draw_planning(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let lang = app.lang;
     let labels = i18n::tui_labels(lang);
@@ -896,37 +1017,42 @@ fn draw_planning(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let estimate_style = if unestimated > 0 { Style::new().fg(Color::Yellow) } else { Style::new() };
     let planned = crate::text::format_points(planned);
     let done = crate::text::format_points(done);
-    let [summary_area, rest] = Layout::vertical([Constraint::Length(5), Constraint::Fill(1)]).areas(area);
+    let ledger_view = app.ledger_sprint_view();
+    let ledger_card = ledger_view.map(|view| ledger_sprint_card(lang, view, true, area.width));
+    let height = ledger_card.as_ref().map_or(5, |lines| lines.len() as u16 + 2);
+    let [summary_area, rest] = Layout::vertical([Constraint::Length(height), Constraint::Fill(1)]).areas(area);
     frame.render_widget(
-        Paragraph::new(vec![
-            Line::styled(summary, Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-            Line::raw(match lang {
-                Lang::En => format!(
-                    "Planned {planned} · completed {done} · velocity {}",
-                    average.map_or_else(|| "—".into(), crate::text::format_points_one_decimal)
-                ),
-                Lang::Ja => format!(
-                    "計画ポイント {planned} · うち完了 {done} · velocity {}",
-                    average.map_or_else(|| "—".into(), crate::text::format_points_one_decimal)
-                ),
-            }),
-            Line::from(vec![
-                Span::styled(
-                    load.map_or_else(
-                        || format!("{} — ", labels.planning_load),
-                        |value| format!("{} {value:.0}% ", labels.planning_load),
+        Paragraph::new(ledger_card.unwrap_or_else(|| {
+            vec![
+                Line::styled(summary, Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                Line::raw(match lang {
+                    Lang::En => format!(
+                        "Planned {planned} · completed {done} · velocity {}",
+                        average.map_or_else(|| "—".into(), crate::text::format_points_one_decimal)
                     ),
-                    load_style,
-                ),
-                Span::styled(bar, load_style),
-                Span::raw("  "),
-                Span::styled(format!("{} {unestimated}", labels.planning_unestimated), estimate_style),
-            ]),
-        ])
+                    Lang::Ja => format!(
+                        "計画ポイント {planned} · うち完了 {done} · velocity {}",
+                        average.map_or_else(|| "—".into(), crate::text::format_points_one_decimal)
+                    ),
+                }),
+                Line::from(vec![
+                    Span::styled(
+                        load.map_or_else(
+                            || format!("{} — ", labels.planning_load),
+                            |value| format!("{} {value:.0}% ", labels.planning_load),
+                        ),
+                        load_style,
+                    ),
+                    Span::styled(bar, load_style),
+                    Span::raw("  "),
+                    Span::styled(format!("{} {unestimated}", labels.planning_unestimated), estimate_style),
+                ]),
+            ]
+        }))
         .block(Block::new().borders(Borders::ALL)),
         summary_area,
     );
-    let show_history = app.planning_show_velocity() && velocity.is_some() && rest.height >= 15;
+    let show_history = app.planning_show_velocity() && (velocity.is_some() || ledger_view.is_some()) && rest.height >= 15;
     let (tables, history) = if show_history {
         let [tables, history] = Layout::vertical([Constraint::Fill(1), Constraint::Length(7)]).areas(rest);
         (tables, Some(history))
@@ -938,7 +1064,22 @@ fn draw_planning(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let year = crate::clock::today().ok().map(|today| today.year());
     draw_planning_table(frame, app, left, PlanningFocus::Backlog, year);
     draw_planning_table(frame, app, right, PlanningFocus::Sprint, year);
-    if let (Some(history), Some(velocity)) = (history, velocity) {
+    if let (Some(history), Some(view)) = (history, ledger_view) {
+        let lines = view
+            .averages
+            .iter()
+            .map(|(name, average)| {
+                Line::raw(format!(
+                    "{name}  {}",
+                    average.map_or_else(|| "—".into(), crate::text::format_points_one_decimal)
+                ))
+            })
+            .collect::<Vec<_>>();
+        frame.render_widget(
+            Paragraph::new(lines).block(Block::new().borders(Borders::ALL).title(" velocity ")),
+            history,
+        );
+    } else if let (Some(history), Some(velocity)) = (history, velocity) {
         let max = velocity.sprints.iter().map(|sprint| sprint.completed_points).fold(0.0_f64, f64::max);
         let lines = velocity
             .sprints
@@ -1022,7 +1163,9 @@ impl PlanningColumns {
         let mut show_type = false;
         let mut show_priority = false;
         let mut priority = PRIORITY_WIDTH;
+        let mut qualified = false;
         for issue in issues {
+            qualified |= issue.key.contains(':');
             key = key.max(issue.key.width() + 2 * usize::from(grouped));
             if detailed && let Some(first) = first {
                 show_type |= issue.issue_type != first.issue_type;
@@ -1033,7 +1176,11 @@ impl PlanningColumns {
             }
         }
         Self {
-            key: key.min((width / 3).max(3)),
+            key: key.min(if qualified && !detailed {
+                width.saturating_sub(3)
+            } else {
+                (width / 3).max(3)
+            }),
             kind: show_type.then_some(TYPE_WIDTH),
             priority: show_priority.then_some(priority),
             detailed,
@@ -1119,6 +1266,7 @@ fn planning_row_style(selected: bool, done: bool) -> Style {
 fn planning_group_line(row: BacklogRow<'_>, selected: bool, labels: &i18n::TuiLabels, width: usize) -> Line<'static> {
     let BacklogRow::Group {
         parent,
+        ledger,
         summary,
         count,
         overdue,
@@ -1130,7 +1278,11 @@ fn planning_group_line(row: BacklogRow<'_>, selected: bool, labels: &i18n::TuiLa
     };
     let cursor = if selected { '>' } else { ' ' };
     let arrow = if open { '▾' } else { '▸' };
-    let key = terminal_title(parent.unwrap_or(labels.planning_no_parent));
+    let no_parent = ledger.map_or_else(
+        || labels.planning_no_parent.to_owned(),
+        |name| format!("{name}: {}", labels.planning_no_parent),
+    );
+    let key = terminal_title(parent.unwrap_or(&no_parent));
     let mut prefix = format!("{cursor} {arrow} {key}");
     let count = format!("  {count}");
     let overdue = if overdue > 0 {
@@ -1871,13 +2023,8 @@ fn status_line(app: &App, width: usize, hidden_hint: bool) -> Line<'static> {
     let status = app.status_message().unwrap_or("");
     let hint = hidden_hint.then_some("? :");
     let sync = app.sync_status_line();
-    let hint_width = hint.map_or(0, unicode_width::UnicodeWidthStr::width);
-    let sync_width = sync
-        .as_deref()
-        .map_or(0, unicode_width::UnicodeWidthStr::width)
-        .min(width.saturating_sub(hint_width + usize::from(hint.is_some())));
-    let right_width = hint_width + sync_width + usize::from(hint.is_some() && sync_width > 0);
-    let status = truncate_to_width(status, width.saturating_sub(right_width + usize::from(right_width > 0)));
+    let (available, right_width, sync_width) = status_columns(width, hidden_hint, sync.as_deref());
+    let status = truncate_to_width(status, available);
     let status_width = unicode_width::UnicodeWidthStr::width(status.as_str());
     let gap = width.saturating_sub(status_width + right_width);
     let mut spans = vec![Span::styled(status, Style::new().fg(Color::Yellow)), Span::raw(" ".repeat(gap))];
@@ -1891,6 +2038,21 @@ fn status_line(app: &App, width: usize, hidden_hint: bool) -> Line<'static> {
         spans.push(Span::styled(truncate_to_width(&sync, sync_width), Style::new().fg(Color::Cyan)));
     }
     Line::from(spans)
+}
+
+fn status_columns(width: usize, hidden_hint: bool, sync: Option<&str>) -> (usize, usize, usize) {
+    let hint_width = if hidden_hint { "? :".width() } else { 0 };
+    let sync_width = sync
+        .map_or(0, unicode_width::UnicodeWidthStr::width)
+        .min(width.saturating_sub(hint_width + usize::from(hidden_hint)));
+    let right_width = hint_width + sync_width + usize::from(hidden_hint && sync_width > 0);
+    (width.saturating_sub(right_width + usize::from(right_width > 0)), right_width, sync_width)
+}
+
+pub(super) fn status_message_fits(app: &App, message: &str) -> bool {
+    let hidden_hint = app.footer_mode() == crate::config::FooterMode::Hidden;
+    let (available, _, _) = status_columns(app.terminal_columns.get(), hidden_hint, app.sync_status_line().as_deref());
+    !message.contains('\n') && terminal_title(message).width() <= available
 }
 
 fn compact_screen_pairs(app: &App, labels: &i18n::TuiLabels) -> &'static [i18n::KeyHelpPair] {
@@ -2435,21 +2597,28 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
                 lines.push(Line::styled(labels.no_matches, Style::new().fg(Color::DarkGray)));
             } else {
                 let offset = selected.saturating_sub(VISIBLE_RESULTS.saturating_sub(1));
-                lines.extend(results.into_iter().enumerate().skip(offset).take(VISIBLE_RESULTS).map(|(index, sprint)| {
-                    let line = Line::raw(format!(
-                        "{} {} · {} · {} — {}",
-                        if index == *selected { ">" } else { " " },
-                        sprint_title(&sprint.name, sprint.provisional_id.as_deref()),
-                        i18n::sprint_state(lang, &sprint.state),
-                        sprint.start.as_deref().unwrap_or("-"),
-                        sprint.end.as_deref().unwrap_or("-")
-                    ));
-                    if index == *selected {
-                        line.style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
-                    } else {
-                        line
-                    }
-                }));
+                lines.extend(
+                    results
+                        .into_iter()
+                        .enumerate()
+                        .skip(offset)
+                        .take(VISIBLE_RESULTS)
+                        .map(|(index, (title, sprint))| {
+                            let line = Line::raw(format!(
+                                "{} {} · {} · {} — {}",
+                                if index == *selected { ">" } else { " " },
+                                sprint_title(&title, sprint.provisional_id.as_deref()),
+                                i18n::sprint_state(lang, &sprint.state),
+                                sprint.start.as_deref().unwrap_or("-"),
+                                sprint.end.as_deref().unwrap_or("-")
+                            ));
+                            if index == *selected {
+                                line.style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+                            } else {
+                                line
+                            }
+                        }),
+                );
             }
             lines.push(Line::styled(labels.sprint_search_hint, Style::new().fg(Color::DarkGray)));
             let height = (lines.len() as u16 + 2).clamp(5, 14);
@@ -2585,6 +2754,36 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             ));
             let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
             (if editing.is_some() { labels.sprint_edit } else { labels.sprint_create }, lines, height)
+        }
+        Modal::GroupSprint(GroupDialog::Retry(retry)) => return draw_group_result(frame, app.lang, retry),
+        Modal::GroupSprint(dialog) => {
+            let (title, lines, cursor) = dialog.render(lang);
+            let visible = usize::from(frame.area().height.saturating_sub(4)).max(1);
+            if matches!(dialog, GroupDialog::Choice(choice) if choice.wrap) {
+                let width = group_modal_width(frame, &title, &lines);
+                let inner = usize::from(width.saturating_sub(2));
+                let wrapped: Vec<_> = lines.iter().map(|line| group_modal_lines(line, inner)).collect();
+                let end: usize = wrapped.iter().take(cursor + 1).map(Vec::len).sum();
+                let lines = wrapped
+                    .into_iter()
+                    .flatten()
+                    .skip(end.saturating_sub(visible))
+                    .take(visible)
+                    .collect::<Vec<_>>();
+                let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
+                return draw_modal_content(frame, &title, lines, width, height);
+            }
+            let offset = cursor.saturating_sub(visible - 1);
+            let lines = lines
+                .into_iter()
+                .skip(offset)
+                .take(visible)
+                .map(|line| Line::raw(terminal_title(&line)))
+                .collect::<Vec<_>>();
+            let height = lines.len() as u16 + 2;
+            let width = lines.iter().map(Line::width).chain(std::iter::once(title.width())).max().unwrap_or(0) + 4;
+            let width = u16::try_from(width).unwrap_or(u16::MAX).max(56);
+            return draw_modal_content(frame, &title, lines, width, height);
         }
         Modal::SprintDelete { name, issue_count, .. } => (
             labels.sprint_delete,
@@ -2982,6 +3181,50 @@ fn draw_modal_content(frame: &mut Frame<'_>, title: &str, lines: Vec<Line<'_>>, 
             .alignment(Alignment::Left),
         area,
     );
+}
+
+fn group_modal_width(frame: &Frame<'_>, title: &str, lines: &[String]) -> u16 {
+    let width = lines
+        .iter()
+        .map(|line| terminal_title(line).width())
+        .chain([title.width()])
+        .max()
+        .unwrap_or(0);
+    u16::try_from(width + 4).unwrap_or(u16::MAX).max(56).min(frame.area().width)
+}
+
+fn group_modal_lines(line: &str, width: usize) -> Vec<Line<'static>> {
+    terminal_title(line)
+        .split('\n')
+        .flat_map(|line| {
+            if line.is_empty() {
+                vec![Line::default()]
+            } else {
+                wrap_help_text(line, width).into_iter().map(|part| Line::raw(part.to_owned())).collect()
+            }
+        })
+        .collect()
+}
+
+fn draw_group_result(frame: &mut Frame<'_>, lang: Lang, retry: &GroupRetry) {
+    use i18n::{LedgerSprintText as Text, ledger_sprint_text as text};
+
+    let (title, messages) = retry.render(lang);
+    let width = group_modal_width(frame, &title, &messages);
+    let body: Vec<_> = messages
+        .iter()
+        .flat_map(|line| group_modal_lines(line, usize::from(width.saturating_sub(2))))
+        .collect();
+    let visible = usize::from(frame.area().height.saturating_sub(4)).max(1);
+    let scrolls = body.len() > visible;
+    let visible = visible.saturating_sub(usize::from(scrolls && visible > 1));
+    let offset = retry.scroll().set_viewport(body.len(), visible);
+    let mut lines: Vec<_> = body.into_iter().skip(offset).take(visible).collect();
+    if scrolls && frame.area().height > 4 {
+        lines.push(Line::styled(text(lang, Text::ScrollResult), Style::new().fg(Color::Gray)));
+    }
+    let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
+    draw_modal_content(frame, &title, lines, width, height);
 }
 
 const HELP_HEADING: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
