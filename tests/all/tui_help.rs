@@ -405,7 +405,9 @@ fn cli_help_groups_every_subcommand_exactly_once_for_each_entry_point() {
         let help = String::from_utf8(help).unwrap();
         assert!(!help.contains('\u{1b}'), "{help}");
         let (commands, options) = help.split_once("\nOptions:\n").unwrap();
-        assert!(commands.contains("Usage: rs-tickets [OPTIONS] <COMMAND>"), "{help}");
+        // clap names the running file, which ends in .exe on Windows.
+        let usage = format!("Usage: rs-tickets{} [OPTIONS] <COMMAND>", std::env::consts::EXE_SUFFIX);
+        assert!(commands.contains(&usage), "{help}");
         assert!(options.contains("--lang <LANG>") && options.contains("--version"), "{help}");
         let mut lines = commands
             .lines()
