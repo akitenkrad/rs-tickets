@@ -135,7 +135,10 @@ fn all_screens_open_the_requested_page_and_switch_with_each_key() {
 fn command_pages_show_classified_commands_in_order_and_cover_the_registry() {
     let groups: &[(&str, &[&str])] = &[
         ("Issue", &["create", "duplicate", "edit", "comment", "open", "goto"]),
-        ("Fields", &["transition", "priority", "due", "start", "dates", "prop", "points"]),
+        (
+            "Fields",
+            &["transition", "priority", "due", "start", "dates", "prop", "points", "points suggest"],
+        ),
         (
             "Sprint",
             &[
@@ -371,7 +374,7 @@ fn settings_and_single_command_help_keep_their_notes_at_small_sizes() {
     key(&mut app, Key::Char('G'));
     let end = popup(&app, 40, 12).join("\n");
     let end = end.lines().map(|line| line.trim_matches('│').trim()).collect::<Vec<_>>().join(" ");
-    assert!(end.contains("rs-tickets create CLI."), "{end}");
+    assert!(end.contains("first matching point rule."), "{end}");
 }
 
 #[test]
@@ -379,7 +382,7 @@ fn cli_help_groups_every_subcommand_exactly_once_for_each_entry_point() {
     let groups = [
         ("Issues:", "create duplicate show edit transition transitions comment link unlink"),
         ("Find and report:", "tui list pick view stats render log"),
-        ("Planning:", "sprint recur"),
+        ("Planning:", "sprint recur points"),
         ("Obsidian notes:", "notes open"),
         ("Project setup:", "project status priority workflow"),
         ("Data:", "import export restore backup snapshot doctor"),

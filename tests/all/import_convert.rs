@@ -35,6 +35,11 @@ fn network_import_phases_remain_available_but_explain_how_to_enable_them() {
 #[test]
 fn fixture_conversion_imports_project_issues_comments_links_sprints_dates_and_history() {
     let temp = tempdir().unwrap();
+    fs::write(
+        temp.path().join("config.toml"),
+        "[points]\nsum_children=true\n[[points.rules]]\ntype='Task'\npoints=99\n",
+    )
+    .unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
     fetch_demo(&mut store);
@@ -93,6 +98,7 @@ fn fixture_conversion_imports_project_issues_comments_links_sprints_dates_and_hi
     assert_eq!(issue["updated"], "2026-12-02T03:34:56.789Z");
     assert_eq!(issue["start"], "2026-11-10");
     assert_eq!(issue["story_points"], 3.5);
+    assert!(json(&run(&db, &["show", "DEMO-6"]))["story_points"].is_null());
     assert_eq!(issue["links"][0]["direction"], "outward");
     assert_eq!(issue["links"][0]["verb"], "blocks");
     assert_eq!(issue["comments"].as_array().unwrap().len(), 2);

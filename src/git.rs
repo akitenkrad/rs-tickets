@@ -145,11 +145,7 @@ impl Repo {
     pub fn run_until(&self, args: &[&str], deadline: std::time::Instant) -> AppResult<Option<Result<String, GitFailure>>> {
         let mut command = self.command(args);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt as _;
-            command.process_group(0);
-        }
+        isolate_process(&mut command);
         let mut child = command
             .spawn()
             .map_err(|error| AppError::Invalid(format!("git could not be started: {error}")))?;
@@ -164,18 +160,7 @@ impl Repo {
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
         let Some(status) = status else {
-            #[cfg(unix)]
-            {
-                // `kill -KILL -<pgid>`: the group's leader is git itself.
-                let _ = Command::new("kill")
-                    .args(["-KILL", &format!("-{}", child.id())])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            }
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_process(&mut child);
             return Ok(None);
         };
         let [stdout, stderr] = readers.map(|reader| reader.and_then(|reader| reader.join().ok()).unwrap_or_default());
@@ -232,4 +217,29 @@ fn read_in_background(mut stream: impl std::io::Read + Send + 'static) -> std::t
         let _ = stream.read_to_end(&mut bytes);
         String::from_utf8_lossy(&bytes).into_owned()
     })
+}
+
+/// Give a subprocess its own process group so that timeouts also stop its helpers.
+pub(crate) fn isolate_process(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = command;
+}
+
+pub(crate) fn terminate_process(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{}", child.id())])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }

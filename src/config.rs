@@ -685,16 +685,20 @@ fn load_file(path: &Path) -> AppResult<Config> {
 /// Like the `[sync]` booleans, a value that is absent, unreadable, or not a boolean counts as not
 /// set in its file. Only this key is read, so a problem elsewhere in the file cannot stop a transition.
 pub fn transition_set_start_date(database: &Path) -> (bool, CreateValueSource) {
+    layered_bool(database, "transition", "set_start_date")
+}
+
+/// Whether local issue writes maintain the story points of parents.
+pub fn points_sum_children(database: &Path) -> (bool, CreateValueSource) {
+    layered_bool(database, "points", "sum_children")
+}
+
+fn layered_bool(database: &Path, section: &str, key: &str) -> (bool, CreateValueSource) {
     for (path, sections) in files(database).unwrap_or_default() {
         let configured = std::fs::read_to_string(path)
             .ok()
             .and_then(|text| text.parse::<DocumentMut>().ok())
-            .and_then(|document| {
-                document
-                    .get("transition")
-                    .and_then(|transition| transition.get("set_start_date"))
-                    .and_then(Item::as_bool)
-            });
+            .and_then(|document| document.get(section).and_then(|table| table.get(key)).and_then(Item::as_bool));
         if let Some(configured) = configured {
             let source = if sections.shared {
                 CreateValueSource::Shared
@@ -1036,4 +1040,118 @@ fn nested_table_key_mut<'a>(document: &'a mut DocumentMut, table_name: &str, nes
         .and_then(Item::as_table_mut)
         .ok_or_else(|| AppError::Invalid(format!("invalid {}: {table_name}.{nested_name} must be a table", path.display())))?;
     Ok(&mut nested[key])
+}
+
+pub(crate) const POINT_SUGGEST_MODEL: &str = "sonnet";
+pub(crate) const POINT_SUGGEST_TIMEOUT: u32 = 180;
+
+pub(crate) struct PointSuggestSettings {
+    pub command: Option<Vec<String>>,
+    pub model: String,
+    pub guide_file: Option<String>,
+    pub guide_heading: Option<String>,
+    pub scale: Vec<f64>,
+    pub timeout_seconds: u32,
+}
+
+/// Read only the files that can configure point suggestions, from highest to lowest precedence.
+pub(crate) fn point_suggest_documents(database: &Path) -> AppResult<Vec<(PathBuf, DocumentMut)>> {
+    files(database)?
+        .into_iter()
+        .map(|(path, _)| {
+            let document = match std::fs::read_to_string(&path) {
+                Ok(text) => parse(&path, &text)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => DocumentMut::new(),
+                Err(error) => return Err(AppError::Invalid(format!("{}: {error}", path.display()))),
+            };
+            Ok((path, document))
+        })
+        .collect()
+}
+
+pub(crate) fn point_suggest_item<'a>(
+    documents: &'a [(PathBuf, DocumentMut)],
+    key: &str,
+    lang: crate::i18n::Lang,
+) -> AppResult<Option<(&'a Path, &'a Item)>> {
+    for (path, document) in documents {
+        let Some(points) = document.get("points") else { continue };
+        let points = points
+            .as_table_like()
+            .ok_or_else(|| AppError::Invalid(crate::i18n::point_suggest_config(lang, path, "points")))?;
+        let Some(suggest) = points.get("suggest") else { continue };
+        let suggest = suggest
+            .as_table_like()
+            .ok_or_else(|| AppError::Invalid(crate::i18n::point_suggest_config(lang, path, "points.suggest")))?;
+        if let Some((_, item)) = suggest.iter().find(|(name, _)| name.eq_ignore_ascii_case(key)) {
+            return Ok(Some((path, item)));
+        }
+    }
+    Ok(None)
+}
+
+impl PointSuggestSettings {
+    pub(crate) fn load(database: &Path, lang: crate::i18n::Lang) -> AppResult<Self> {
+        let documents = point_suggest_documents(database)?;
+        let get = |key| point_suggest_item(&documents, key, lang);
+        let invalid = |path: &Path, key| AppError::Invalid(crate::i18n::point_suggest_config(lang, path, key));
+        let text = |key| {
+            get(key)?
+                .map(|(path, item)| {
+                    item.as_str()
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid(path, key))
+                })
+                .transpose()
+        };
+        let command = get("command")?
+            .map(|(path, item)| {
+                item.as_array()
+                    .and_then(|array| array.iter().map(|value| value.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>())
+                    .filter(|command| command.first().is_some_and(|name| !name.is_empty()))
+                    .ok_or_else(|| invalid(path, "command"))
+            })
+            .transpose()?;
+        let model = if command.is_some() {
+            POINT_SUGGEST_MODEL.to_owned()
+        } else {
+            text("model")?.unwrap_or_else(|| POINT_SUGGEST_MODEL.to_owned())
+        };
+        let scale = get("scale")?
+            .map(|(path, item)| {
+                item.as_array()
+                    .filter(|array| !array.is_empty())
+                    .and_then(|array| {
+                        array
+                            .iter()
+                            .map(|value| {
+                                value
+                                    .as_float()
+                                    .or_else(|| value.as_integer().map(|value| value as f64))
+                                    .filter(|value| value.is_finite() && *value >= 0.0)
+                            })
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .ok_or_else(|| invalid(path, "scale"))
+            })
+            .transpose()?
+            .unwrap_or_else(|| vec![1.0, 2.0, 3.0, 5.0, 8.0, 13.0]);
+        let timeout_seconds = get("timeout_seconds")?
+            .map(|(path, item)| {
+                item.as_integer()
+                    .and_then(|number| u32::try_from(number).ok())
+                    .ok_or_else(|| invalid(path, "timeout_seconds"))
+            })
+            .transpose()?
+            .unwrap_or(POINT_SUGGEST_TIMEOUT);
+        Ok(Self {
+            command,
+            model,
+            scale,
+            timeout_seconds,
+            guide_file: text("guide_file")?,
+            guide_heading: text("guide_heading")?,
+        })
+    }
 }

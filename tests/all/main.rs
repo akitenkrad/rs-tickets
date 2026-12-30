@@ -30,6 +30,8 @@ mod obsidian;
 mod paths;
 mod pick;
 mod planning;
+mod points;
+mod points_suggest;
 mod priorities;
 mod project;
 mod query_compat;

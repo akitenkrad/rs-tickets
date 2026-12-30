@@ -674,6 +674,30 @@ rs-tickets sync
 rs-tickets --store work sync status
 ```
 
+## points
+
+Manage point rules, recalculate parent totals, and review point suggestions in the selected ledger.
+
+```text
+rs-tickets points rules
+rs-tickets points rules add [--parent KEY] [--type TYPE] [--summary TEXT] --points N
+rs-tickets points rules remove <NUMBER>
+rs-tickets points recalc [KEY...] [--project PROJECT] [--apply]
+rs-tickets points suggest [KEY...] [--project PROJECT] [--limit N] [--no-estimate] [--yes]
+```
+
+`rules` shows rules in matching order with their numbers, conditions, and values. Invalid rules include a reason. `add` requires at least one condition, validates the supplied parent key and type, and appends the rule. With a parent key, the type must exist in the parent's project. `remove` takes the one-based number from the list. Rules are saved in the ledger's `local/config.toml` or beside a single-file database in `config.toml`.
+
+`recalc` shows the current value and the direct-child total for hierarchy-0 parents that differ. It selects unfinished, unarchived parents by default. Pass issue keys to select specific parents, including completed or archived ones, and use `--project` to restrict either selection. Only unarchived children contribute. Parents with no estimated children are omitted. Pass `--apply` to write the totals, including over manually entered values. This works with `points.sum_children` set to `false`.
+
+`suggest` lists the current Point, proposed value, source, title, and reason. With no keys, it selects unfinished, unarchived issues at hierarchy 0 or below that have no Point. Explicit keys can include issues with existing points. Hierarchy 1 and above, including EPIC and THEME, are excluded and cause an error when requested explicitly. `--project` filters the selection, and `--limit` caps the number of issues considered.
+
+Child totals take precedence over point rules. A hierarchy-0 parent whose children have no points gets an undecided result. Other issues go to the configured estimator in batches of up to 15. Use `--no-estimate` to limit suggestions to child totals and rules. The CLI announces the number sent to the estimator on stderr before launching it. Running external estimation sends issue titles, descriptions, and parent and sibling titles through the configured external command (Claude Code by default). This happens only on request.
+
+With stdin and stdout both attached to terminals, enter row numbers such as `1,3-5`, `a` for all proposals, or Enter to leave the values as they are. Piped input, redirected output, and `--json` produce a read-only preview unless you pass `--yes`. The `--yes` flag applies proposed values only to issues that had no points. When an issue changes during review or estimation, the write is skipped and processing continues. Failed batches and writes give a nonzero exit status while preserving the other results.
+
+Each subcommand supports `--json`. See [Point configuration](configuration.md#points) for when rules and totals apply automatically.
+
 ## config
 
 Read or change a setting of the configuration file of the current ledger or single file.
@@ -685,7 +709,7 @@ rs-tickets config unset <KEY>
 rs-tickets --store work config set --ledger create.default_due none
 ```
 
-The keys are `snapshot.path`, the documented `sync.*` keys, `tui.footer`, `tui.layout`, `create.default_start`, `create.default_due`, `create.templates.<TYPE>`, and `transition.set_start_date`. Start accepts `today`, `+Nd`, or `none`; Due accepts `+Nd` or `none`; `transition.set_start_date` accepts `true` or `false`. The `sync.*` keys exist only in a ledger. Create and transition values resolve independently in the order this ledger → shared → built-in default. Without `--ledger`, their `set` and `unset` write the shared data-directory `config.toml`, while `get` reports the effective configured value and its source file. `--ledger` is valid only for `create.*` and `transition.*` on a ledger and targets that ledger's `local/config.toml`; it is rejected for a single-file database and other keys. An empty local template masks its shared template. See [`rs-tickets config`](configuration.md#rs-tickets-config).
+The keys are `snapshot.path`, the documented `sync.*` keys, `tui.footer`, `tui.layout`, `create.default_start`, `create.default_due`, `create.templates.<TYPE>`, `transition.set_start_date`, `points.sum_children`, and `points.suggest.model`, `guide_file`, `guide_heading`, and `timeout_seconds` under `points.suggest`. Start accepts `today`, `+Nd`, or `none`; Due accepts `+Nd` or `none`; `transition.set_start_date` and `points.sum_children` accept `true` or `false`. The `sync.*` keys exist only in a ledger. Create, transition, and point values resolve independently in the order this ledger → shared → built-in default. Without `--ledger`, their `set` and `unset` write the shared data-directory `config.toml`, while `get` reports the effective configured value and its source file. `--ledger` is valid for `create.*`, `transition.*`, `points.sum_children`, and the scalar `points.suggest.*` keys on a ledger and targets that ledger's `local/config.toml`; it is rejected for a single-file database and other keys. An empty local template masks its shared template. See [`rs-tickets config`](configuration.md#rs-tickets-config).
 
 ```sh
 rs-tickets config set snapshot.path ~/dashboard/rs-tickets.snapshot.json

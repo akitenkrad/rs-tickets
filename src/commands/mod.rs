@@ -1,9 +1,11 @@
 //! Application command dispatch.
 
 mod ledgers;
+mod points;
 mod settings;
 
 pub use ledgers::{all_stores, store_default, store_list, store_remove, store_which, take_ledger_names, wants_all_stores};
+pub use points::suggest_points;
 pub use settings::config;
 
 use std::io::{self, Read as _};
@@ -27,7 +29,26 @@ use crate::store::views::{ViewDeleteOutput, ViewList, ViewListItem, ViewOutput};
 use crate::views::{ViewDefinition, ViewSort, view_jql};
 
 pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lang: Lang) -> AppResult<String> {
+    let mut result = dispatch(store, command, actor, json, lang);
+    let notices = store.take_point_notices();
+    if !json && !notices.is_empty() {
+        let text = match &mut result {
+            Ok(text) | Err(AppError::HumanReport { human: text, .. }) => Some(text),
+            _ => None,
+        };
+        if let Some(text) = text {
+            for notice in &notices {
+                text.push('\n');
+                text.push_str(&i18n::point_notice(lang, notice));
+            }
+        }
+    }
+    result
+}
+
+fn dispatch(store: &mut Store, command: Command, actor: &str, json: bool, lang: Lang) -> AppResult<String> {
     match command {
+        Command::Points(arguments) => points::execute(store, arguments.command, actor, json, lang),
         Command::Doctor => {
             let report = doctor::inspect(store)?;
             if json {
@@ -983,7 +1004,16 @@ pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lan
                     Ok(view
                         .created
                         .iter()
-                        .map(|item| format!("{}  {}  {}–{}", item.key, item.summary, item.start, item.due))
+                        .map(|item| {
+                            let text = format!("{}  {}  {}–{}", item.key, item.summary, item.start, item.due);
+                            if view.dry_run
+                                && let Some(points) = item.rule_points
+                            {
+                                format!("{text}\n{}", i18n::point_rule_applied(lang, &item.key, points, true))
+                            } else {
+                                text
+                            }
+                        })
                         .collect::<Vec<_>>()
                         .join("\n"))
                 }
@@ -1226,6 +1256,7 @@ pub fn writes_database(command: &Command) -> bool {
             command: ViewCommand::Save { .. } | ViewCommand::Rename { .. } | ViewCommand::Delete { yes: true, .. },
         })
         | Command::Restore { .. } => true,
+        Command::Points(arguments) => matches!(arguments.command, crate::cli::PointsCommand::Recalc { apply: true, .. }),
         Command::Priority(arguments) => !matches!(arguments.command, PriorityCommand::List { .. }),
         Command::Recur(arguments) => !matches!(
             arguments.command,

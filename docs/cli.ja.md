@@ -674,6 +674,30 @@ rs-tickets sync
 rs-tickets --store work sync status
 ```
 
+## points
+
+台帳ごとの Point の規則を管理し，親の Point の再計算や，Point の案の確認と適用を行います．
+
+```text
+rs-tickets points rules
+rs-tickets points rules add [--parent KEY] [--type TYPE] [--summary TEXT] --points N
+rs-tickets points rules remove <NUMBER>
+rs-tickets points recalc [KEY...] [--project PROJECT] [--apply]
+rs-tickets points suggest [KEY...] [--project PROJECT] [--limit N] [--no-estimate] [--yes]
+```
+
+`rules` は，規則を適用順に番号・条件・Point とともに表示します．無効な規則には理由を表示します．`add` は条件を少なくとも 1 つ指定し，指定した親キーと種類を確認して規則を末尾に追加します．親を指定した場合は，親のプロジェクトの種類を確認します．`remove` には一覧の番号（1 から始まる）を指定します．規則は台帳の `local/config.toml`，単一ファイルの DB では隣の `config.toml` に保存します．
+
+`recalc` は，階層 0 の親の Point がアーカイブされていない直接の子の合計と異なるとき，現在値と合計を表示します．既定では未完了・未アーカイブの親を対象にします．キーを指定すると，完了・アーカイブ済みの親もそのキーで選べます．`--project` で対象を絞れます．子の Point がすべて空の親は対象外です．`--apply` を付けると，手で付けた値も含めて合計に更新します．`points.sum_children` が `false` でも使えます．
+
+`suggest` は，現在の Point，案の値，出所，題名，理由を表示します．キーを省略すると，未完了・未アーカイブで Point が空の階層 0 以下の課題が対象です．キーを指定すると Point がある課題も選べます．EPIC や THEME など階層 1 以上は対象外で，キーで指定するとエラーになります．`--project` で対象を絞り，`--limit` で対象件数に上限を設けられます．
+
+階層 0 の親には子の合計を優先し，子に Point が無ければ判断なしとします．次に規則を適用し，残りを最大 15 件ずつ外部コマンドに渡します．`--no-estimate` で子の合計と規則だけを使います．外部コマンドを起動する前に，送る件数を標準エラーに表示します．課題の題名・説明，親と兄弟の課題の題名は，見積もりを依頼したときだけ，設定した外部コマンド（既定は Claude Code）を通じて外部へ送られます．
+
+標準入力と標準出力がどちらも端末なら，`1,3-5` のような行番号，案をすべて選ぶ `a`，または何も書かずに進む Enter を入力できます．パイプ・リダイレクトや `--json` では，`--yes` を付けた場合に限り書き込みます．`--yes` が適用するのは Point が空だった課題の案だけです．案を作った後で変わった課題は飛ばし，残りの処理を続けます．見積もりや書き込みに失敗した課題がある場合は，他の結果も表示したうえで終了コードを非 0 にします．
+
+どのサブコマンドでも `--json` を使えます．自動適用の条件は [Point の設定](configuration.ja.md#points) を参照してください．
+
 ## config
 
 現在の台帳または単一ファイルの設定ファイルの設定を読む・変えます．
@@ -685,7 +709,7 @@ rs-tickets config unset <KEY>
 rs-tickets --store work config set --ledger create.default_due none
 ```
 
-キーは `snapshot.path`，文書に載せた `sync.*`，`tui.footer`，`tui.layout`，`create.default_start`，`create.default_due`，`create.templates.<TYPE>`，`transition.set_start_date` です．Start は `today`，`+Nd`，`none`，Due は `+Nd`，`none`，`transition.set_start_date` は `true`，`false` を受け付けます．`sync.*` は台帳にだけあります．起票設定と `transition.*` は項目ごとに この台帳 → 共有 → 組み込み既定 の順で解決します．`--ledger` の無いこれらの `set` と `unset` は共有側のデータディレクトリにある `config.toml` を書き，`get` は有効な設定値と出所ファイルを返します．`--ledger` は台帳の `create.*` と `transition.*` だけで使え，その台帳の `local/config.toml` を対象にします．単一ファイルやほかのキーでは拒否します．台帳側の空テンプレートは共有テンプレートを打ち消します．[`rs-tickets config`](configuration.ja.md#rs-tickets-config)を参照してください．
+キーは `snapshot.path`，文書に載せた `sync.*`，`tui.footer`，`tui.layout`，`create.default_start`，`create.default_due`，`create.templates.<TYPE>`，`transition.set_start_date`，`points.sum_children`，および `points.suggest` の `model`・`guide_file`・`guide_heading`・`timeout_seconds` です．Start は `today`，`+Nd`，`none`，Due は `+Nd`，`none`，`transition.set_start_date` と `points.sum_children` は `true`，`false` を受け付けます．`sync.*` は台帳にだけあります．起票設定，`transition.*`，Point の設定は項目ごとに この台帳 → 共有 → 組み込み既定 の順で解決します．`--ledger` の無いこれらの `set` と `unset` は共有側のデータディレクトリにある `config.toml` を書き，`get` は有効な設定値と出所ファイルを返します．`--ledger` は台帳の `create.*`・`transition.*`・`points.sum_children` に加え，`points.suggest.*` の上記 4 項目で使え，その台帳の `local/config.toml` を対象にします．単一ファイルやほかのキーでは拒否します．台帳側の空テンプレートは共有テンプレートを打ち消します．[`rs-tickets config`](configuration.ja.md#rs-tickets-config)を参照してください．
 
 ```sh
 rs-tickets config set snapshot.path ~/dashboard/rs-tickets.snapshot.json

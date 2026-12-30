@@ -15,6 +15,7 @@ use crate::sync::{EntityUid, OpId, Operation};
 
 use super::Store;
 use super::oplog::{OpGroup, append_apply_commit};
+use super::points::{PointNotice, PointSums, local_rules, matching_points};
 use super::projects::{canonical_priority, ensure_project, resolve_issue_type, resolve_project_key, status};
 use super::sprints::{SprintReference, issue_sprints};
 
@@ -215,14 +216,16 @@ impl Store {
 
     pub(crate) fn validate_create_parent(&self, project: &str, hierarchy: i64, parent: Option<&str>) -> AppResult<()> {
         let project = self.resolve_project_key(project)?;
-        validate_hierarchy(&self.connection, &project, hierarchy, parent)
+        let parent = parent.map(|key| self.resolve_issue_key(key)).transpose()?;
+        validate_hierarchy(&self.connection, &project, hierarchy, parent.as_deref())
     }
 
     pub fn create_issue(&mut self, input: CreateIssueInput, actor: &str) -> AppResult<IssueView> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (key, _, group) = prepare_issue_creation(&transaction, input, actor)?;
+        let (key, _, group, notices) = prepare_issue_creation(&transaction, &self.path, input, true, actor)?;
         let operations = group.finish("create", format!("create {key}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        self.point_notices.extend(notices);
         self.issue(&key, false, false)
     }
 
@@ -246,7 +249,7 @@ impl Store {
             },
             description: input.description.unwrap_or(original.description),
         };
-        let (key, new_uid, mut group) = prepare_issue_creation(&transaction, creation, actor)?;
+        let (key, new_uid, mut group, notices) = prepare_issue_creation(&transaction, &self.path, creation, original.points.is_none(), actor)?;
         if input.link {
             group.push(
                 new_uid,
@@ -259,6 +262,7 @@ impl Store {
         }
         let operations = group.finish("duplicate", format!("duplicate {source} as {key}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        self.point_notices.extend(notices);
         Ok((source, self.issue(&key, false, false)?))
     }
 
@@ -323,7 +327,32 @@ impl Store {
     }
 
     pub fn edit_issue(&mut self, key: &str, input: EditIssueInput, actor: &str) -> AppResult<IssueView> {
-        let key = self.resolve_issue_key(key)?;
+        self.edit_issue_protecting_points(key, input, actor, &BTreeSet::new())
+    }
+
+    pub(crate) fn edit_issue_protecting_points(
+        &mut self,
+        key: &str,
+        input: EditIssueInput,
+        actor: &str,
+        protected_parents: &BTreeSet<String>,
+    ) -> AppResult<IssueView> {
+        self.edit_issue_with_identity(key, input, actor, protected_parents, None)
+    }
+
+    pub(crate) fn edit_issue_with_identity(
+        &mut self,
+        key: &str,
+        input: EditIssueInput,
+        actor: &str,
+        protected_parents: &BTreeSet<String>,
+        expected_uid: Option<&str>,
+    ) -> AppResult<IssueView> {
+        let key = if expected_uid.is_some() {
+            key.to_owned()
+        } else {
+            self.resolve_issue_key(key)?
+        };
         let mut input = input;
         input.parent = input
             .parent
@@ -335,6 +364,14 @@ impl Store {
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old = raw_issue(&transaction, &key)?;
+        if let Some(uid) = expected_uid {
+            let matches = transaction.query_row("SELECT uid = ?2 FROM issues WHERE key = ?1", params![key, uid], |row| {
+                row.get::<_, bool>(0)
+            })?;
+            if !matches {
+                return Err(AppError::NotFound(format!("issue {key}")));
+            }
+        }
         check_version(&old, input.if_version)?;
         let (issue_type, hierarchy) = match input.issue_type.as_deref() {
             Some(value) => resolve_issue_type(&transaction, &old.project, value)?,
@@ -437,8 +474,20 @@ impl Store {
                 },
             );
         }
+        let mut notices = Vec::new();
+        if old.points != points || old.parent != parent {
+            let mut sums = PointSums::new(&self.path);
+            let contribution = points.filter(|_| old.archived.is_none());
+            for (parent, value) in [(old.parent.as_deref(), None), (parent.as_deref(), contribution)] {
+                if parent.is_none_or(|key| !protected_parents.contains(key)) {
+                    sums.child(parent, &key, value);
+                }
+            }
+            notices = sums.append(&transaction, &mut group)?;
+        }
         let operations = group.finish("edit", format!("edit {key}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        self.point_notices.extend(notices);
         self.issue(&key, false, false)
     }
 
@@ -639,7 +688,13 @@ impl Store {
     }
 }
 
-fn prepare_issue_creation(transaction: &Transaction<'_>, mut input: CreateIssueInput, actor: &str) -> AppResult<(String, EntityUid, OpGroup)> {
+fn prepare_issue_creation(
+    transaction: &Transaction<'_>,
+    database: &Path,
+    mut input: CreateIssueInput,
+    apply_rule: bool,
+    actor: &str,
+) -> AppResult<(String, EntityUid, OpGroup, Vec<PointNotice>)> {
     input.project = resolve_project_key(transaction, &input.project)?;
     input.parent = input.parent.as_deref().map(|key| resolve_issue_key(transaction, key)).transpose()?;
     model::validate_summary(&input.summary)?;
@@ -653,6 +708,19 @@ fn prepare_issue_creation(transaction: &Transaction<'_>, mut input: CreateIssueI
     input.priority = canonical_priority(transaction, &input.project, input.priority.as_deref())?;
     let (issue_type, hierarchy) = resolve_issue_type(transaction, &input.project, &input.issue_type)?;
     validate_hierarchy(transaction, &input.project, hierarchy, input.parent.as_deref())?;
+    let rule_points = if apply_rule && input.points.is_none() {
+        matching_points(
+            transaction,
+            &local_rules(database),
+            &input.project,
+            &issue_type,
+            &input.summary,
+            input.parent.as_deref(),
+        )
+    } else {
+        None
+    };
+    input.points = input.points.or(rule_points);
     validate_required(
         transaction,
         &input.project,
@@ -715,7 +783,13 @@ fn prepare_issue_creation(transaction: &Transaction<'_>, mut input: CreateIssueI
     for label in labels {
         group.push(issue_uid, Operation::LabelAdd { label });
     }
-    Ok((key, issue_uid, group))
+    let mut sums = PointSums::new(database);
+    sums.child(input.parent.as_deref(), &key, input.points);
+    let mut notices = sums.append(transaction, &mut group)?;
+    if let Some(points) = rule_points {
+        notices.insert(0, PointNotice::Rule { key: key.clone(), points });
+    }
+    Ok((key, issue_uid, group, notices))
 }
 
 /// Resolves a key typed by the user: an issue's current key first, then an alias. A key that was

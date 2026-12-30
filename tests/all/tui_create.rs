@@ -246,7 +246,7 @@ fn every_create_field_hint_keeps_esc_visible_at_eighty_columns_in_both_languages
     for lang in [Lang::En, Lang::Ja] {
         let (_temp, _db, mut app) = fixture(false, lang);
         open_create(&mut app);
-        for field in 0..7 {
+        for field in 0..8 {
             let shown = screen(&app, 80, 24);
             assert!(
                 shown.lines().any(|line| line.contains("Esc")),
@@ -288,7 +288,7 @@ fn create_uses_the_destination_ledgers_itemwise_defaults_after_switching_and_in_
     let shown = screen(&app, 80, 24);
     assert!(shown.contains(&format!("Start: {personal_start}")), "{shown}");
     assert!(shown.contains(&format!("Due: {personal_due}")), "{shown}");
-    for _ in 0..6 {
+    for _ in 0..7 {
         app.handle_key(Key::Tab).unwrap();
     }
     app.handle_key(Key::Char('e')).unwrap();
@@ -303,7 +303,7 @@ fn create_uses_the_destination_ledgers_itemwise_defaults_after_switching_and_in_
     assert!(shown.contains("Description: None"), "{shown}");
     app.handle_key(Key::Esc).unwrap();
     super::support::tui_command(&mut app, "create BUG inherited");
-    for _ in 0..6 {
+    for _ in 0..7 {
         app.handle_key(Key::Tab).unwrap();
     }
     app.handle_key(Key::Char('e')).unwrap();
@@ -384,17 +384,17 @@ fn template_follows_type_until_description_is_edited_and_prefilled_type_uses_its
     assert!(prefilled.contains("Type: BUG"), "{prefilled}");
     assert!(prefilled.contains("Description: 1 line · template"), "{prefilled}");
 
-    press(&mut app, &[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Tab]);
+    press(&mut app, &[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Tab]);
     app.handle_key(Key::Char('e')).unwrap();
     assert!(app.take_full_redraw());
     let edited = screen(&app, 80, 24);
     assert!(edited.contains("Description: 2 lines · edited"), "{edited}");
 
-    for _ in 0..5 {
+    for _ in 0..6 {
         app.handle_key(Key::BackTab).unwrap();
     }
     app.handle_key(Key::Left).unwrap();
-    for _ in 0..5 {
+    for _ in 0..6 {
         app.handle_key(Key::Tab).unwrap();
     }
     assert!(screen(&app, 80, 24).contains("Description: 2 lines · edited"));
@@ -424,7 +424,7 @@ fn description_editor_failure_keeps_the_dialog_and_all_values() {
     let (_temp, _db, mut app) = configured_fixture(config, false, Box::new(CreateEditor(CreateEditOutcome::Failed)));
     open_create(&mut app);
     type_text(&mut app, "Kept summary");
-    for _ in 0..6 {
+    for _ in 0..7 {
         app.handle_key(Key::Tab).unwrap();
     }
     app.handle_key(Key::Char('e')).unwrap();
@@ -483,7 +483,7 @@ fn required_description_treats_whitespace_only_template_as_blank() {
 fn shift_tab_visits_every_create_field_and_wraps_to_summary() {
     let (_temp, _db, mut app) = fixture(false, Lang::En);
     open_create(&mut app);
-    for expected in ["Description", "Due", "Start", "Parent", "Priority", "Type", "Summary"] {
+    for expected in ["Description", "Points", "Due", "Start", "Parent", "Priority", "Type", "Summary"] {
         app.handle_key(Key::BackTab).unwrap();
         let shown = screen(&app, 100, 28);
         assert!(shown.contains(&format!("> {expected}:")), "expected {expected}:\n{shown}");

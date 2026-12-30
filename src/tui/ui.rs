@@ -111,9 +111,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     let labels = i18n::tui_labels(app.lang);
     let short = frame.area().height < 20;
     let planning_search = app.screen() == Screen::Planning && app.planning_backlog().editing();
+    let suggestion_status = u16::from(app.point_suggestion_status().is_some());
     let footer_height = match app.command_line() {
-        _ if planning_search => 1,
-        Some(line) => u16::try_from(line.candidates.len().min(8) + 1).unwrap_or(9),
+        _ if planning_search => 1 + suggestion_status,
+        Some(line) => u16::try_from(line.candidates.len().min(8) + 1).unwrap_or(9) + suggestion_status,
         None => match app.footer_mode() {
             crate::config::FooterMode::Full if short => 3,
             crate::config::FooterMode::Full => 2 + u16::try_from(screen_help_groups(app, &labels).len()).unwrap_or(0),
@@ -139,7 +140,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         Screen::Settings => draw_settings(frame, app, content),
     }
     if planning_search {
-        draw_planning_search(frame, app, &labels, footer);
+        let [status, search] = Layout::vertical([Constraint::Length(suggestion_status), Constraint::Length(1)]).areas(footer);
+        if suggestion_status > 0 {
+            frame.render_widget(Paragraph::new(status_line(app, usize::from(status.width), false)), status);
+        }
+        draw_planning_search(frame, app, &labels, search);
     } else {
         draw_footer(frame, app, &labels, footer, short);
     }
@@ -1829,6 +1834,9 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, labels: &i18n::TuiLabels, area:
                 }
             })
             .collect::<Vec<_>>();
+        if app.point_suggestion_status().is_some() {
+            lines.insert(0, status_line(app, usize::from(area.width), false));
+        }
         lines.push(Line::from(vec![
             Span::styled(":", Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
             Span::raw(command.input.clone()),
@@ -1847,6 +1855,14 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, labels: &i18n::TuiLabels, area:
         crate::config::FooterMode::Full => lines.extend(grouped_key_help_lines(app, labels, width)),
         crate::config::FooterMode::Compact => lines.push(compact_footer_line(app, labels, width)),
         crate::config::FooterMode::Hidden => {}
+    }
+    if !hidden
+        && app.modal.is_none()
+        && app.point_suggestions_available()
+        && let Some(line) = lines.last_mut()
+        && line.width() + "  :points suggest".len() <= width
+    {
+        line.spans.push(Span::styled("  :points suggest", Style::new().fg(Color::DarkGray)));
     }
     frame.render_widget(Paragraph::new(lines), area);
 }
@@ -2135,7 +2151,11 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
     if let Modal::Help(dialog) = modal {
         return draw_help(frame, app, &labels, dialog);
     }
+    if let Modal::PointSuggestions(dialog) = modal {
+        return draw_point_suggestions(frame, app, dialog);
+    }
     let (title, lines, height) = match modal {
+        Modal::PointSuggestions(_) => unreachable!("point suggestions are drawn separately"),
         Modal::Help(_) => unreachable!("help is drawn separately"),
         Modal::Status { options, selected, .. } => (
             labels.status,
@@ -2541,7 +2561,7 @@ fn draw_modal(frame: &mut Frame<'_>, app: &App, modal: &Modal) {
             (notes.len() as u16 + 3).clamp(4, 14),
         ),
         Modal::Create(dialog) => {
-            let (title, lines) = create_modal_lines(dialog, &labels, lang, frame.area().height);
+            let (title, lines) = create_modal_lines(dialog, &labels, lang, frame.area().height, app.create_rule_points(dialog));
             let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX).min(frame.area().height);
             (title, lines, height)
         }
@@ -2826,6 +2846,120 @@ fn sort_field_label(labels: &i18n::TuiLabels, field: ListSortField) -> &'static 
         ListSortField::Key => labels.col_key,
         ListSortField::Summary => labels.col_summary,
     }
+}
+
+fn draw_point_suggestions(frame: &mut Frame<'_>, app: &App, dialog: &super::point_suggestions::Dialog) {
+    use crate::store::points::suggest::Status;
+
+    let labels = i18n::point_suggestion_labels(app.lang);
+    let width = frame.area().width.saturating_sub(2).min(156);
+    let inner = usize::from(width.saturating_sub(2));
+    let height = usize::from(frame.area().height.saturating_sub(2));
+    if inner < 12 || height < 5 {
+        return;
+    }
+    let rows = &dialog.report.suggestions;
+    let key_width = rows
+        .iter()
+        .map(|row| row.key.width())
+        .max()
+        .unwrap_or(0)
+        .max(labels.key.width())
+        .min(20)
+        .min(inner / 4);
+    let value_width = rows
+        .iter()
+        .map(|row| i18n::point_suggest_values(row.current, row.points).width())
+        .max()
+        .unwrap_or(0)
+        .max(labels.values.width())
+        .min(inner / 4);
+    let remaining = inner.saturating_sub(8 + key_width + value_width);
+    let reason_width = remaining / 2;
+    let summary_width = remaining - reason_width;
+    let row_line = |mark: &str, key: &str, value: &str, reason: &str, summary: &str| {
+        format!(
+            "{mark} {}  {}  {}  {}",
+            pad_to_width(&truncate_to_width(key, key_width), key_width),
+            pad_to_width(&truncate_to_width(value, value_width), value_width),
+            pad_to_width(&truncate_to_width(reason, reason_width), reason_width),
+            truncate_to_width(summary, summary_width),
+        )
+    };
+    let reason = |row: &crate::store::points::suggest::Suggestion| {
+        let reason = crate::output::sanitize_terminal(&row.reason);
+        if row.status == Status::Failed {
+            format!("{} · {reason}", labels.failed)
+        } else {
+            reason
+        }
+    };
+    let mut details = Vec::new();
+    if let Some(row) = rows.get(dialog.selected) {
+        let reason = reason(row);
+        let summary = crate::output::sanitize_terminal(&row.summary);
+        if reason.width() > reason_width || summary.width() > summary_width {
+            for (label, value) in [(labels.summary, &summary), (labels.reason, &reason)] {
+                let text = format!("{label} · {value}");
+                details.extend(wrap_help_text(&text, inner).into_iter().map(|line| Line::raw(line.to_owned())));
+            }
+        }
+    }
+    let hint = if dialog.editor.is_some() {
+        labels.edit_hint.to_owned()
+    } else {
+        let keymap = app.keymap();
+        if ['e', 'a', ' '].contains(&keymap.up) || ['e', 'a', ' '].contains(&keymap.down) {
+            format!("↑↓  {}", labels.hint)
+        } else {
+            format!("↑↓/{}{}  {}", keymap.up, keymap.down, labels.hint)
+        }
+    };
+    let mut bottom = Vec::new();
+    if let Some(editor) = &dialog.editor {
+        bottom.push(Line::raw(format!("{} > {}", labels.edit, editor.value)));
+        if editor.invalid {
+            bottom.push(Line::raw(i18n::tui_labels(app.lang).points_invalid));
+        }
+    }
+    bottom.extend(
+        wrap_help_text(&hint, inner)
+            .into_iter()
+            .map(|line| Line::styled(line.to_owned(), Style::new().fg(Color::Cyan))),
+    );
+    let mut detail_rows = height.saturating_sub(bottom.len() + 4);
+    if details.len() > detail_rows && detail_rows > 1 {
+        bottom.insert(0, Line::raw(labels.detail_hint));
+        detail_rows -= 1;
+    }
+    let detail_limit = details.len().saturating_sub(detail_rows);
+    dialog.detail_limit.set(detail_limit);
+    let details = details.into_iter().skip(dialog.detail_offset.min(detail_limit)).take(detail_rows);
+    let page = height.saturating_sub(details.len() + bottom.len() + 3).clamp(1, 18);
+    let start = dialog.selected.saturating_sub(page - 1);
+    let mut lines = vec![Line::styled(
+        row_line("   ", labels.key, labels.values, labels.reason, labels.summary),
+        Style::new().fg(Color::Cyan),
+    )];
+    lines.extend(rows.iter().enumerate().skip(start).take(page).map(|(index, row)| {
+        let mark = if dialog.marked[index] { "[x]" } else { "[ ]" };
+        let line = Line::raw(row_line(
+            mark,
+            &row.key,
+            &i18n::point_suggest_values(row.current, row.points),
+            &reason(row),
+            &crate::output::sanitize_terminal(&row.summary),
+        ));
+        if index == dialog.selected {
+            line.style(Style::new().add_modifier(Modifier::REVERSED))
+        } else {
+            line
+        }
+    }));
+    lines.extend(details);
+    lines.extend(bottom);
+    let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
+    draw_modal_content(frame, labels.title, lines, width, height);
 }
 
 fn draw_modal_content(frame: &mut Frame<'_>, title: &str, lines: Vec<Line<'_>>, width: u16, height: u16) {
@@ -3174,8 +3308,33 @@ fn modal_field(label: &str, value: &str, active: bool) -> Line<'static> {
     Line::raw(format!("{} {label}: {value}", if active { ">" } else { " " }))
 }
 
-fn create_modal_lines(dialog: &CreateDialog, labels: &i18n::TuiLabels, lang: Lang, frame_height: u16) -> (&'static str, Vec<Line<'static>>) {
+fn create_modal_lines(
+    dialog: &CreateDialog,
+    labels: &i18n::TuiLabels,
+    lang: Lang,
+    frame_height: u16,
+    rule_points: Option<f64>,
+) -> (&'static str, Vec<Line<'static>>) {
     let issue_labels = i18n::issue_labels(lang);
+    let points_line = |active| {
+        let value = if let Some(points) = rule_points {
+            Span::styled(i18n::point_rule_preview(lang, points), Style::new().fg(Color::DarkGray))
+        } else {
+            Span::raw(if dialog.points_input.is_empty() {
+                labels.none.to_owned()
+            } else {
+                dialog.points_input.clone()
+            })
+        };
+        let prefix = if active {
+            "> "
+        } else if dialog.view == CreateView::Form {
+            "  "
+        } else {
+            ""
+        };
+        Line::from(vec![Span::raw(format!("{prefix}{}: ", issue_labels.points)), value])
+    };
     if dialog.view == CreateView::Confirm {
         let parent = if dialog.parent.is_empty() {
             labels.none.to_owned()
@@ -3201,6 +3360,7 @@ fn create_modal_lines(dialog: &CreateDialog, labels: &i18n::TuiLabels, lang: Lan
                 issue_labels.due,
                 if dialog.due.is_empty() { labels.none } else { &dialog.due }
             )),
+            points_line(false),
             Line::raw(format!(
                 "{}: {}",
                 issue_labels.description,
@@ -3208,13 +3368,11 @@ fn create_modal_lines(dialog: &CreateDialog, labels: &i18n::TuiLabels, lang: Lan
             )),
         ];
         if let Some(draft) = &dialog.duplicate {
-            let points = draft.points.map_or_else(|| labels.none.to_owned(), |points| points.to_string());
             let tags = if draft.labels.is_empty() {
                 labels.none.to_owned()
             } else {
                 draft.labels.join(", ")
             };
-            lines.push(Line::raw(format!("{}: {points}", issue_labels.points)));
             lines.push(Line::raw(format!("{}: {tags}", issue_labels.labels)));
         }
         lines.push(Line::styled(labels.create_confirm_hint, Style::new().fg(Color::DarkGray)));
@@ -3241,7 +3399,7 @@ fn create_modal_lines(dialog: &CreateDialog, labels: &i18n::TuiLabels, lang: Lan
     ];
     if dialog.field == CreateField::Parent && dialog.candidates_open {
         let choices = dialog.filtered_candidate_indices();
-        let fixed_lines = 7 + dialog.warnings.len() + hint_lines.len();
+        let fixed_lines = 8 + dialog.warnings.len() + hint_lines.len();
         let visible = usize::from(frame_height.saturating_sub(u16::try_from(fixed_lines + 2).unwrap_or(u16::MAX))).min(8);
         let offset = choice_offset(dialog.candidate_selected, choices.len(), visible.max(1));
         if choices.is_empty() {
@@ -3269,6 +3427,7 @@ fn create_modal_lines(dialog: &CreateDialog, labels: &i18n::TuiLabels, lang: Lan
     }
     lines.push(modal_field(issue_labels.start, &dialog.start, dialog.field == CreateField::Start));
     lines.push(modal_field(issue_labels.due, &dialog.due, dialog.field == CreateField::Due));
+    lines.push(points_line(dialog.field == CreateField::Points));
     lines.push(modal_field(
         issue_labels.description,
         &create_description_summary(dialog, labels, lang),

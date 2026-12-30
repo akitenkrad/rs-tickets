@@ -13,6 +13,7 @@ pub enum CommandId {
     Dates,
     Prop,
     Points,
+    PointsSuggest,
     Edit,
     Comment,
     SprintAdd,
@@ -172,6 +173,14 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         usage: "points <number|none>",
         screens: &[Planning],
+    },
+    CommandSpec {
+        id: CommandId::PointsSuggest,
+        group: CommandGroup::Fields(8),
+        name: "points suggest",
+        aliases: &[],
+        usage: "points suggest [all]",
+        screens: ISSUES,
     },
     CommandSpec {
         id: CommandId::Edit,
@@ -527,8 +536,10 @@ pub fn complete(input: &str, values: &CompletionValues) -> Vec<CompletionCandida
         })
         .max_by_key(|(_, name, _)| name.len());
     if let Some((spec, invoked_name, rest)) = command {
+        let all = vec!["all".to_owned()];
         let source = match spec.id {
             CommandId::Transition => Some(&values.statuses),
+            CommandId::PointsSuggest => Some(&all),
             CommandId::Create => Some(&values.issue_types),
             CommandId::Priority => Some(&values.priorities),
             CommandId::Store => Some(&values.ledgers),

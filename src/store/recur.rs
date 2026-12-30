@@ -15,6 +15,7 @@ use crate::sync::{EntityUid, Operation};
 use super::Store;
 use super::issues::{RequiredValues, validate_hierarchy, validate_required};
 use super::oplog::{OpGroup, append_apply_commit};
+use super::points::{PointNotice, PointRule, PointSums, local_rules, matching_points};
 use super::projects::{canonical_priority, ensure_project, resolve_issue_type};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -140,6 +141,8 @@ pub struct CreatedOccurrence {
     pub start: String,
     pub due: String,
     pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_points: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -173,7 +176,8 @@ impl Store {
             return Err(AppError::Invalid("duration must be at least 1".to_owned()));
         }
         let sample_due = add_days(first, duration_offset(duration)?, "recurrence due date")?;
-        model::validate_summary(&render_template(&input.summary_template, first, sample_due, 1, &input.frequency)?)?;
+        let sample_summary = render_template(&input.summary_template, first, sample_due, 1, &input.frequency)?;
+        model::validate_summary(&sample_summary)?;
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_project(&transaction, &input.project)?;
@@ -201,7 +205,16 @@ impl Store {
                 due: Some(&input.first_date),
                 start: Some(&input.first_date),
                 priority: input.priority.as_deref(),
-                points: input.story_points,
+                points: input.story_points.or_else(|| {
+                    matching_points(
+                        &transaction,
+                        &local_rules(&self.path),
+                        &input.project,
+                        &issue_type,
+                        &sample_summary,
+                        input.parent.as_deref(),
+                    )
+                }),
                 description: &input.description_template,
             },
         )?;
@@ -328,7 +341,8 @@ impl Store {
             return Err(AppError::Invalid("duration must be at least 1".to_owned()));
         }
         let sample_due = add_days(first, duration_offset(duration)?, "recurrence due date")?;
-        model::validate_summary(&render_template(&candidate.summary_template, first, sample_due, 1, &candidate.frequency)?)?;
+        let sample_summary = render_template(&candidate.summary_template, first, sample_due, 1, &candidate.frequency)?;
+        model::validate_summary(&sample_summary)?;
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         candidate.priority = canonical_priority(&transaction, &project, candidate.priority.as_deref())?;
@@ -342,7 +356,16 @@ impl Store {
                 due: Some(&candidate.first_date),
                 start: Some(&candidate.first_date),
                 priority: candidate.priority.as_deref(),
-                points: candidate.story_points,
+                points: candidate.story_points.or_else(|| {
+                    matching_points(
+                        &transaction,
+                        &local_rules(&self.path),
+                        &project,
+                        &issue_type,
+                        &sample_summary,
+                        candidate.parent.as_deref(),
+                    )
+                }),
                 description: &candidate.description_template,
             },
         )?;
@@ -445,6 +468,7 @@ impl Store {
             return Err(AppError::NotFound(format!("recurrence rule {}", name.unwrap_or_default())));
         }
         let rules = selected.into_iter().filter(|rule| !rule.paused).collect::<Vec<_>>();
+        let point_rules = local_rules(&self.path);
         if dry_run {
             let mut created = Vec::new();
             let mut next_by_project = BTreeMap::<String, i64>::new();
@@ -457,7 +481,7 @@ impl Store {
                 };
                 let mut next = next;
                 for mut occurrence in planned_occurrences(&self.connection, rule, today)? {
-                    validate_occurrence_issue(&self.connection, rule, &occurrence)?;
+                    validate_occurrence_issue(&self.connection, rule, &mut occurrence, &point_rules)?;
                     occurrence.key = format!("{}-{next}", rule.project);
                     next += 1;
                     created.push(occurrence);
@@ -481,7 +505,7 @@ impl Store {
                 None => transaction.query_row("SELECT next_seq FROM projects WHERE key=?1", [&rule.project], |row| row.get::<_, i64>(0))?,
             };
             for mut occurrence in planned_occurrences(&transaction, rule, today)? {
-                let (issue_type, description, status) = validate_occurrence_issue(&transaction, rule, &occurrence)?;
+                let (issue_type, description, status) = validate_occurrence_issue(&transaction, rule, &mut occurrence, &point_rules)?;
                 occurrence.key = format!("{}-{next}", rule.project);
                 planned.push((rule.clone(), occurrence, issue_type, description, status, next));
                 next += 1;
@@ -490,6 +514,8 @@ impl Store {
         }
         let mut group = OpGroup::new(&transaction, actor, now)?;
         let mut created = Vec::with_capacity(planned.len());
+        let mut sums = PointSums::new(&self.path);
+        let mut notices = Vec::new();
         for (rule, occurrence, issue_type, description, status, seq) in planned {
             let issue = group.new_entity();
             let mut fields = BTreeMap::<String, Value>::new();
@@ -504,7 +530,15 @@ impl Store {
             fields.insert("priority".to_owned(), json!(rule.priority));
             fields.insert("start_date".to_owned(), json!(occurrence.start));
             fields.insert("due_date".to_owned(), json!(occurrence.due));
-            fields.insert("story_points".to_owned(), json!(rule.story_points));
+            let points = rule.story_points.or(occurrence.rule_points);
+            if let Some(points) = occurrence.rule_points {
+                notices.push(PointNotice::Rule {
+                    key: occurrence.key.clone(),
+                    points,
+                });
+            }
+            sums.child(rule.parent.as_deref(), &occurrence.key, points);
+            fields.insert("story_points".to_owned(), json!(points));
             fields.insert("resolved_at".to_owned(), Value::Null);
             fields.insert("archived_at".to_owned(), Value::Null);
             group.push(
@@ -528,8 +562,10 @@ impl Store {
             );
             created.push(occurrence);
         }
+        notices.extend(sums.append(&transaction, &mut group)?);
         let operations = group.finish("recur_run", format!("recur run {today}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        self.point_notices.extend(notices);
         Ok(RecurRunView {
             schema: "rs-tickets.recur-run/v1",
             today: today.to_string(),
@@ -959,6 +995,7 @@ fn planned_occurrences(connection: &rusqlite::Connection, rule: &RecurRule, toda
                 start: preview.start,
                 due: preview.due,
                 parent: rule.parent.clone(),
+                rule_points: None,
             });
         }
     }
@@ -979,7 +1016,8 @@ fn preview(rule: &RecurRule, scheduled: ScheduledDate) -> AppResult<RecurPreview
 fn validate_occurrence_issue(
     connection: &rusqlite::Connection,
     rule: &RecurRule,
-    occurrence: &CreatedOccurrence,
+    occurrence: &mut CreatedOccurrence,
+    point_rules: &[PointRule],
 ) -> AppResult<(String, String, String)> {
     let (issue_type, hierarchy) = resolve_issue_type(connection, &rule.project, &rule.issue_type)?;
     validate_hierarchy(connection, &rule.project, hierarchy, rule.parent.as_deref())?;
@@ -992,6 +1030,16 @@ fn validate_occurrence_issue(
         occurrence.seq,
         &rule.frequency,
     )?;
+    if rule.story_points.is_none() {
+        occurrence.rule_points = matching_points(
+            connection,
+            point_rules,
+            &rule.project,
+            &issue_type,
+            &occurrence.summary,
+            rule.parent.as_deref(),
+        );
+    }
     validate_required(
         connection,
         &rule.project,
@@ -1000,7 +1048,7 @@ fn validate_occurrence_issue(
             due: Some(&occurrence.due),
             start: Some(&occurrence.start),
             priority: rule.priority.as_deref(),
-            points: rule.story_points,
+            points: rule.story_points.or(occurrence.rule_points),
             description: &description,
         },
     )?;

@@ -19,6 +19,7 @@ pub(crate) mod calendar;
 pub mod command;
 pub mod editor;
 mod planning;
+mod point_suggestions;
 pub mod ui;
 
 const EVENT_POLL: Duration = Duration::from_millis(100);

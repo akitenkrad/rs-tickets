@@ -54,6 +54,9 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.sync-verify/v1` | `schema`, `ledger`, `groups`, `operations`, `same`, `comparison`, `seconds` | `sync verify` |
 | `rs-tickets.sync-rebuild/v1` | `schema`, `ledger`, `groups`, `operations`, `backup`, `replica`, `carried`, `changes`, `seconds` | `sync rebuild` |
 | `rs-tickets.config/v1` | `schema`, `file`, `key`, `value` | `config get`, `config set`, `config unset` |
+| `rs-tickets.points-rules/v1` | `schema`, `rules` | `points rules`, `points rules add`, `points rules remove` |
+| `rs-tickets.points-recalc/v1` | `schema`, `applied`, `changes` | `points recalc` |
+| `rs-tickets.points-suggest/v1` | `schema`, `suggestions` | `points suggest` |
 
 The table documents every JSON schema emitted by the CLI.
 
@@ -172,7 +175,7 @@ A view definition is `{"version":1,"query":string|null,"filter":{"types":string[
 | `import-report/v1` | map fields `issue_types`, `categories`, `sprints`; integer fields `comments`, `links`, `browse_links`, `unchanged`; array fields `lossy_adf`, `unmapped_priorities`, `unmapped_link_types`, `missing_parents`, `local_conflicts`, `deleted` | keys conditional | convert/all report |
 | `import-report/v1` | `phase: string`, `project: string` | keys conditional | fetch-only report |
 | `import-verify/v1` | `project: string`, `jira_total: integer`, `database_total: integer`, `jira_done: integer`, `database_done: integer`, `matches: boolean` | no | count comparison |
-| `import-file/v1` | `source: string`, `format: string`, `dry_run: boolean`, `created: {key,summary,type,parent,ref}[]` | item `parent`, `ref` | `source` is the path or `-`; `created` is in creation order, and with `dry_run` lists the keys that would be given |
+| `import-file/v1` | `source: string`, `format: string`, `dry_run: boolean`, `created: {key,summary,type,parent,ref,rule_points?}[]` | item `parent`, `ref` | `source` is the path or `-`; `created` is in creation order, and with `dry_run` lists the keys that would be given. An item includes numeric `rule_points` when a point rule supplied the value |
 | `import-inbox/v1` | `store: string`, `dry_run: boolean`, `files: {path,format,status,created,problems,archive}[]`, `ignored: {path,reason}[]` | item `archive` | `status` is `imported`, `invalid`, `claimed_elsewhere`, `push_failed`, or `failed_after_claim`; `created` as in `import-file/v1`; `problems` as in `details.problems` below; `archive` is the copy in `local/inbox-archive/` |
 | `import-formats/v1` | `formats: {name,extensions,defaults}[]` | no | without a format argument; `defaults` tells whether the format can hold file defaults |
 | `import-formats/v1` | `name: string`, `extensions: string[]`, `defaults: boolean`, `fields: {name,type,required,description}[]`, `default_keys: string[]`, `example: string` | no | with a format argument |
@@ -215,7 +218,7 @@ Errors are one JSON line on standard error and leave standard output empty. Impo
 | `recur-rules/v1` | `rules:{project,name,schedule,next,paused}[]` | item `next` | project/name order |
 | `recur-show/v1` | `rule: RecurRule`, `next:{date,seq,summary,start,due}[]` | rule nullable fields | five-occurrence preview |
 | `recur-removed/v1` | `project:string`, `name:string`, `removed:boolean` | no | `removed` is false without `--yes` |
-| `recur-run/v1` | `today:string`, `dry_run:boolean`, `created:{key,project,rule,occurrence_date,seq,summary,start,due,parent}[]` | item `parent` | occurrence-date order within project/rule order |
+| `recur-run/v1` | `today:string`, `dry_run:boolean`, `created:{key,project,rule,occurrence_date,seq,summary,start,due,parent,rule_points?}[]` | item `parent` | occurrence-date order within project/rule order. An item includes numeric `rule_points` when a point rule supplied the value |
 | `log/v1` | `operations: Operation[]` | no | newest first; each operation has `id`, `at`, `actor`, `kind`, and `summary` |
 
 ### Ledger and sync schemas
@@ -259,7 +262,7 @@ These schemas are produced by the [ledger and sync](sync.md) commands. Paths are
 | `sync-rebuild/v1` | `carried` | object | no | `{import_raw,events,operations}` row counts carried over from the old database |
 | `sync-rebuild/v1` | `changes` | comparison | yes | the rebuilt database against the one it replaced |
 | `config/v1` | `file` | string | no | configuration file that was read or written |
-| `config/v1` | `key` | string | no | `snapshot.path`, `sync.auto`, `sync.tui_fetch_minutes`, `sync.tui_import_inbox`, `sync.create_fetch_timeout_ms`, or `tui.footer` |
+| `config/v1` | `key` | string | no | `snapshot.path`, `sync.auto`, `sync.tui_fetch_minutes`, `sync.tui_import_inbox`, `sync.create_fetch_timeout_ms`, `tui.footer`, `tui.layout`, `create.*`, `transition.set_start_date`, `points.sum_children`, or the scalar `points.suggest.*` keys |
 | `config/v1` | `value` | string, boolean, or integer | yes | value after the command; `null` when the key is not set |
 | `stats-all-stores/v1` | `stores` | object[] | no | `stats/v1` objects with an added `store` field, one per ledger |
 | `stats-all-stores/v1` | `total` | `stats/v1` object | no | sum over the ledgers |
@@ -269,6 +272,20 @@ A comparison is `{same,canonical_same,differing_rows,differing_columns,differenc
 With `--all-stores`, `list/v1` and `pick/v1` keep their shape; each issue gets a trailing `store: string` field (`null` when no ledger is registered and the single file was read). Issue `key` values stay without the ledger name.
 
 Examples: `{"schema":"rs-tickets.store-which/v1","store":"personal","database":"/home/me/.local/share/rs-tickets/stores/personal/local/tickets.db","source":"default","file":"/home/me/.local/share/rs-tickets/stores.toml","variable":null}`; `{"schema":"rs-tickets.config/v1","file":"/home/me/.local/share/rs-tickets/stores/personal/local/config.toml","key":"sync.auto","value":null}`.
+
+### Point rules and recalculation
+
+In `points-rules/v1`, `rules` contains `{number,parent,type,summary,points,reason}[]`. The one-based `number` is an integer. `parent`, `type`, `summary`, and `reason` are strings or `null`. `points` is a number or `null`. Invalid rules include an English `reason`. Both `add` and `remove` return the updated list.
+
+In `points-recalc/v1`, `applied` is true when `--apply` was requested. `changes` contains `{key,old,total}[]`, with a string issue key, a number or `null` for `old`, and a number for `total`.
+
+### Point suggestions
+
+```json
+{"schema":"rs-tickets.points-suggest/v1","suggestions":[{"key":"PROJ-12","summary":"Document the recovery procedure","current":null,"points":3.0,"source":"estimate","reason":"The procedure is known and needs a concise walkthrough.","status":"suggested"}]}
+```
+
+Each suggestion has a string `key`, `summary`, and `reason`. `current` and `points` are numbers or `null`. `source` is `children`, `rule`, or `estimate`. `status` is `suggested` for an available proposal, `undecided` when no value could be proposed, `failed` when estimation or a write failed, `applied` when written, or `skipped` when a write was skipped. JSON output never prompts. `--yes` applies proposals for issues with empty points. Per-issue failures are reported in this output and produce exit status 1. Command-level errors, such as a missing guide, use `rs-tickets.error/v1` on stderr.
 
 ## Sprint velocity
 

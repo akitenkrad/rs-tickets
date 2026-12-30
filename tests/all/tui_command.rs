@@ -273,12 +273,12 @@ fn create_command_help_explains_tui_defaults_and_editing_at_eighty_by_twenty_fou
             Lang::En => {
                 assert!(help.contains("Due follows valid Start"), "{help}");
                 assert!(help.contains("Shift+Tab moves backward"), "{help}");
-                assert!(help.contains("not the rs-tickets create CLI"), "{help}");
+                assert!(help.contains("An empty Points field"), "{help}");
             }
             Lang::Ja => {
                 assert!(help.contains("Due 自体を編集するまで"), "{help}");
                 assert!(help.contains("Shift+Tab で前へ"), "{help}");
-                assert!(help.contains("CLI の create には適用しません"), "{help}");
+                assert!(help.contains("ポイントが空欄なら"), "{help}");
             }
         }
     }

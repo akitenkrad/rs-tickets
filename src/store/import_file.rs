@@ -14,12 +14,21 @@ use crate::sync::{EntityUid, Operation};
 use super::Store;
 use super::issues::{RequiredValues, resolve_issue_key, validate_hierarchy, validate_required};
 use super::oplog::{OpGroup, append_apply_commit};
+use super::points::{PointNotice, PointRule, PointSums, local_rules, matching_points};
 use super::projects::{canonical_priority, resolve_issue_type, resolve_project_key};
 
 #[derive(Clone)]
 enum PlannedParent {
     Existing { key: String, uid: EntityUid },
     File { index: usize, key: String },
+}
+
+impl PlannedParent {
+    fn key(&self) -> &str {
+        match self {
+            Self::Existing { key, .. } | Self::File { key, .. } => key,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -36,6 +45,7 @@ struct PlannedIssue {
     start: Option<String>,
     due: Option<String>,
     points: Option<f64>,
+    rule_points: Option<f64>,
     labels: Vec<String>,
     description: String,
     status: String,
@@ -58,12 +68,24 @@ impl Store {
         }
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let planned = plan(&transaction, parsed, arguments, &BTreeMap::new())?;
+        let planned = plan(&transaction, parsed, arguments, &BTreeMap::new(), &local_rules(&self.path))?;
         let mut group = OpGroup::new(&transaction, actor, now)?;
         let mut file_uids = BTreeMap::<usize, EntityUid>::new();
+        let mut sums = PointSums::new(&self.path);
+        let mut notices = Vec::new();
         for issue in &planned {
             let uid = group.new_entity();
             file_uids.insert(issue.index, uid);
+            if issue.hierarchy == 0 {
+                sums.new_parent(&issue.key, uid, issue.points);
+            }
+            sums.child(issue.parent.as_ref().map(PlannedParent::key), &issue.key, issue.points);
+            if let Some(points) = issue.rule_points {
+                notices.push(PointNotice::Rule {
+                    key: issue.key.clone(),
+                    points,
+                });
+            }
             let parent_uid = match &issue.parent {
                 None => None,
                 Some(PlannedParent::Existing { uid, .. }) => Some(*uid),
@@ -102,8 +124,10 @@ impl Store {
                 group.push(uid, Operation::LabelAdd { label });
             }
         }
+        notices.extend(sums.append(&transaction, &mut group)?);
         let operations = group.finish("import_file", format!("import file {source}"));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        self.point_notices.extend(notices);
         Ok(report(source, format, false, &planned))
     }
 
@@ -115,7 +139,7 @@ impl Store {
         format: &'static str,
         offsets: &mut BTreeMap<String, i64>,
     ) -> AppResult<ImportFileReport> {
-        let planned = plan(&self.connection, parsed, arguments, offsets)?;
+        let planned = plan(&self.connection, parsed, arguments, offsets, &local_rules(&self.path))?;
         for issue in &planned {
             *offsets.entry(issue.project.clone()).or_default() += 1;
         }
@@ -128,6 +152,7 @@ fn plan(
     parsed: &ParsedFile,
     arguments: &CommandDefaults,
     starting_offsets: &BTreeMap<String, i64>,
+    rules: &[PointRule],
 ) -> AppResult<Vec<PlannedIssue>> {
     let mut problems = parsed.problems.clone();
     let order = reference_order(parsed, &mut problems);
@@ -254,6 +279,20 @@ fn plan(
             }
             None
         };
+        let rule_points = points
+            .is_none()
+            .then(|| {
+                matching_points(
+                    connection,
+                    rules,
+                    &project,
+                    &issue_type,
+                    &summary,
+                    parent.as_ref().map(PlannedParent::key),
+                )
+            })
+            .flatten();
+        let points = points.or(rule_points);
         if let Err(error) = validate_required(
             connection,
             &project,
@@ -310,6 +349,7 @@ fn plan(
                 start,
                 due,
                 points,
+                rule_points,
                 labels,
                 description,
                 status,
@@ -418,9 +458,8 @@ fn report(source: String, format: &'static str, dry_run: bool, planned: &[Planne
                 key: issue.key.clone(),
                 summary: issue.summary.clone(),
                 issue_type: issue.issue_type.clone(),
-                parent: issue.parent.as_ref().map(|parent| match parent {
-                    PlannedParent::Existing { key, .. } | PlannedParent::File { key, .. } => key.clone(),
-                }),
+                parent: issue.parent.as_ref().map(|parent| parent.key().to_owned()),
+                rule_points: issue.rule_points,
                 reference: issue.reference.clone(),
             })
             .collect(),

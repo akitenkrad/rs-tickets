@@ -33,6 +33,8 @@ use super::calendar::{self, CalendarIssue, CalendarMode};
 use super::command::{self, CommandId, History, ParseError};
 use super::editor::{CrosstermTerminalMode, Editor, EditorCommand, ProcessEditor, command_exists, resolve_editor_command};
 use super::planning::Backlog;
+use super::point_suggestions::{self, Action as SuggestionAction};
+use crate::store::points::suggest::{self, Report as SuggestionReport, Status as SuggestionStatus};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const WBS_ZOOM_DAYS: [i64; 6] = [14, 30, 60, 90, 180, 365];
@@ -161,6 +163,7 @@ pub(crate) enum CreateField {
     Parent,
     Start,
     Due,
+    Points,
     Description,
 }
 
@@ -203,6 +206,7 @@ pub(crate) struct CreateDialog {
     pub(crate) parent_summary: Option<String>,
     pub(crate) start: String,
     pub(crate) due: String,
+    pub(crate) points_input: String,
     pub(crate) description: String,
     pub(crate) description_edited: bool,
     pub(crate) start_pristine: bool,
@@ -228,7 +232,7 @@ impl CreateDialog {
     }
 
     pub(crate) fn points(&self) -> Option<f64> {
-        self.duplicate.as_ref().and_then(|draft| draft.points)
+        self.points_input.trim().parse::<f64>().ok().filter(|points| points.is_finite())
     }
 
     pub(crate) fn filtered_candidate_indices(&self) -> Vec<usize> {
@@ -538,7 +542,8 @@ impl CreateField {
             Self::Priority => Self::Parent,
             Self::Parent => Self::Start,
             Self::Start => Self::Due,
-            Self::Due => Self::Description,
+            Self::Due => Self::Points,
+            Self::Points => Self::Description,
             Self::Description => Self::Summary,
         }
     }
@@ -551,7 +556,8 @@ impl CreateField {
             Self::Parent => Self::Priority,
             Self::Start => Self::Parent,
             Self::Due => Self::Start,
-            Self::Description => Self::Due,
+            Self::Points => Self::Due,
+            Self::Description => Self::Points,
         }
     }
 }
@@ -639,6 +645,7 @@ impl HelpDialog {
 
 pub(crate) enum Modal {
     Help(HelpDialog),
+    PointSuggestions(point_suggestions::Dialog),
     /// The ledgers to show, and (`None`) every ledger at once.
     LedgerChoice {
         options: Vec<Option<String>>,
@@ -924,6 +931,8 @@ pub struct App {
     note_index_generation: u64,
     note_index_receiver: Option<Receiver<NoteIndexMessage>>,
     note_indexing: bool,
+    points_job: Option<point_suggestions::Job>,
+    pending_points: BTreeMap<PathBuf, SuggestionReport>,
     pub(crate) detail_scroll: u16,
     /// The last line the details can scroll to, as last drawn.
     detail_max_scroll: Cell<u16>,
@@ -1094,6 +1103,8 @@ impl App {
             note_index_generation: 0,
             note_index_receiver: None,
             note_indexing: false,
+            points_job: None,
+            pending_points: BTreeMap::new(),
             detail_scroll: 0,
             detail_max_scroll: Cell::new(0),
             page_rows: Cell::new(DEFAULT_PAGE_ROWS),
@@ -1255,13 +1266,14 @@ impl App {
             self.read_sync_glance(now);
         }
         let note_index_changed = self.poll_note_index()?;
+        let changed = self.poll_point_suggestions() || note_index_changed;
         if now.saturating_duration_since(self.last_revision_check) < REFRESH_INTERVAL {
-            return Ok(note_index_changed);
+            return Ok(changed);
         }
         self.last_revision_check = now;
         let revision = self.combined_revision()?;
         if revision == self.revision {
-            return Ok(note_index_changed);
+            return Ok(changed);
         }
         self.reload()?;
         Ok(true)
@@ -1438,7 +1450,26 @@ impl App {
     }
 
     pub fn status_message(&self) -> Option<&str> {
-        self.status.as_deref()
+        self.status.as_deref().or_else(|| self.point_suggestion_status())
+    }
+
+    pub(crate) fn point_suggestion_status(&self) -> Option<&str> {
+        if let Some(job) = &self.points_job {
+            Some(&job.message)
+        } else if self.pending_points.contains_key(&self.database) {
+            Some(i18n::tui_point_suggest_ready(self.lang))
+        } else if !self.pending_points.is_empty() {
+            Some(i18n::tui_point_suggest_other_ledger(self.lang))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn point_suggestions_available(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::List | Screen::Detail | Screen::Sprint | Screen::Planning | Screen::Wbs
+        )
     }
 
     pub fn command_text(&self) -> Option<&str> {
@@ -1896,7 +1927,14 @@ impl App {
         let screen = command_screen(self.screen);
         let candidates = command::complete(&input, &values)
             .into_iter()
-            .filter(|candidate| command::spec_named(&candidate.value).is_none_or(|spec| spec.screens.contains(&screen)))
+            .filter(|candidate| {
+                let name = if candidate.value == "points suggest all" {
+                    "points suggest"
+                } else {
+                    &candidate.value
+                };
+                command::spec_named(name).is_none_or(|spec| spec.screens.contains(&screen))
+            })
             .collect();
         if let Some(line) = self.command_line.as_mut() {
             line.candidates = candidates;
@@ -2016,6 +2054,7 @@ impl App {
             }
             CommandId::Dates => self.open_dates(),
             CommandId::Prop => self.open_properties(),
+            CommandId::PointsSuggest => self.command_point_suggestions(&parsed.args),
             CommandId::Points if parsed.args.is_empty() => {
                 self.open_planning_points();
                 Ok(())
@@ -2153,15 +2192,159 @@ impl App {
         }
     }
 
+    fn command_point_suggestions(&mut self, arguments: &[String]) -> AppResult<()> {
+        let all = match arguments {
+            [] => false,
+            [argument] if argument == "all" => true,
+            _ => return Err(AppError::Invalid(i18n::tui_point_suggest_usage(self.lang).to_owned())),
+        };
+        if self.points_job.is_some() {
+            self.status = Some(i18n::tui_point_suggest_busy(self.lang).to_owned());
+            return Ok(());
+        }
+        if !self.pending_points.contains_key(&self.database) && !all && self.screen == Screen::List && self.all_stores {
+            self.focus_selected_row()?;
+        }
+        if let Some(report) = self.pending_points.remove(&self.database) {
+            self.modal = Some(Modal::PointSuggestions(point_suggestions::Dialog::new(self.database.clone(), report)));
+            return Ok(());
+        }
+        let project = if all { Some(self.point_suggestion_project()?) } else { None };
+        let keys = if all {
+            Vec::new()
+        } else {
+            let keys = self.command_targets().into_iter().map(|(key, _)| key).collect::<Vec<_>>();
+            if keys.is_empty() {
+                self.command_unavailable();
+                return Ok(());
+            }
+            keys
+        };
+        let plan = self.store.prepare_point_suggestions(&keys, project.as_deref(), self.lang)?;
+        if plan.count() == 0 {
+            self.status = Some(i18n::point_suggest_empty(self.lang).to_owned());
+        } else {
+            self.points_job = Some(point_suggestions::Job::start(self.database.clone(), plan, self.lang));
+        }
+        Ok(())
+    }
+
+    fn point_suggestion_project(&self) -> AppResult<String> {
+        let project = match self.screen {
+            Screen::List => self
+                .selected_row()
+                .filter(|row| !self.all_stores || split_row_key(&row.key).0 == self.active_store.as_deref())
+                .map(|row| row.project.as_str()),
+            Screen::Detail => self.detail.as_ref().map(|issue| issue.project.as_str()),
+            Screen::Sprint => self
+                .sprint_rows
+                .get(self.sprint_selected)
+                .map(|issue| issue.project.as_str())
+                .or_else(|| self.selected_sprint().map(|sprint| sprint.project.as_str())),
+            Screen::Planning => self
+                .planning_selected_issue()
+                .map(|issue| issue.project.as_str())
+                .or_else(|| self.selected_sprint().map(|sprint| sprint.project.as_str())),
+            Screen::Wbs => self.wbs_rows.get(self.wbs_selected).map(|row| row.project.as_str()),
+            _ => None,
+        };
+        if let Some(project) = project {
+            return Ok(project.to_owned());
+        }
+        if self.all_stores {
+            return self
+                .store
+                .projects()?
+                .projects
+                .into_iter()
+                .next()
+                .map(|project| project.key)
+                .ok_or_else(|| AppError::NotFound("project".to_owned()));
+        }
+        self.current_project()
+    }
+
+    fn poll_point_suggestions(&mut self) -> bool {
+        let result = match self.points_job.as_ref().map(|job| job.receiver.try_recv()) {
+            Some(Ok(result)) => result,
+            Some(Err(TryRecvError::Disconnected)) => Err(AppError::Internal(i18n::tui_point_suggest_worker_error(self.lang).to_owned())),
+            _ => return false,
+        };
+        let job = self.points_job.take().expect("received point suggestions");
+        match result {
+            Ok(report)
+                if job.database == self.database
+                    && self.modal.is_none()
+                    && self.command_line.is_none()
+                    && !self.planning_backlog.editing()
+                    && self.point_suggestions_available() =>
+            {
+                self.status = None;
+                self.modal = Some(Modal::PointSuggestions(point_suggestions::Dialog::new(self.database.clone(), report)));
+            }
+            Ok(report) => {
+                self.status = None;
+                self.pending_points.insert(job.database.clone(), report);
+            }
+            Err(error) => self.status = Some(error.render(false, self.lang)),
+        }
+        true
+    }
+
+    fn apply_point_suggestions(&mut self, mut dialog: point_suggestions::Dialog) -> AppResult<()> {
+        if dialog.database != self.database {
+            self.pending_points.insert(dialog.database, dialog.report);
+            self.status = Some(i18n::tui_point_suggest_other_ledger(self.lang).to_owned());
+            return Ok(());
+        }
+        let selected = dialog.selected_rows();
+        let applied = suggest::apply(&mut self.store, &mut dialog.report, &selected, "tui", self.lang);
+        let warning = (applied > 0).then(|| self.after_write()).flatten();
+        self.reload()?;
+        let mut status = i18n::point_suggest_applied(self.lang, applied, selected.len() - applied);
+        if let Some(row) = selected
+            .iter()
+            .map(|&index| &dialog.report.suggestions[index])
+            .find(|row| matches!(row.status, SuggestionStatus::Skipped | SuggestionStatus::Failed))
+        {
+            status.push_str(&format!(" · {} {}", row.key, row.reason));
+        }
+        if let Some(warning) = warning {
+            status.push_str(&format!(" · {warning}"));
+        }
+        self.status = Some(status);
+        let notices = self.store.take_point_notices();
+        self.show_point_notices(&notices);
+        Ok(())
+    }
+
     fn edit_command_targets(&mut self, edit: impl Fn(i64) -> EditIssueInput) -> AppResult<()> {
         let targets = self.command_targets();
         if targets.is_empty() {
             self.command_unavailable();
             return Ok(());
         }
-        let result = targets
-            .into_iter()
-            .try_for_each(|(key, version)| self.store.edit_issue(&key, edit(version), "tui").map(|_| ()));
+        let result = (|| {
+            if let [(key, version)] = targets.as_slice() {
+                return self.store.edit_issue(key, edit(*version), "tui").map(|_| ());
+            }
+            let mut targets = targets
+                .into_iter()
+                .map(|(key, version)| {
+                    let issue = self.store.issue(&key, false, false)?;
+                    Ok((issue.hierarchy, key, edit(version)))
+                })
+                .collect::<AppResult<Vec<_>>>()?;
+            targets.sort_by_key(|(hierarchy, _, _)| std::cmp::Reverse(*hierarchy));
+            let protected = targets
+                .iter()
+                .filter(|(hierarchy, _, input)| *hierarchy == 0 && input.points.flatten().is_some())
+                .map(|(_, key, _)| key.clone())
+                .collect();
+            targets
+                .into_iter()
+                .try_for_each(|(_, key, input)| self.store.edit_issue_protecting_points(&key, input, "tui", &protected).map(|_| ()))
+        })();
         self.finish_write(result)
     }
 
@@ -2810,6 +2993,14 @@ impl App {
         let up_key = self.keymap.up;
         let down_key = self.keymap.down;
         let Some(mut modal) = self.modal.take() else { return Ok(()) };
+        if let Modal::PointSuggestions(mut dialog) = modal {
+            match dialog.key(key, self.keymap) {
+                SuggestionAction::Keep => self.modal = Some(Modal::PointSuggestions(dialog)),
+                SuggestionAction::Close => {}
+                SuggestionAction::Apply => self.apply_point_suggestions(dialog)?,
+            }
+            return Ok(());
+        }
         if key == Key::Esc {
             match &mut modal {
                 Modal::Properties {
@@ -2828,6 +3019,7 @@ impl App {
             return Ok(());
         }
         let keep = match &mut modal {
+            Modal::PointSuggestions(_) => unreachable!("point suggestions handle their own keys"),
             Modal::Help(dialog) => dialog.handle_key(key, self.keymap),
             Modal::LedgerChoice { options, selected } => match key {
                 key if is_direction_key(key, Key::Up, up_key) => {
@@ -4763,6 +4955,7 @@ impl App {
         dialog.parent = source.parent.unwrap_or_default();
         dialog.description = source.description;
         dialog.description_edited = true;
+        dialog.points_input = source.story_points.map_or_else(String::new, crate::text::format_points);
         dialog.duplicate = Some(DuplicateDraft {
             source: source.key,
             points: source.story_points,
@@ -4830,6 +5023,7 @@ impl App {
             parent_summary: None,
             start: start_date.map(|date| date.to_string()).unwrap_or_default(),
             due: due_date.map(|date| date.to_string()).unwrap_or_default(),
+            points_input: String::new(),
             description,
             description_edited: false,
             start_pristine: true,
@@ -5015,6 +5209,19 @@ impl App {
         }
     }
 
+    pub(crate) fn create_rule_points(&self, dialog: &CreateDialog) -> Option<f64> {
+        if !dialog.points_input.trim().is_empty() || dialog.duplicate.as_ref().is_some_and(|draft| draft.points.is_some()) {
+            return None;
+        }
+        let parent = dialog.parent.trim();
+        self.store.preview_rule_points(
+            &dialog.project,
+            &dialog.issue_type().name,
+            &dialog.summary,
+            (!parent.is_empty()).then_some(parent),
+        )
+    }
+
     fn validate_create_dialog(&self, dialog: &mut CreateDialog) -> AppResult<bool> {
         let labels = i18n::tui_labels(self.lang);
         let issue_labels = i18n::issue_labels(self.lang);
@@ -5093,10 +5300,12 @@ impl App {
         if required.contains("due_date") && dialog.due.trim().is_empty() {
             push_create_warning(&mut dialog.warnings, CreateField::Due, labels.create_due_required);
         }
-        if required.contains("story_points") && dialog.points().is_none() {
+        if !dialog.points_input.trim().is_empty() && dialog.points().is_none() {
+            push_create_warning(&mut dialog.warnings, CreateField::Points, i18n::invalid_create_points(self.lang));
+        } else if required.contains("story_points") && dialog.points().or_else(|| self.create_rule_points(dialog)).is_none() {
             push_create_warning(
                 &mut dialog.warnings,
-                CreateField::Summary,
+                CreateField::Points,
                 &i18n::tui_create_required(self.lang, issue_labels.points),
             );
         }
@@ -5124,7 +5333,7 @@ impl App {
             priority: dialog.priority().map(str::to_owned),
             start: (!dialog.start.trim().is_empty()).then(|| dialog.start.trim().to_owned()),
             due: (!dialog.due.trim().is_empty()).then(|| dialog.due.trim().to_owned()),
-            points: None,
+            points: dialog.points(),
             labels: Vec::new(),
             description: dialog.description.clone(),
         };
@@ -5139,7 +5348,7 @@ impl App {
                         priority: Some(input.priority),
                         start: input.start,
                         due: input.due,
-                        points: Some(draft.points),
+                        points: Some(input.points),
                         labels: Some(draft.labels.clone()),
                         description: Some(input.description),
                         link: false,
@@ -5214,6 +5423,8 @@ impl App {
         // earlier ones have been moved.
         let skipped = i18n::start_dates_skipped_warning(self.lang, &self.store.take_skipped_start_dates());
         self.show_write_result(result)?;
+        let notices = self.store.take_point_notices();
+        self.show_point_notices(&notices);
         if let Some(skipped) = skipped {
             self.status = Some(match self.status.take() {
                 Some(status) => format!("{status} · {skipped}"),
@@ -5221,6 +5432,25 @@ impl App {
             });
         }
         Ok(())
+    }
+
+    fn show_point_notices(&mut self, notices: &[crate::store::points::PointNotice]) {
+        use crate::store::points::PointNotice;
+        let parents = notices.iter().filter(|notice| matches!(notice, PointNotice::Parent(_))).count();
+        let mut messages = notices
+            .iter()
+            .filter(|notice| parents <= 1 || matches!(notice, PointNotice::Rule { .. }))
+            .map(|notice| i18n::point_notice(self.lang, notice))
+            .collect::<Vec<_>>();
+        if parents > 1 {
+            messages.push(i18n::tui_parent_points_updated(self.lang, parents));
+        }
+        if !messages.is_empty() {
+            if let Some(status) = self.status.take() {
+                messages.insert(0, status);
+            }
+            self.status = Some(messages.join(" · "));
+        }
     }
 
     fn show_write_result(&mut self, result: AppResult<()>) -> AppResult<()> {
@@ -5256,6 +5486,8 @@ impl App {
                 self.reload_planning_rows()?;
                 self.revision = self.combined_revision()?;
                 self.status = warning;
+                let notices = self.store.take_point_notices();
+                self.show_point_notices(&notices);
                 Ok(Some(value))
             }
             Err(AppError::Conflict { .. }) => {
@@ -6132,6 +6364,7 @@ impl App {
             return;
         }
         let mut glance = crate::store::git_sync::SyncGlance::default();
+        let mut notices = Vec::new();
         for (_, root, _) in shown {
             let one = crate::store::git_sync::glance(&root);
             if let Some(unpushed) = one.unpushed {
@@ -6139,8 +6372,14 @@ impl App {
             }
             glance.failing |= one.failing;
             glance.inbox_failing |= one.inbox_failing;
+            notices.extend(
+                crate::store::git_sync::take_inbox_point_changes(&root)
+                    .into_iter()
+                    .map(crate::store::points::PointNotice::Parent),
+            );
         }
         self.sync_glance = Some(glance);
+        self.show_point_notices(&notices);
     }
 
     /// After a successful write, as on the command line (05 §3.2, §6.2): renumbers what this
@@ -7020,6 +7259,7 @@ fn active_create(dialog: &mut CreateDialog) -> &mut String {
         CreateField::Parent => &mut dialog.parent,
         CreateField::Start => &mut dialog.start,
         CreateField::Due => &mut dialog.due,
+        CreateField::Points => &mut dialog.points_input,
         CreateField::Type | CreateField::Priority | CreateField::Description => {
             unreachable!("choice and editor fields are not text editable")
         }
@@ -7125,6 +7365,86 @@ fn escape_query_string(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_marked_parents_and_children_orders_the_writes_and_keeps_manual_points() {
+        let temporary = tempfile::tempdir().unwrap();
+        let database = temporary.path().join("tickets.db");
+        std::fs::write(temporary.path().join("config.toml"), "[points]\nsum_children=true\n").unwrap();
+        let mut store = Store::open(&database).unwrap();
+        store.create_project("PROJ", "Project", "tui").unwrap();
+        for (kind, parent, points) in [
+            ("Task", None, None),
+            ("Subtask", Some("PROJ-1"), Some(3.0)),
+            ("Subtask", Some("PROJ-1"), Some(2.0)),
+        ] {
+            store
+                .create_issue(
+                    CreateIssueInput {
+                        project: "PROJ".to_owned(),
+                        issue_type: kind.to_owned(),
+                        summary: kind.to_owned(),
+                        parent: parent.map(str::to_owned),
+                        priority: None,
+                        start: None,
+                        due: parent.map(|_| "2026-12-03".to_owned()),
+                        points,
+                        labels: Vec::new(),
+                        description: String::new(),
+                    },
+                    "tui",
+                )
+                .unwrap();
+        }
+        drop(store);
+        let mut app = App::open_with_editor(
+            &database,
+            None,
+            GraphicsPreference::Off,
+            Lang::En,
+            Box::new(crate::tui::editor::NoopEditor),
+        )
+        .unwrap();
+        app.handle_key(Key::Char('3')).unwrap();
+        // Planning normally lists sprint-eligible issues. Exercise the command with a mixed target
+        // list, with the child ahead of the parent in the view.
+        for points in [4.0, 6.0] {
+            if points == 4.0 {
+                app.store
+                    .edit_issue(
+                        "PROJ-1",
+                        EditIssueInput {
+                            points: Some(Some(4.0)),
+                            ..EditIssueInput::default()
+                        },
+                        "test",
+                    )
+                    .unwrap();
+                app.store
+                    .edit_issue(
+                        "PROJ-2",
+                        EditIssueInput {
+                            points: Some(Some(2.0)),
+                            ..EditIssueInput::default()
+                        },
+                        "test",
+                    )
+                    .unwrap();
+            }
+            let mut rows = app.store.list_issues("project = PROJ ORDER BY key DESC", None, false).unwrap().issues;
+            rows.retain(|issue| issue.key != "PROJ-3");
+            app.planning_backlog.replace(rows, HashMap::new(), crate::clock::today().unwrap());
+            app.planning_backlog_marks = BTreeSet::from(["PROJ-1".to_owned(), "PROJ-2".to_owned()]);
+            assert_eq!(app.command_targets().first().unwrap().0, "PROJ-2");
+            app.execute_command_text(&format!("points {points}")).unwrap();
+            assert_eq!(app.store.issue("PROJ-1", false, false).unwrap().story_points, Some(points));
+            assert_eq!(app.store.issue("PROJ-2", false, false).unwrap().story_points, Some(points));
+            assert!(app.status_message().is_none(), "{:?}", app.status_message());
+        }
+        let operations = app.store.operations(2, false).unwrap().operations;
+        assert_eq!(operations[0].summary, "edit PROJ-2");
+        assert_eq!(operations[1].summary, "edit PROJ-1");
+    }
 
     #[test]
     fn calendar_day_movement_stops_at_jiff_boundaries() {

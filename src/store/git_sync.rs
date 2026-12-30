@@ -25,6 +25,7 @@ use crate::git::{GitFailure, Repo};
 use crate::sync::LedgerWrite;
 
 use super::Store;
+use super::points::{PointChange, PointNotice};
 use super::rekey::Rekeyed;
 
 pub const LOCK_FILE: &str = "sync.lock";
@@ -42,6 +43,7 @@ const REMOTE_BRANCH: &str = "refs/remotes/origin/main";
 pub const DEFAULT_CREATE_FETCH_TIMEOUT_MS: u64 = 3_000;
 /// Renumberings kept for `sync status`.
 const RECENT_REKEYS: usize = 50;
+const INBOX_POINT_CHANGES: &str = "inbox-point-changes.json";
 const INBOX_FAILURE_PREFIX: &str = "inbox import failed: ";
 
 fn local(root: &Path) -> PathBuf {
@@ -208,6 +210,47 @@ pub fn take_unannounced_rekeys(root: &Path) -> usize {
         let _ = write_state(root, &state);
     }
     count
+}
+
+/// Hands the parent updates of a background inbox import to the TUI through the ledger's local
+/// directory. Both the writer and the reader hold the sync lock while changing the pending file.
+fn record_inbox_point_changes(root: &Path, _lock: &SyncLock, notices: Vec<PointNotice>) -> AppResult<()> {
+    let mut changes = notices
+        .into_iter()
+        .filter_map(|notice| match notice {
+            PointNotice::Parent(change) => Some(change),
+            PointNotice::Rule { .. } => None,
+        })
+        .collect::<Vec<_>>();
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let path = local(root).join(INBOX_POINT_CHANGES);
+    let mut pending = read_inbox_point_changes(&path);
+    pending.append(&mut changes);
+    let mut temporary = tempfile::NamedTempFile::new_in(local(root))?;
+    serde_json::to_writer(&mut temporary, &pending)?;
+    temporary.persist(path).map_err(|error| AppError::Io(error.error))?;
+    Ok(())
+}
+
+pub(crate) fn take_inbox_point_changes(root: &Path) -> Vec<PointChange> {
+    let path = local(root).join(INBOX_POINT_CHANGES);
+    if !path.is_file() {
+        return Vec::new();
+    }
+    let Ok(Some(_lock)) = SyncLock::acquire(root) else {
+        return Vec::new();
+    };
+    let pending = read_inbox_point_changes(&path);
+    if fs::remove_file(path).is_ok() { pending } else { Vec::new() }
+}
+
+fn read_inbox_point_changes(path: &Path) -> Vec<PointChange> {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// The failure to warn about on the command line: the last sync failed and none has succeeded
@@ -530,7 +573,11 @@ fn sync_inner(database: &Path, actor: &str, background: bool, names: &super::Led
         let store = opened.insert(Store::open(database)?);
         store.set_names(names.clone());
         if import_inbox {
-            let inbox = match store.import_inbox_locked(&root, &info.name, &lock, &crate::import::record::CommandDefaults::default(), false, actor) {
+            let inbox = store.import_inbox_locked(&root, &info.name, &lock, &crate::import::record::CommandDefaults::default(), false, actor);
+            if let Err(error) = record_inbox_point_changes(&root, &lock, store.take_point_notices()) {
+                append_log(&root, "inbox-points", &error.to_string());
+            }
+            let inbox = match inbox {
                 Ok(inbox) => inbox,
                 Err(error) => {
                     record_failure(&root, &format!("{INBOX_FAILURE_PREFIX}{error}"));

@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Ledger-local point rules fill empty Points at creation, including file and
+  inbox imports, duplicates, and recurring issues. The TUI create dialog
+  previews the rule value and accepts an explicit Points entry.
+- `points.sum_children` can maintain direct child totals on hierarchy-0
+  parents while preserving manual values that differ from the previous total.
+  Use `points rules` to manage rules and `points recalc` to preview or apply
+  totals on demand.
+
+- `points suggest` and the TUI's `:points suggest` review child totals, point
+  rules, and estimates from a configurable external command. Approve selected
+  proposals before writing them. The TUI runs estimation in the background.
 - Duplicate issues with `rs-tickets duplicate` or the TUI's `:duplicate`
   (`:dup`) command. The CLI can add a clones link in the same operation.
 

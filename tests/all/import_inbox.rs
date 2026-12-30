@@ -690,3 +690,54 @@ fn human_output_sanitizes_control_characters_in_the_ledger_name() {
     assert!(!stdout.contains('\u{1b}'), "{stdout:?}");
     assert!(stdout.contains(r"per\u{1b}[31msonal: 1 would be imported"), "{stdout:?}");
 }
+
+#[test]
+fn inbox_point_rule_is_previewed_and_applied_with_the_parent_total() {
+    let remote = Remote::new();
+    let machine = Machine::new(&remote);
+    machine.init("work", Some(&remote));
+    machine.ok("work", &["project", "create", "PROJ", "--name", "Project"]);
+    machine.ok("work", &["create", "--project", "PROJ", "--type", "Task", "--summary", "Parent"]);
+    machine.ok("work", &["project", "require", "PROJ", "--type", "Subtask", "--field", "story_points"]);
+    machine.ok("work", &["config", "set", "--ledger", "points.sum_children", "true"]);
+    machine.ok("work", &["points", "rules", "add", "--parent", "PROJ-1", "--points", "8"]);
+    machine.sync("work");
+    commit_inbox(
+        &machine,
+        "work",
+        &[(
+            "child.json",
+            br#"[{"summary":"From inbox","project":"PROJ","type":"Subtask","parent":"PROJ-1"}]"#,
+        )],
+    );
+
+    let preview = machine.ok("work", &["import", "inbox", "--dry-run"]);
+    assert_eq!(preview["files"][0]["created"][0]["rule_points"], 8.0);
+    assert!(machine.ok("work", &["show", "PROJ-1"])["story_points"].is_null());
+    let report = machine.ok("work", &["import", "inbox"]);
+    assert_eq!(report["files"][0]["created"][0]["rule_points"], 8.0);
+    assert_eq!(machine.ok("work", &["show", "PROJ-1"])["story_points"], 8.0);
+    assert_eq!(machine.ok("work", &["show", "PROJ-2"])["story_points"], 8.0);
+    machine.sync("work");
+    commit_inbox(
+        &machine,
+        "work",
+        &[(
+            "next.json",
+            br#"[{"summary":"Second child","project":"PROJ","type":"Subtask","parent":"PROJ-1"}]"#,
+        )],
+    );
+    let background = machine.on("work", &["sync", "--background", "--import-inbox"]);
+    assert!(background.status.success(), "{}", String::from_utf8_lossy(&background.stderr));
+    let app = rs_tickets::tui::app::App::open_with_editor(
+        &machine.database("work"),
+        None,
+        term_graphics::graphics::GraphicsPreference::Off,
+        Lang::En,
+        Box::new(rs_tickets::tui::editor::NoopEditor),
+    )
+    .unwrap();
+    assert!(app.status_message().unwrap_or_default().contains("Updated parent PROJ-1 Point: 8 → 16"));
+    assert_eq!(machine.ok("work", &["show", "PROJ-1"])["story_points"], 16.0);
+    machine.assert_verified("work");
+}

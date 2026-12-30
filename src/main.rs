@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use clap::FromArgMatches as _;
 use clap::error::ErrorKind;
-use rs_tickets::cli::{Cli, Command, ImportCommand, StoreCommand, SyncCommand};
+use rs_tickets::cli::{Cli, Command, ImportCommand, PointsCommand, StoreCommand, SyncCommand};
 use rs_tickets::commands;
 use rs_tickets::error::{AppError, AppResult};
 use rs_tickets::i18n::Lang;
@@ -123,6 +123,24 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
             None => None,
         },
     );
+    if let Command::Points(arguments) = &cli.command
+        && let PointsCommand::Suggest(arguments) = &arguments.command
+    {
+        let selector: Vec<OsString> = match &chosen.store {
+            Some(name) => vec!["--store".into(), name.into()],
+            None => vec!["--db".into(), path.clone().into_os_string()],
+        };
+        let (report, failed) = commands::suggest_points(&path, arguments, &cli.actor, cli.json, cli.lang, names, |store| {
+            commit_and_sync(store, &selector, cli.lang);
+            if let Err(error) = rs_tickets::snapshot::write_configured(store) {
+                output::human_stderr(&rs_tickets::i18n::snapshot_warning(cli.lang, &error.to_string()));
+            }
+        })?;
+        if !report.is_empty() {
+            write_stdout(&report, cli.json)?;
+        }
+        return Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS });
+    }
     if let Command::Sync(arguments) = &cli.command {
         match arguments.command {
             None if arguments.background => {

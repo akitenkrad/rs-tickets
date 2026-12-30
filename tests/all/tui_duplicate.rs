@@ -167,7 +167,16 @@ fn tui_duplicate_uses_the_detail_issue_and_keeps_its_description_when_type_chang
     assert!(form.contains("· edited"), "{form}");
     press(
         &mut app,
-        &[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Char('e'), Key::Enter, Key::Char('y')],
+        &[
+            Key::Tab,
+            Key::Tab,
+            Key::Tab,
+            Key::Tab,
+            Key::Tab,
+            Key::Char('e'),
+            Key::Enter,
+            Key::Char('y'),
+        ],
     );
 
     let copy = Store::open(&db).unwrap().issue("DEMO-3", false, false).unwrap();

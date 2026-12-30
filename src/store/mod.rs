@@ -18,6 +18,7 @@ pub mod migrate;
 pub mod operations;
 mod oplog;
 pub mod paths;
+pub(crate) mod points;
 pub mod projects;
 pub mod query;
 pub mod recur;
@@ -47,6 +48,7 @@ pub struct Store {
     names: LedgerNames,
     /// Start dates that transitions left alone since the last [`Store::take_skipped_start_dates`].
     skipped_start_dates: Vec<issues::SkippedStartDate>,
+    point_notices: Vec<points::PointNotice>,
 }
 
 /// The name a ledger is registered under in `stores.toml` and the default ledger there (05 §9),
@@ -139,6 +141,7 @@ impl Store {
                 caught_up,
                 names: LedgerNames::default(),
                 skipped_start_dates: Vec::new(),
+                point_notices: Vec::new(),
             });
         }
         let mut connection = open_connection(path)?;
@@ -160,6 +163,7 @@ impl Store {
             caught_up: 0,
             names: LedgerNames::default(),
             skipped_start_dates: Vec::new(),
+            point_notices: Vec::new(),
         })
     }
 

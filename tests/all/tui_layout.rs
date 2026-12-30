@@ -536,9 +536,15 @@ fn full_footer_omission_is_independent_for_each_row() {
     let (height, wide, narrow) = (28, 240, 80);
     let before = draw(&app, wide, height);
     let after = draw(&app, narrow, height);
-    for y in [height - 4, height - 3, height - 1] {
+    for y in [height - 4, height - 3] {
         assert_eq!(line_text(&before, wide, y).trim_end(), line_text(&after, narrow, y).trim_end());
     }
+    let shared_wide = line_text(&before, wide, height - 1);
+    let shared_narrow = line_text(&after, narrow, height - 1);
+    assert_eq!(
+        shared_wide.trim_end().strip_suffix("  :points suggest").unwrap(),
+        shared_narrow.trim_end()
+    );
     let view = line_text(&after, narrow, height - 2);
     assert!(
         view.starts_with("表示") && view.contains("/  検索") && view.trim_end().ends_with('…'),
@@ -815,11 +821,14 @@ fn full_footer_and_help_show_every_group_and_pair_for_each_screen_and_language()
             let start = 32 - u16::try_from(groups.len()).unwrap();
             for (y, (heading, pairs)) in (start..32).zip(&groups) {
                 let row = line_text(&footer, 240, y);
-                let expected = pairs
+                let mut expected = pairs
                     .iter()
                     .map(|(key, description)| format!(" {key}  {description}"))
                     .collect::<Vec<_>>()
                     .join("  ");
+                if y == 31 && *keys != [Key::Char('5')] && *keys != [Key::Char('6')] {
+                    expected.push_str("  :points suggest");
+                }
                 assert_eq!(row.strip_prefix(heading).unwrap().trim(), expected.trim(), "{row}");
             }
 

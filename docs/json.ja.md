@@ -54,6 +54,9 @@
 | `rs-tickets.sync-verify/v1` | `schema`, `ledger`, `groups`, `operations`, `same`, `comparison`, `seconds` | `sync verify` |
 | `rs-tickets.sync-rebuild/v1` | `schema`, `ledger`, `groups`, `operations`, `backup`, `replica`, `carried`, `changes`, `seconds` | `sync rebuild` |
 | `rs-tickets.config/v1` | `schema`, `file`, `key`, `value` | `config get`，`config set`，`config unset` |
+| `rs-tickets.points-rules/v1` | `schema`, `rules` | `points rules`, `points rules add`, `points rules remove` |
+| `rs-tickets.points-recalc/v1` | `schema`, `applied`, `changes` | `points recalc` |
+| `rs-tickets.points-suggest/v1` | `schema`, `suggestions` | `points suggest` |
 
 この表は CLI が出力するすべての JSON スキーマを記載しています．
 
@@ -172,7 +175,7 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `import-report/v1` | map: `issue_types`，`categories`，`sprints`．integer: `comments`，`links`，`browse_links`，`unchanged`．array: `lossy_adf`，`unmapped_priorities`，`unmapped_link_types`，`missing_parents`，`local_conflicts`，`deleted` | キーが条件つき | convert/all の報告 |
 | `import-report/v1` | `phase: string`，`project: string` | キーが条件つき | fetch だけの報告 |
 | `import-verify/v1` | `project: string`，`jira_total: integer`，`database_total: integer`，`jira_done: integer`，`database_done: integer`，`matches: boolean` | 不可 | 件数の照合 |
-| `import-file/v1` | `source: string`，`format: string`，`dry_run: boolean`，`created: {key,summary,type,parent,ref}[]` | 要素の `parent`，`ref` | `source` はパスか `-`．`created` は作った順で，`dry_run` では振られる予定のキーを並べる |
+| `import-file/v1` | `source: string`，`format: string`，`dry_run: boolean`，`created: {key,summary,type,parent,ref,rule_points?}[]` | 要素の `parent`，`ref` | `source` はパスか `-`．`created` は作った順で，`dry_run` では振られる予定のキーを並べる．規則が適用された課題だけに `rule_points`（数値）が入る |
 | `import-inbox/v1` | `store: string`，`dry_run: boolean`，`files: {path,format,status,created,problems,archive}[]`，`ignored: {path,reason}[]` | 要素の `archive` | `status` は `imported`・`invalid`・`claimed_elsewhere`・`push_failed`・`failed_after_claim` のどれか．`created` は `import-file/v1` と同じ．`problems` は下の `details.problems` と同じ．`archive` は `local/inbox-archive/` の写し |
 | `import-formats/v1` | `formats: {name,extensions,defaults}[]` | 不可 | 形式を指定しないとき．`defaults` はファイルに既定値を書ける形式かどうか |
 | `import-formats/v1` | `name: string`，`extensions: string[]`，`defaults: boolean`，`fields: {name,type,required,description}[]`，`default_keys: string[]`，`example: string` | 不可 | 形式を指定したとき |
@@ -215,7 +218,7 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `recur-rules/v1` | `rules:{project,name,schedule,next,paused}[]` | 各項目の `next` | プロジェクト・名前順 |
 | `recur-show/v1` | `rule: RecurRule`，`next:{date,seq,summary,start,due}[]` | ルール内の NULL 可項目 | 次の5回のプレビュー |
 | `recur-removed/v1` | `project:string`，`name:string`，`removed:boolean` | 不可 | `--yes` が無いと `removed` は false |
-| `recur-run/v1` | `today:string`，`dry_run:boolean`，`created:{key,project,rule,occurrence_date,seq,summary,start,due,parent}[]` | 各項目の `parent` | プロジェクト・ルール内では occurrence 日付順 |
+| `recur-run/v1` | `today:string`，`dry_run:boolean`，`created:{key,project,rule,occurrence_date,seq,summary,start,due,parent,rule_points?}[]` | 各項目の `parent` | プロジェクト・ルール内では occurrence 日付順．規則が適用された課題だけに `rule_points`（数値）が入る |
 | `log/v1` | `operations: Operation[]` | 不可 | 新しい順．各操作は `id`，`at`，`actor`，`kind`，`summary` を持つ |
 
 ### 台帳と同期のスキーマ
@@ -259,7 +262,7 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `sync-rebuild/v1` | `carried` | object | 不可 | `{import_raw,events,operations}`．古い DB から引き継いだ行数 |
 | `sync-rebuild/v1` | `changes` | 比較 | 可 | 作り直した DB と，置き換えた DB の比較 |
 | `config/v1` | `file` | string | 不可 | 読んだ，または書いた設定ファイル |
-| `config/v1` | `key` | string | 不可 | `snapshot.path`，`sync.auto`，`sync.tui_fetch_minutes`，`sync.tui_import_inbox`，`sync.create_fetch_timeout_ms`，`tui.footer` のいずれか |
+| `config/v1` | `key` | string | 不可 | `snapshot.path`，`sync.auto`，`sync.tui_fetch_minutes`，`sync.tui_import_inbox`，`sync.create_fetch_timeout_ms`，`tui.footer`，`tui.layout`，`create.*`，`transition.set_start_date`，`points.sum_children`，`points.suggest.*` の数値・文字列設定のいずれか |
 | `config/v1` | `value` | string，boolean，integer のいずれか | 可 | コマンド実行後の値．設定されていなければ `null` |
 | `stats-all-stores/v1` | `stores` | object[] | 不可 | `store` 欄を加えた `stats/v1` オブジェクト．台帳ごとに 1 つ |
 | `stats-all-stores/v1` | `total` | `stats/v1` オブジェクト | 不可 | 全台帳の合計 |
@@ -269,6 +272,20 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 `--all-stores` を付けた `list/v1` と `pick/v1` は形を変えず，各課題の末尾に `store: string` 欄を加えます（台帳が登録されておらず単一ファイルを読んだときは `null`）．課題の `key` は台帳名なしのままです．
 
 例: `{"schema":"rs-tickets.store-which/v1","store":"personal","database":"/home/me/.local/share/rs-tickets/stores/personal/local/tickets.db","source":"default","file":"/home/me/.local/share/rs-tickets/stores.toml","variable":null}`，`{"schema":"rs-tickets.config/v1","file":"/home/me/.local/share/rs-tickets/stores/personal/local/config.toml","key":"sync.auto","value":null}`．
+
+### Point 規則と再計算
+
+`points-rules/v1` の `rules` は `{number,parent,type,summary,points,reason}[]` です．`number` は 1 から始まる整数です．`parent`，`type`，`summary`，`reason` は文字列または `null`，`points` は数値または `null` です．無効な規則の `reason` には英語で理由が入ります．`add` と `remove` は変更後の一覧を返します．
+
+`points-recalc/v1` の `applied` は `--apply` を付けた場合に `true` です．`changes` は `{key,old,total}[]` です．`key` は課題キー，`old` は数値または `null`，`total` は数値です．
+
+### Point の提案
+
+```json
+{"schema":"rs-tickets.points-suggest/v1","suggestions":[{"key":"PROJ-12","summary":"復旧手順を書く","current":null,"points":3.0,"source":"estimate","reason":"手順が決まっており，説明にまとめる作業です．","status":"suggested"}]}
+```
+
+`key`・`summary`・`reason` は文字列，`current` と `points` は数値または `null` です．`source` は `children`（子の合計），`rule`（規則），`estimate`（外部見積もり）のいずれかです．`status` は `suggested`（案あり），`undecided`（判断なし），`failed`（見積もりか書き込みの失敗），`applied`（適用済み），`skipped`（見送り）のいずれかです．JSON 出力では確認の入力を求めません．`--yes` を付けると，Point が空だった課題に案を適用します．課題ごとの失敗はこの出力に含まれ，終了コードは 1 です．基準が無いなどコマンド全体のエラーは，標準エラーに `rs-tickets.error/v1` で出ます．
 
 ## スプリント velocity
 

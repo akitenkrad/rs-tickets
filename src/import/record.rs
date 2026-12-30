@@ -184,6 +184,8 @@ pub struct ImportedIssue {
     pub parent: Option<String>,
     #[serde(rename = "ref")]
     pub reference: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_points: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize)]

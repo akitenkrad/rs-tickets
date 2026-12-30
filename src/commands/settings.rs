@@ -27,7 +27,14 @@ enum Kind {
 }
 
 /// The settings `config` reads and writes: (section, key, kind, only in a ledger, shared file).
-const SETTINGS: [(&str, &str, Kind, bool, bool); 10] = [
+const SUGGEST_SETTINGS: [(&str, Kind); 4] = [
+    ("model", Kind::Text),
+    ("guide_file", Kind::Text),
+    ("guide_heading", Kind::Text),
+    ("timeout_seconds", Kind::Count),
+];
+
+const SETTINGS: [(&str, &str, Kind, bool, bool); 11] = [
     ("snapshot", "path", Kind::Text, false, false),
     ("sync", "auto", Kind::Bool, true, false),
     ("sync", "tui_fetch_minutes", Kind::Count, true, false),
@@ -38,6 +45,7 @@ const SETTINGS: [(&str, &str, Kind, bool, bool); 10] = [
     ("create", "default_start", Kind::CreateStart, false, true),
     ("create", "default_due", Kind::CreateDue, false, true),
     ("transition", "set_start_date", Kind::Bool, false, true),
+    ("points", "sum_children", Kind::Bool, false, true),
 ];
 
 struct Setting<'a> {
@@ -46,7 +54,7 @@ struct Setting<'a> {
     name: &'a str,
     kind: Kind,
     shared: bool,
-    /// Whether the ledger's file may override the shared one (`create.*` and `transition.*`).
+    /// Whether the ledger's file may override the shared one (`create.*`, `transition.*`, and `points.sum_children`).
     layered: bool,
 }
 
@@ -94,7 +102,7 @@ pub fn config(database: &Path, command: &ConfigCommand, json: bool, lang: Lang) 
         std::fs::write(&target_file, document.to_string())?;
     }
     let (file, document, force_null) = if change.is_none() && setting.layered && !ledger_target {
-        let (file, force_null) = effective_layered_file(database, &setting)?;
+        let (file, force_null) = effective_layered_file(database, &setting, lang)?;
         let document = read(&file)?;
         (file, document, force_null)
     } else {
@@ -112,6 +120,16 @@ pub fn config(database: &Path, command: &ConfigCommand, json: bool, lang: Lang) 
             toml_edit::Value::Integer(number) => Value::from(*number.value()),
             other => Value::from(other.to_string().trim()),
         });
+    let value = if force_null && setting.section == "points" {
+        match (setting.nested, setting.name) {
+            (Some("suggest"), "model") => Value::from(config::POINT_SUGGEST_MODEL),
+            (Some("suggest"), "timeout_seconds") => Value::from(config::POINT_SUGGEST_TIMEOUT),
+            (None, "sum_children") => Value::Bool(false),
+            _ => value,
+        }
+    } else {
+        value
+    };
     if json {
         return output::json_line(&ConfigValue {
             schema: "rs-tickets.config/v1",
@@ -134,7 +152,7 @@ pub fn config(database: &Path, command: &ConfigCommand, json: bool, lang: Lang) 
 fn setting<'a>(database: &Path, key: &'a str, ledger_target: bool) -> AppResult<Setting<'a>> {
     if ledger_target && ledger::root_of_database(database).is_none() {
         return Err(AppError::Invalid(format!(
-            "--ledger can only be used with create.* and transition.* for a ledger database; {} is a single file",
+            "--ledger can only be used with create.*, transition.*, points.sum_children, and points.suggest.* for a ledger database; {} is a single file",
             database.display()
         )));
     }
@@ -151,12 +169,25 @@ fn setting<'a>(database: &Path, key: &'a str, ledger_target: bool) -> AppResult<
             layered: true,
         });
     }
+    if let Some(name) = key.strip_prefix("points.suggest.")
+        && let Some(&(_, kind)) = SUGGEST_SETTINGS.iter().find(|(field, _)| *field == name)
+    {
+        return Ok(Setting {
+            section: "points",
+            nested: Some("suggest"),
+            name,
+            kind,
+            shared: !ledger_target,
+            layered: true,
+        });
+    }
     let known = SETTINGS.iter().find(|(section, name, _, _, _)| format!("{section}.{name}") == key);
     let Some(&(section, name, kind, ledger_only, shared)) = known else {
         let names = SETTINGS
             .iter()
             .map(|(section, name, _, _, _)| format!("{section}.{name}"))
             .chain(std::iter::once("create.templates.<TYPE>".to_owned()))
+            .chain(SUGGEST_SETTINGS.iter().map(|(name, _)| format!("points.suggest.{name}")))
             .collect::<Vec<_>>()
             .join(", ");
         return Err(AppError::Invalid(format!("unknown setting {key}: use one of {names}")));
@@ -167,10 +198,10 @@ fn setting<'a>(database: &Path, key: &'a str, ledger_target: bool) -> AppResult<
             database.display()
         )));
     }
-    let layered = matches!(section, "create" | "transition");
+    let layered = matches!(section, "create" | "transition" | "points");
     if ledger_target && (!layered || ledger::root_of_database(database).is_none()) {
         return Err(AppError::Invalid(format!(
-            "--ledger can only be used with create.* and transition.* for a ledger database; {} is not an eligible target for {key}",
+            "--ledger can only be used with create.*, transition.*, points.sum_children, and points.suggest.* for a ledger database; {} is not an eligible target for {key}",
             database.display()
         )));
     }
@@ -184,8 +215,16 @@ fn setting<'a>(database: &Path, key: &'a str, ledger_target: bool) -> AppResult<
     })
 }
 
-fn effective_layered_file(database: &Path, setting: &Setting<'_>) -> AppResult<(PathBuf, bool)> {
+fn effective_layered_file(database: &Path, setting: &Setting<'_>, lang: Lang) -> AppResult<(PathBuf, bool)> {
+    if setting.nested == Some("suggest") {
+        let documents = config::point_suggest_documents(database)?;
+        return match config::point_suggest_item(&documents, setting.name, lang)? {
+            Some((path, _)) => Ok((path.to_owned(), false)),
+            None => Ok((config::shared_path(database)?, true)),
+        };
+    }
     let source = match setting.kind {
+        Kind::Bool if setting.section == "points" => config::points_sum_children(database).1,
         Kind::Bool => config::transition_set_start_date(database).1,
         Kind::CreateStart => config::load(database)?.create.start_source(),
         Kind::CreateDue => config::load(database)?.create.due_source(),
@@ -254,7 +293,7 @@ fn existing_name<'a>(table: &'a toml_edit::Table, name: &str) -> Option<&'a str>
     table.iter().map(|(name, _)| name).find(|candidate| candidate.eq_ignore_ascii_case(name))
 }
 
-fn read(file: &Path) -> AppResult<toml_edit::DocumentMut> {
+pub(super) fn read(file: &Path) -> AppResult<toml_edit::DocumentMut> {
     match std::fs::read_to_string(file) {
         Ok(text) => text
             .parse()

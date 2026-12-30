@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use crate::cli::{Command, RecurCommand, SprintCommand};
+use crate::cli::{Command, PointRulesCommand, PointsCommand, RecurCommand, SprintCommand};
 use crate::error::{AppError, AppResult};
 use crate::i18n::{self, Lang};
 use crate::output;
@@ -44,6 +44,14 @@ pub fn take_ledger_names(command: &mut Command) -> AppResult<Option<String>> {
                 keys.extend(issues.iter_mut());
             }
         }
+        Command::Points(arguments) => match &mut arguments.command {
+            PointsCommand::Rules {
+                command: Some(PointRulesCommand::Add { parent, .. }),
+            } => keys.extend(parent.as_mut()),
+            PointsCommand::Recalc { keys: parents, .. } => keys.extend(parents.iter_mut()),
+            PointsCommand::Suggest(args) => keys.extend(args.keys.iter_mut()),
+            _ => {}
+        },
         Command::Recur(arguments) => match &mut arguments.command {
             RecurCommand::Add(arguments) => keys.extend(arguments.parent.as_mut()),
             RecurCommand::Edit(arguments) => keys.extend(arguments.parent.as_mut()),

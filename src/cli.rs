@@ -52,7 +52,7 @@ const HELP_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("Find and report", &["tui", "list", "pick", "view", "stats", "render", "log"]),
-    ("Planning", &["sprint", "recur"]),
+    ("Planning", &["sprint", "recur", "points"]),
     ("Obsidian notes", &["notes", "open"]),
     ("Project setup", &["project", "status", "priority", "workflow"]),
     ("Data", &["import", "export", "restore", "backup", "snapshot", "doctor"]),
@@ -116,6 +116,8 @@ pub enum Command {
     },
     /// Edit an issue.
     Edit(EditArgs),
+    /// Manage story point rules and recalculate parent totals.
+    Points(PointsArgs),
     /// List transitions available for an issue.
     Transitions { key: String },
     /// Move an issue to another status.
@@ -179,18 +181,18 @@ pub enum Command {
     Store(StoreArgs),
     /// Synchronize a ledger through git, or check or rebuild its database from its operation log.
     Sync(SyncArgs),
-    /// Read or change configuration, including create defaults, templates, and transition behavior.
+    /// Read or change configuration, including create defaults, transition behavior, and points.
     ///
-    /// create.* and transition.* resolve each value in this order: this ledger, shared, built-in default.
+    /// create.*, transition.*, points.sum_children, and points.suggest.* resolve each value in this order: this ledger, shared, built-in default.
     #[command(
-        long_about = "Read or change configuration. Create keys are create.default_start (today | +Nd | none), create.default_due (+Nd | none), and create.templates.<TYPE> (Markdown). transition.set_start_date (true | false, default false) sets Start to today when an issue moves to an in-progress status. Each create and transition value resolves independently in this order: this ledger, shared, built-in default. Use --ledger on get/set/unset to target this ledger's local/config.toml; without it, set and unset target the shared config.toml."
+        long_about = "Read or change configuration. Create keys are create.default_start (today | +Nd | none), create.default_due (+Nd | none), and create.templates.<TYPE> (Markdown). transition.set_start_date (true | false, default false) sets Start to today when an issue moves to an in-progress status. points.sum_children (true | false, default false) maintains direct child point totals. The scalar points.suggest.* keys are model, guide_file, guide_heading, and timeout_seconds. Each of these values resolves independently in this order: this ledger, shared, built-in default. Use --ledger on get/set/unset to target this ledger's local/config.toml; without it, set and unset target the shared config.toml."
     )]
     Config(ConfigArgs),
 }
 
 #[derive(Debug, Args)]
 #[command(
-    long_about = "Read or change configuration. Create keys are create.default_start (today | +Nd | none), create.default_due (+Nd | none), and create.templates.<TYPE> (Markdown). transition.set_start_date (true | false, default false) sets Start to today when an issue moves to an in-progress status. Each create and transition value resolves independently in this order: this ledger, shared, built-in default. Use --ledger on get/set/unset to target this ledger's local/config.toml; without it, set and unset target the shared config.toml."
+    long_about = "Read or change configuration. Create keys are create.default_start (today | +Nd | none), create.default_due (+Nd | none), and create.templates.<TYPE> (Markdown). transition.set_start_date (true | false, default false) sets Start to today when an issue moves to an in-progress status. points.sum_children (true | false, default false) maintains direct child point totals. The scalar points.suggest.* keys are model, guide_file, guide_heading, and timeout_seconds. Each of these values resolves independently in this order: this ledger, shared, built-in default. Use --ledger on get/set/unset to target this ledger's local/config.toml; without it, set and unset target the shared config.toml."
 )]
 pub struct ConfigArgs {
     #[command(subcommand)]
@@ -199,20 +201,20 @@ pub struct ConfigArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
-    /// Print a documented snapshot.*, sync.*, tui.*, create.*, or transition.* setting and its source file.
+    /// Print a documented snapshot.*, sync.*, tui.*, create.*, transition.*, points.sum_children, or points.suggest.* setting and its source file.
     Get {
-        /// Read the raw create.* or transition.* value in this ledger's local/config.toml.
+        /// Read the raw create.*, transition.*, points.sum_children, or points.suggest.* value in this ledger's local/config.toml.
         #[arg(long)]
         ledger: bool,
         key: String,
     },
     /// Change a setting. create.default_start accepts today, +Nd, or none; default_due accepts +Nd or none;
-    /// transition.set_start_date accepts true or false.
+    /// transition.set_start_date and points.sum_children accept true or false.
     #[command(
-        long_about = "Set KEY to VALUE. Create keys are create.default_start (today | +Nd | none), create.default_due (+Nd | none), and create.templates.<TYPE> (Markdown). transition.set_start_date (true | false, default false) sets Start to today when an issue moves to an in-progress status. Create and transition values resolve per item in this order: this ledger, shared, built-in default. The shared config is written by default; --ledger writes this ledger's local/config.toml."
+        long_about = "Set KEY to VALUE. Create keys are create.default_start (today | +Nd | none), create.default_due (+Nd | none), and create.templates.<TYPE> (Markdown). transition.set_start_date (true | false, default false) sets Start to today when an issue moves to an in-progress status. points.sum_children (true | false, default false) maintains direct child point totals. The scalar points.suggest.* keys are model, guide_file, guide_heading, and timeout_seconds. These values resolve per item in this order: this ledger, shared, built-in default. The shared config is written by default; --ledger writes this ledger's local/config.toml."
     )]
     Set {
-        /// Write create.* or transition.* to this ledger's local/config.toml instead of the shared config.toml.
+        /// Write create.*, transition.*, points.sum_children, or points.suggest.* to this ledger's local/config.toml instead of the shared config.toml.
         #[arg(long)]
         ledger: bool,
         key: String,
@@ -220,11 +222,70 @@ pub enum ConfigCommand {
     },
     /// Remove a setting, so that its default applies.
     Unset {
-        /// Remove create.* or transition.* from this ledger's local/config.toml, revealing the shared value.
+        /// Remove create.*, transition.*, points.sum_children, or points.suggest.* from this ledger's local/config.toml, revealing the shared value.
         #[arg(long)]
         ledger: bool,
         key: String,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct PointsArgs {
+    #[command(subcommand)]
+    pub command: PointsCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PointsCommand {
+    /// List or change the story point rules in this ledger's configuration.
+    Rules {
+        #[command(subcommand)]
+        command: Option<PointRulesCommand>,
+    },
+    /// Propose story points and write the estimates you approve.
+    #[command(long_about = crate::i18n::POINT_SUGGEST_CLI_HELP)]
+    Suggest(SuggestPointsArgs),
+    /// List hierarchy-0 parents whose points differ from their direct children's total.
+    Recalc {
+        keys: Vec<String>,
+        #[arg(long)]
+        project: Option<String>,
+        /// Write the recalculated totals.
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct SuggestPointsArgs {
+    pub keys: Vec<String>,
+    #[arg(long)]
+    pub project: Option<String>,
+    #[arg(long)]
+    pub limit: Option<usize>,
+    /// Use child totals and rules only.
+    #[arg(long)]
+    pub no_estimate: bool,
+    /// Apply suggestions to issues without points without prompting.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PointRulesCommand {
+    /// Append a rule. Supply at least one condition.
+    Add {
+        #[arg(long)]
+        parent: Option<String>,
+        #[arg(long = "type")]
+        issue_type: Option<String>,
+        #[arg(long)]
+        summary: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        points: f64,
+    },
+    /// Remove a rule by its one-based number.
+    Remove { number: usize },
 }
 
 #[derive(Debug, Args)]

@@ -29,7 +29,7 @@ When the program opens a database with an older schema, it first writes a copy t
 
 ## config.toml
 
-For a single file, the configuration file is `config.toml` in the same directory as the database. With `--db ./work/tickets.db`, it is `./work/config.toml`. A ledger splits its configuration into two files; see [Configuration of a ledger](#configuration-of-a-ledger). A missing file means every setting has its default. An invalid file, or a value of the wrong type, makes every command that reads it fail with an `invalid` error that names the key. Unknown string values for the two `create.default_*` keys are the exception: the TUI reports the bad value and falls back to the next configuration layer, or the built-in default. The booleans under `[sync]` and `transition.set_start_date` are another: a value that is not a boolean counts as not set.
+For a single file, the configuration file is `config.toml` in the same directory as the database. With `--db ./work/tickets.db`, it is `./work/config.toml`. A ledger splits its configuration into two files; see [Configuration of a ledger](#configuration-of-a-ledger). A missing file means every setting has its default. An invalid file, or a value of the wrong type, makes every command that reads it fail with an `invalid` error that names the key. Unknown string values for the two `create.default_*` keys are the exception: the TUI reports the bad value and falls back to the next configuration layer, or the built-in default. The booleans under `[sync]`, `transition.set_start_date`, and `points.sum_children` treat values of other types as unset.
 
 All keys are optional:
 
@@ -94,8 +94,8 @@ In a [ledger](sync.md), settings that belong to the ledger on this machine and s
 
 | File | Shared through git | Holds |
 |---|:---:|---|
-| `<data directory>/config.toml` | no | `[tui]`, shared `[create]` and `[transition]`, `[render]`, `[obsidian]` |
-| `<ledger>/local/config.toml` | no | `[snapshot]`, `[backup]`, `[sync]`, and optional `[create]` and `[transition]` overrides for this ledger |
+| `<data directory>/config.toml` | no | `[tui]`, shared `[create]`, `[transition]`, `points.sum_children` and `[points.suggest]`, `[render]`, `[obsidian]` |
+| `<ledger>/local/config.toml` | no | `[snapshot]`, `[backup]`, `[sync]`, `[points]`, and optional `[create]` and `[transition]` overrides for this ledger |
 | `<data directory>/stores.toml` | no | the registered ledgers and the default (see [Managing ledgers](sync.md#managing-ledgers)) |
 | `<ledger>/ledger.toml` | yes | the ledger's id, name, and format version; written by `store init` |
 
@@ -120,7 +120,7 @@ They are described in [Synchronization](sync.md#settings).
 rs-tickets config get <KEY>
 rs-tickets config set <KEY> <VALUE>
 rs-tickets config unset <KEY>
-rs-tickets config set --ledger <CREATE-OR-TRANSITION-KEY> <VALUE>
+rs-tickets config set --ledger <LAYERED-KEY> <VALUE>
 ```
 
 | Key | Value | Where it is written |
@@ -135,9 +135,12 @@ rs-tickets config set --ledger <CREATE-OR-TRANSITION-KEY> <VALUE>
 | `create.default_start` | `today`, `+Nd`, or `none` | shared by default; the ledger's `local/config.toml` with `--ledger` |
 | `create.default_due` | `+Nd` or `none` | shared by default; the ledger's `local/config.toml` with `--ledger` |
 | `create.templates.<TYPE>` | Markdown text, including an empty string | shared by default; the ledger's `local/config.toml` with `--ledger` |
-| `transition.set_start_date` | `true` or `false` | shared by default; the ledger's `local/config.toml` with `--ledger` |
+| `transition.set_start_date` | `true` or `false` | shared by default, or the ledger's `local/config.toml` with `--ledger` |
+| `points.sum_children` | `true` or `false` | shared by default, or the ledger's `local/config.toml` with `--ledger` |
+| `points.suggest.model`, `guide_file`, `guide_heading` | model name, Markdown path, heading prefix | shared by default, or ledger with `--ledger` |
+| `points.suggest.timeout_seconds` | non-negative integer | shared by default, or ledger with `--ledger` |
 
-Every command prints the key, its value, and the file, for example `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`. For `create.*` and `transition.*`, `get` without `--ledger` returns the effective configured value and the file that supplied it; when neither layer contains the key, it remains `(not set)` (`null` in JSON, `rs-tickets.config/v1`) even though a built-in default applies. `set` and `unset` without `--ledger` change the shared layer. `--ledger` is valid only for `create.*` and `transition.*` on a ledger and targets its `local/config.toml`; it is an error for a single file or another key. Thus `config unset --ledger create.default_due` reveals the shared value, while `config set --ledger create.templates.TASK ""` deliberately masks a shared template. Other keys, such as `tui.editor`, `tui.keys.*`, or `backup.mirrors`, are edited in the file itself; individual `tui.keys.*` overrides are not supported by this command. A `sync.*` key on a single file is an error. The ledger is chosen as for any other command, so `rs-tickets --store work config set sync.auto false` changes the ledger `work`.
+Every command prints the key, its value, and the file, for example `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`. For `create.*` and `transition.*`, `get` without `--ledger` returns the effective configured value and the file that supplied it; when neither layer contains the key, it remains `(not set)` (`null` in JSON, `rs-tickets.config/v1`) even though a built-in default applies. `set` and `unset` without `--ledger` change the shared layer. `--ledger` is valid for `create.*`, `transition.*`, `points.sum_children`, and the scalar `points.suggest.*` keys on a ledger and targets its `local/config.toml`; it is an error for a single file or another key. Thus `config unset --ledger create.default_due` reveals the shared value, while `config set --ledger create.templates.TASK ""` deliberately masks a shared template. Other keys, such as `tui.editor`, `tui.keys.*`, or `backup.mirrors`, are edited in the file itself; individual `tui.keys.*` overrides are not supported by this command. A `sync.*` key on a single file is an error. The ledger is chosen as for any other command, so `rs-tickets --store work config set sync.auto false` changes the ledger `work`.
 
 ### tui
 
@@ -175,6 +178,49 @@ The setting applies to `rs-tickets transition` and to every status change in the
 rs-tickets config set transition.set_start_date true
 rs-tickets --store work config set --ledger transition.set_start_date false
 ```
+
+### points
+
+Put rules in the ledger's `local/config.toml`, or in the `config.toml` beside a single-file database.
+
+```toml
+[points]
+sum_children = true
+
+[[points.rules]]
+parent = "PROJ-12"
+type = "SUBTASK"
+summary = "Weekly"
+points = 8
+```
+
+Supply at least one of `parent`, `type`, and `summary`. The first rule that meets every supplied condition wins. `parent` matches a direct parent's key or an old key that resolves to it. `type` accepts a type name or alias, and `summary` is a literal substring. Both are case-insensitive. `points` must be a finite non-negative number. Invalid rules are skipped and `rs-tickets points rules` shows why. Rules are read exclusively from the ledger-local file.
+
+Rules fill empty Point values before checking required fields. They apply to CLI and TUI creation, duplication of unestimated issues, file and inbox imports, and recurring occurrences whose definition leaves Point empty. Jira imports, genesis, archive restore, and operation-log replay use the values from their input.
+
+`points.sum_children` is a boolean that resolves from the ledger, the shared file, and then the default `false`. Read the effective value with `config get points.sum_children`. Use `config set --ledger points.sum_children true` to enable it in one ledger.
+
+When enabled, creating or reparenting a child or editing its Point can update a hierarchy-0 parent. The total counts all unarchived direct children, including completed ones. A parent's Point is updated when it is empty or equals the previous total, within floating-point tolerance. A different parent value is preserved, and a total with no estimated children leaves the parent alone. Hierarchy-1 issues such as EPIC and THEME are outside this calculation. Archive and restore leave totals alone. Each parent update shares the child's operation group and appears in the parent's history and version.
+
+### Point suggestions
+
+`[points.suggest]` resolves each field from the ledger, then the shared file, then the built-in default. **Issue titles and descriptions, parent and sibling titles, and child titles are sent through the configured external command (Claude Code by default), which can send them to an external service.** This happens only when explicitly running `points suggest` or `:points suggest` and only for issues that need an external estimate. The prompt includes the guide and open siblings' example points as context. Comments are excluded. Use CLI `--no-estimate` to use child totals and local rules alone.
+
+```toml
+[points.suggest]
+model = "sonnet"
+guide_file = "~/estimation.md"
+guide_heading = "Point estimates"
+scale = [1, 2, 3, 5, 8, 13]
+timeout_seconds = 180
+# command = ["/path/to/estimator", "--json"]
+```
+
+- `command` is an optional program and argument array. The program starts directly, in an empty temporary directory, and receives the prompt on stdin and returns JSON on stdout. If you set it, its arguments are used as supplied and `model` is ignored. Otherwise, the built-in command uses `claude -p --model sonnet` with tools, session persistence, MCP discovery, and setting sources disabled, and requests schema-constrained JSON.
+- `guide_file` is Markdown. A leading `~` expands to the user's home directory. Without a file, the built-in guide uses relative estimates and treats 8 as about six hours. `guide_heading` optionally selects the first heading that starts with the given text, through the next heading of the same or higher level. Headings inside code blocks are ignored. Unreadable guides and missing headings produce errors.
+- `scale` lists allowed finite, non-negative estimates. A response outside the scale is undecided. `timeout_seconds` caps each call. Batches contain at most 15 issues, with up to three calls in parallel.
+
+Use `config get/set/unset` for `points.suggest.model`, `points.suggest.guide_file`, `points.suggest.guide_heading`, and `points.suggest.timeout_seconds`. The default model and timeout appear in `config get`. Unset guide fields appear as `null` in JSON. Edit `command` and `scale` in TOML.
 
 ### Editor
 

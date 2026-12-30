@@ -1021,7 +1021,8 @@ pub fn tui_create_help_notes(lang: Lang) -> &'static [&'static str] {
             "Changing Type swaps an untouched template but keeps edited text.",
             "Press e or Space on Description to edit it in the external editor.",
             "Tab moves forward and Shift+Tab moves backward through every field.",
-            "These defaults apply only to TUI create, not the rs-tickets create CLI.",
+            "Date and description defaults are for the TUI create dialog.",
+            "An empty Points field previews and uses the first matching point rule.",
         ],
         Lang::Ja => &[
             "TUI の起票は，設定された日付と選択した種別のテンプレートで始まります．",
@@ -1030,7 +1031,8 @@ pub fn tui_create_help_notes(lang: Lang) -> &'static [&'static str] {
             "種別変更は未編集のテンプレートを差し替え，編集済み本文は保ちます．",
             "Description で e または Space を押すと外部エディタで編集します．",
             "Tab で次へ，Shift+Tab で前へ移動し，全項目を一周します．",
-            "この設定は TUI の起票だけに適用し，CLI の create には適用しません．",
+            "日付と本文の既定値は TUI の作成画面で使います．",
+            "ポイントが空欄なら，最初に合う規則の値を表示して使います．",
         ],
     }
 }
@@ -1095,6 +1097,7 @@ pub fn tui_command_description(lang: Lang, name: &str) -> &'static str {
         (Lang::En, "dates") => "Open the dates dialog",
         (Lang::En, "prop") => "Open issue properties",
         (Lang::En, "points") => "Change or clear story points",
+        (Lang::En, "points suggest") => "Review point suggestions for the selected issues or the project (all)",
         (Lang::En, "edit") => "Edit the description",
         (Lang::En, "comment") => "Add a comment",
         (Lang::En, "sprint add") => "Move issues to a sprint",
@@ -1128,6 +1131,7 @@ pub fn tui_command_description(lang: Lang, name: &str) -> &'static str {
         (Lang::Ja, "dates") => "日付画面を開く",
         (Lang::Ja, "prop") => "課題の属性画面を開く",
         (Lang::Ja, "points") => "ポイントを変更または解除",
+        (Lang::Ja, "points suggest") => "選択した課題の Point の案を確認（all はプロジェクト全体）",
         (Lang::Ja, "edit") => "説明を編集",
         (Lang::Ja, "comment") => "コメントを追加",
         (Lang::Ja, "sprint add") => "課題をスプリントへ移す",
@@ -1819,7 +1823,13 @@ pub fn import_problem(lang: Lang, problem: &crate::import::record::ImportProblem
 }
 
 pub fn import_file_completed(lang: Lang, created: &[crate::import::record::ImportedIssue], dry_run: bool) -> String {
-    let mut lines = created.iter().map(|issue| issue.key.clone()).collect::<Vec<_>>();
+    let mut lines = Vec::new();
+    for issue in created {
+        lines.push(issue.key.clone());
+        if dry_run && let Some(points) = issue.rule_points {
+            lines.push(point_rule_applied(lang, &issue.key, points, true));
+        }
+    }
     lines.push(match (lang, dry_run) {
         (Lang::En, false) => format!("Created {} issue(s)", created.len()),
         (Lang::En, true) => format!("Would create {} issue(s)", created.len()),
@@ -1844,6 +1854,11 @@ pub fn import_inbox_completed(lang: Lang, report: &crate::import::record::Import
         lines.push(format!("{path}: {status}"));
         for created in &file.created {
             lines.push(format!("  {}", created.key));
+            if report.dry_run
+                && let Some(points) = created.rule_points
+            {
+                lines.push(format!("  {}", point_rule_applied(lang, &created.key, points, true)));
+            }
         }
         for problem in &file.problems {
             lines.push(format!("  {}", import_problem(lang, problem)));
@@ -2375,5 +2390,426 @@ pub fn all_stores_total(lang: Lang) -> &'static str {
     match lang {
         Lang::En => "total",
         Lang::Ja => "合計",
+    }
+}
+
+pub(crate) fn point_rule_problem(lang: Lang, problem: crate::store::points::RuleProblem) -> &'static str {
+    use crate::store::points::RuleProblem;
+    match (lang, problem) {
+        (Lang::En, RuleProblem::List) => "points.rules must be an array of tables",
+        (Lang::Ja, RuleProblem::List) => "points.rules はテーブルの配列で指定してください",
+        (Lang::En, RuleProblem::Table) => "each point rule must be a table",
+        (Lang::Ja, RuleProblem::Table) => "Point の規則はテーブルで指定してください",
+        (Lang::En, RuleProblem::Text("parent")) => "parent must be a string",
+        (Lang::Ja, RuleProblem::Text("parent")) => "parent は文字列で指定してください",
+        (Lang::En, RuleProblem::Text("type")) => "type must be a string",
+        (Lang::Ja, RuleProblem::Text("type")) => "type は文字列で指定してください",
+        (Lang::En, RuleProblem::Text(_)) => "summary must be a string",
+        (Lang::Ja, RuleProblem::Text(_)) => "summary は文字列で指定してください",
+        (Lang::En, RuleProblem::MissingPoints) => "points is required",
+        (Lang::Ja, RuleProblem::MissingPoints) => "points が必要です",
+        (Lang::En, RuleProblem::InvalidPoints) => "points must be a finite non-negative number",
+        (Lang::Ja, RuleProblem::InvalidPoints) => "points は 0 以上の有限な数で指定してください",
+        (Lang::En, RuleProblem::NoConditions) => "at least one of parent, type, and summary is required",
+        (Lang::Ja, RuleProblem::NoConditions) => "parent，type，summary のうち少なくとも 1 つが必要です",
+    }
+}
+
+pub(crate) fn point_rule_unknown_type(lang: Lang, name: &str) -> String {
+    match lang {
+        Lang::En => format!("Unknown issue type {name} for this point rule"),
+        Lang::Ja => format!("Point の規則で指定された種類 {name} が見つかりません"),
+    }
+}
+
+pub(crate) fn point_rule_unknown_number(lang: Lang, number: usize) -> String {
+    match lang {
+        Lang::En => format!("No point rule with number {number}"),
+        Lang::Ja => format!("{number} 番の Point の規則が見つかりません"),
+    }
+}
+
+pub(crate) fn points_section_invalid(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "points must be a table",
+        Lang::Ja => "points はテーブルで指定してください",
+    }
+}
+
+pub(crate) fn point_rule_changed(lang: Lang, number: usize, added: bool) -> String {
+    match (lang, added) {
+        (Lang::En, true) => format!("Added point rule {number}"),
+        (Lang::En, false) => format!("Removed point rule {number}"),
+        (Lang::Ja, true) => format!("{number} 番に Point の規則を追加しました"),
+        (Lang::Ja, false) => format!("{number} 番の Point の規則を削除しました"),
+    }
+}
+
+pub(crate) fn point_rules_empty(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "No point rules",
+        Lang::Ja => "Point の規則はありません",
+    }
+}
+
+fn shown_points(value: Option<f64>) -> String {
+    value.map_or_else(|| "—".to_owned(), crate::text::format_points)
+}
+
+pub(crate) fn point_rule_row(lang: Lang, number: usize, conditions: &str, points: Option<f64>, reason: Option<&str>) -> String {
+    let value = shown_points(points);
+    let suffix = match (lang, reason) {
+        (_, None) => String::new(),
+        (Lang::En, Some(reason)) => format!("  (invalid: {reason})"),
+        (Lang::Ja, Some(reason)) => format!("  （無効: {reason}）"),
+    };
+    format!("{number}  {conditions}  Point {value}{suffix}")
+}
+
+pub(crate) fn point_rule_applied(lang: Lang, key: &str, value: f64, dry_run: bool) -> String {
+    let value = crate::text::format_points(value);
+    match (lang, dry_run) {
+        (Lang::En, false) => format!("{key}: Set Point to {value} by rule"),
+        (Lang::En, true) => format!("{key}: Would set Point to {value} by rule"),
+        (Lang::Ja, false) => format!("{key} は規則で Point を {value} にした"),
+        (Lang::Ja, true) => format!("{key} は規則で Point を {value} にする予定"),
+    }
+}
+
+pub(crate) fn point_rule_preview(lang: Lang, value: f64) -> String {
+    let value = crate::text::format_points(value);
+    match lang {
+        Lang::En => format!("{value} by rule"),
+        Lang::Ja => format!("規則で {value}"),
+    }
+}
+
+pub(crate) fn invalid_create_points(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Point must be a finite number",
+        Lang::Ja => "Point は有限な数で入力してください",
+    }
+}
+
+pub(crate) fn points_recalc_empty(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "No parent point totals to update",
+        Lang::Ja => "更新対象の親の Point はありません",
+    }
+}
+
+pub(crate) fn points_recalc_row(lang: Lang, change: &crate::store::points::PointChange, applied: bool) -> String {
+    let old = shown_points(change.old);
+    let new = crate::text::format_points(change.total);
+    let key = &change.key;
+    match (lang, applied) {
+        (_, false) => format!("{key}  {old} → {new}"),
+        (Lang::En, true) => format!("Updated parent {key} Point: {old} → {new}"),
+        (Lang::Ja, true) => format!("親 {key} の Point を {old} → {new} にした"),
+    }
+}
+
+pub(crate) fn point_notice(lang: Lang, notice: &crate::store::points::PointNotice) -> String {
+    use crate::store::points::PointNotice;
+    match notice {
+        PointNotice::Rule { key, points } => point_rule_applied(lang, key, *points, false),
+        PointNotice::Parent(change) => points_recalc_row(lang, change, true),
+    }
+}
+
+pub(crate) fn tui_parent_points_updated(lang: Lang, count: usize) -> String {
+    match lang {
+        Lang::En => format!("Updated Point on {count} parents"),
+        Lang::Ja => format!("{count} 件の親の Point を更新しました"),
+    }
+}
+
+pub(crate) fn point_suggest_config(lang: Lang, path: &std::path::Path, key: &str) -> String {
+    let file = path.display();
+    let key = if key.starts_with("points") {
+        key.to_owned()
+    } else {
+        format!("points.suggest.{key}")
+    };
+    match lang {
+        Lang::En => format!("Invalid setting {key} in {file}"),
+        Lang::Ja => format!("{file} の設定 {key} が不正です"),
+    }
+}
+
+pub(crate) fn point_suggest_hierarchy(lang: Lang, key: &str) -> String {
+    match lang {
+        Lang::En => format!("{key} is above hierarchy 0"),
+        Lang::Ja => format!("{key} は階層 1 以上のため見積もりの対象外です"),
+    }
+}
+
+pub(crate) fn point_suggest_children(lang: Lang, has_points: bool) -> &'static str {
+    match (lang, has_points) {
+        (Lang::En, true) => "Total of direct child points",
+        (Lang::En, false) => "No child has points",
+        (Lang::Ja, true) => "直接の子の Point の合計",
+        (Lang::Ja, false) => "子に Point が無い",
+    }
+}
+
+pub(crate) fn point_suggest_rule(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Matched a point rule",
+        Lang::Ja => "Point の規則に一致",
+    }
+}
+
+pub(crate) fn point_suggest_no_answer(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "No answer",
+        Lang::Ja => "回答なし",
+    }
+}
+
+pub(crate) fn point_suggest_changed(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Skipped because the issue changed",
+        Lang::Ja => "変更されたので飛ばした",
+    }
+}
+
+pub(crate) fn point_suggest_outside_scale(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Value outside the allowed scale.",
+        Lang::Ja => "許可された値の範囲外です．",
+    }
+}
+
+pub(crate) fn point_suggest_invalid_json(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Estimator did not return valid suggestion JSON",
+        Lang::Ja => "見積もりコマンドの出力が有効な提案 JSON ではありません",
+    }
+}
+
+pub(crate) fn point_suggest_reported_error(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Estimator reported a failure (is_error)",
+        Lang::Ja => "見積もりコマンドが失敗を返しました（is_error）",
+    }
+}
+
+pub(crate) fn point_suggest_guide_missing(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "points.suggest.guide_heading requires points.suggest.guide_file",
+        Lang::Ja => "points.suggest.guide_heading に対応する points.suggest.guide_file がありません",
+    }
+}
+
+pub(crate) fn point_suggest_guide_read(lang: Lang, path: &std::path::Path, error: &std::io::Error) -> String {
+    let path = path.display();
+    match lang {
+        Lang::En => format!("Cannot read estimation guide {path} ({error})"),
+        Lang::Ja => format!("見積もりの基準 {path} を読めません（{error}）"),
+    }
+}
+
+pub(crate) fn point_suggest_guide_heading(lang: Lang, path: &std::path::Path, heading: &str) -> String {
+    let path = path.display();
+    match lang {
+        Lang::En => format!("No heading starting with {heading:?} in estimation guide {path}"),
+        Lang::Ja => format!("見積もりの基準 {path} に {heading:?} で始まる見出しがありません"),
+    }
+}
+
+pub(crate) fn point_suggest_process_io(lang: Lang, error: &std::io::Error) -> String {
+    match lang {
+        Lang::En => format!("Estimator I/O failed ({error})"),
+        Lang::Ja => format!("見積もりコマンドの入出力に失敗しました（{error}）"),
+    }
+}
+
+pub(crate) fn point_suggest_start_error(lang: Lang, program: &str, error: &std::io::Error) -> String {
+    match (lang, error.kind()) {
+        (Lang::En, std::io::ErrorKind::NotFound) => format!("Estimator command not found ({program})"),
+        (Lang::Ja, std::io::ErrorKind::NotFound) => format!("見積もりコマンドが見つかりません（{program}）"),
+        (Lang::En, _) => format!("Cannot start estimator command {program} ({error})"),
+        (Lang::Ja, _) => format!("見積もりコマンド {program} を起動できません（{error}）"),
+    }
+}
+
+pub(crate) fn point_suggest_exit(lang: Lang, status: std::process::ExitStatus) -> String {
+    match lang {
+        Lang::En => format!("Estimator exited unsuccessfully ({status})"),
+        Lang::Ja => format!("見積もりコマンドが異常終了しました（{status}）"),
+    }
+}
+
+pub(crate) fn point_suggest_timeout(lang: Lang, seconds: u32) -> String {
+    match lang {
+        Lang::En => format!("Estimator timed out after {seconds} s"),
+        Lang::Ja => format!("見積もりコマンドが {seconds} 秒でタイムアウトしました"),
+    }
+}
+
+pub(crate) fn point_suggest_cancelled(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Estimation cancelled",
+        Lang::Ja => "見積もりを取り消しました",
+    }
+}
+
+pub(crate) const POINT_SUGGEST_CLI_HELP: &str = "Propose story points and write the estimates you approve. Issue titles, descriptions, and parent and sibling titles are sent externally through the configured estimator command (Claude Code by default) only when you run this command with external estimation enabled. Use --no-estimate for child totals and rules only.\n\n課題の題名・説明，親と兄弟の課題の題名は，このコマンドで見積もりを依頼したときだけ，設定した外部コマンド（既定は Claude Code）を通じて外部へ送られます．";
+
+pub(crate) fn point_suggest_values(current: Option<f64>, points: Option<f64>) -> String {
+    let value = |point: Option<f64>| point.map_or_else(|| "–".to_owned(), crate::text::format_points);
+    format!("{} → {}", value(current), value(points))
+}
+
+pub(crate) fn point_suggest_source(
+    lang: Lang,
+    source: crate::store::points::suggest::Source,
+    status: crate::store::points::suggest::Status,
+) -> String {
+    use crate::store::points::suggest::{Source, Status};
+    let source = match (lang, source) {
+        (Lang::En, Source::Children) => "children",
+        (Lang::En, Source::Rule) => "rule",
+        (Lang::En, Source::Estimate) => "estimate",
+        (Lang::Ja, Source::Children) => "子の合計",
+        (Lang::Ja, Source::Rule) => "規則",
+        (Lang::Ja, Source::Estimate) => "見積もり",
+    };
+    let status = match (lang, status) {
+        (Lang::En, Status::Applied) => "applied",
+        (Lang::En, Status::Skipped) => "skipped",
+        (Lang::En, Status::Failed) => "failed",
+        (Lang::Ja, Status::Applied) => "適用",
+        (Lang::Ja, Status::Skipped) => "見送り",
+        (Lang::Ja, Status::Failed) => "失敗",
+        _ => return source.to_owned(),
+    };
+    format!("{source} / {status}")
+}
+
+pub(crate) fn point_suggest_sending(lang: Lang, count: usize) -> String {
+    match lang {
+        Lang::En => format!("Sending {count} issue(s) to the point estimator"),
+        Lang::Ja => format!("{count} 件を Point の見積もりコマンドに送ります"),
+    }
+}
+
+pub(crate) fn point_suggest_existing(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Skipped because the issue already has points",
+        Lang::Ja => "Point があるので飛ばした",
+    }
+}
+
+pub(crate) fn point_suggest_select(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Write rows (e.g. 1,3-5, a = all, Enter = none): ",
+        Lang::Ja => "書き込む番号（例 1,3-5，a = すべて，Enter = 何もしない）: ",
+    }
+}
+
+pub(crate) fn point_suggest_selection_invalid(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Enter row numbers or ranges, or a for all",
+        Lang::Ja => "一覧の番号，範囲，または a を入力してください",
+    }
+}
+
+pub(crate) fn point_suggest_empty(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "No point suggestions",
+        Lang::Ja => "Point の提案はありません",
+    }
+}
+
+pub(crate) fn point_suggest_applied(lang: Lang, applied: usize, skipped: usize) -> String {
+    match lang {
+        Lang::En => format!("Wrote {applied} · skipped {skipped}"),
+        Lang::Ja => format!("{applied} 件を書き込み，{skipped} 件を見送りました"),
+    }
+}
+
+pub(crate) fn tui_point_suggest_running(lang: Lang, count: usize) -> String {
+    match lang {
+        Lang::En => format!("Estimating points for {count} issue(s)"),
+        Lang::Ja => format!("{count} 件を見積もり中"),
+    }
+}
+
+pub(crate) fn tui_point_suggest_busy(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Point estimation is already running",
+        Lang::Ja => "Point の見積もりを実行中です",
+    }
+}
+
+pub(crate) fn tui_point_suggest_ready(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Point suggestions are ready. Open with :points suggest",
+        Lang::Ja => "見積もりが届いた．:points suggest で開く",
+    }
+}
+
+pub(crate) fn tui_point_suggest_other_ledger(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Point suggestions are ready in another ledger",
+        Lang::Ja => "別の台帳の見積もりが届きました",
+    }
+}
+
+pub(crate) fn tui_point_suggest_worker_error(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Point estimator stopped before returning a report",
+        Lang::Ja => "見積もり結果を受け取る前に処理が終了しました",
+    }
+}
+
+pub(crate) fn tui_point_suggest_usage(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "Use :points suggest or :points suggest all",
+        Lang::Ja => ":points suggest または :points suggest all を使ってください",
+    }
+}
+
+pub(crate) struct PointSuggestionLabels {
+    pub title: &'static str,
+    pub key: &'static str,
+    pub values: &'static str,
+    pub summary: &'static str,
+    pub reason: &'static str,
+    pub edit: &'static str,
+    pub edit_hint: &'static str,
+    pub detail_hint: &'static str,
+    pub hint: &'static str,
+    pub failed: &'static str,
+}
+
+pub(crate) fn point_suggestion_labels(lang: Lang) -> PointSuggestionLabels {
+    match lang {
+        Lang::En => PointSuggestionLabels {
+            title: "Point suggestions",
+            key: "Key",
+            values: "Now → Proposal",
+            summary: "Summary",
+            reason: "Reason",
+            edit: "Points",
+            edit_hint: "Enter keep edit  Esc undo edit",
+            detail_hint: "Ctrl+u/d scroll details",
+            hint: "Space mark  a all  e edit  Enter write  Esc close",
+            failed: "Failed",
+        },
+        Lang::Ja => PointSuggestionLabels {
+            title: "Point の提案",
+            key: "キー",
+            values: "今の値 → 案",
+            summary: "題名",
+            reason: "理由",
+            edit: "Point",
+            edit_hint: "Enter 確定  Esc 編集取消",
+            detail_hint: "Ctrl+u/d 詳細をスクロール",
+            hint: "Space 印  a 全件  e 編集  Enter 書込  Esc 閉じる",
+            failed: "失敗",
+        },
     }
 }
