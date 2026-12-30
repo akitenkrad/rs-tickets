@@ -14,11 +14,11 @@ fn periodic_revision_check_reloads_only_after_change_and_preserves_selection_and
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     let epic = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Epic".into(),
                 summary: "Epic".into(),
                 parent: None,
@@ -35,7 +35,7 @@ fn periodic_revision_check_reloads_only_after_change_and_preserves_selection_and
     let task = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "Task".into(),
                 parent: Some(epic.key),
@@ -51,7 +51,7 @@ fn periodic_revision_check_reloads_only_after_change_and_preserves_selection_and
         .unwrap();
     let mut app = App::open_with_editor(
         &db,
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         Lang::En,
         Box::new(NoopEditor),
@@ -68,7 +68,7 @@ fn periodic_revision_check_reloads_only_after_change_and_preserves_selection_and
     cli.transition_issue(&task.key, "Done", Some(task.version), "cli").unwrap();
     assert!(app.refresh_if_due(Instant::now() + Duration::from_secs(3)).unwrap());
     assert_eq!(app.selected_key(), Some(selected.as_str()));
-    assert!(app.is_expanded("MYTASK-1"));
+    assert!(app.is_expanded("TASK-1"));
     assert_eq!(app.selected_status(), Some("Done"));
     assert!(!app.refresh_if_due(Instant::now() + Duration::from_secs(6)).unwrap());
 }

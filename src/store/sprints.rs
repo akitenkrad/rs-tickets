@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params, params_from_iter};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::clock;
@@ -133,12 +133,56 @@ pub struct CreateSprintInput {
     pub goal: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct EditSprintInput {
     pub name: Option<String>,
     pub start: Option<Option<String>>,
     pub end: Option<Option<String>>,
     pub goal: Option<String>,
+}
+
+/// The sprint fields that may be shared between ledgers.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SprintFields {
+    pub name: String,
+    pub start: Option<String>,
+    pub end: Option<String>,
+}
+
+impl SprintFields {
+    pub fn with_defaults(name: Option<String>, start: Option<&str>, end: Option<&str>, default_start: Date) -> AppResult<Self> {
+        let start = start.map(parse_date).transpose()?.unwrap_or(default_start);
+        let end = end.map(parse_date).transpose()?.map_or_else(|| sprint_date_after(start, 6), Ok)?;
+        let name = name.unwrap_or_else(|| format!("Sprint-{}", start.iso_week_date().week()));
+        let fields = Self::dated(name, start, end);
+        fields.validate()?;
+        Ok(fields)
+    }
+
+    pub fn dated(name: String, start: Date, end: Date) -> Self {
+        Self {
+            name,
+            start: Some(start.to_string()),
+            end: Some(end.to_string()),
+        }
+    }
+
+    pub fn validate(&self) -> AppResult<()> {
+        if self.name.trim().is_empty() {
+            return Err(AppError::Invalid("sprint name must not be empty".to_owned()));
+        }
+        validate_date_order(
+            self.start.as_deref().map(parse_date).transpose()?,
+            self.end.as_deref().map(parse_date).transpose()?,
+        )
+    }
+}
+
+pub(super) enum Completion<'a> {
+    Existing(Option<SprintAt>),
+    Next,
+    Planned(EntityUid, &'a SprintFields),
 }
 
 #[derive(Clone, Debug)]
@@ -164,6 +208,11 @@ struct Membership {
 }
 
 impl Store {
+    pub fn default_sprint_start(&self, project: &str, today: Date) -> AppResult<Date> {
+        let project = self.resolve_project_key(project)?;
+        default_sprint_start(&self.connection, &project, today)
+    }
+
     pub fn create_sprint(&mut self, input: CreateSprintInput, actor: &str) -> AppResult<SprintView> {
         let mut input = input;
         input.project = self.resolve_project_key(&input.project)?;
@@ -172,55 +221,39 @@ impl Store {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_project(&transaction, &input.project)?;
 
-        let latest_end = transaction
-            .query_row(
-                "SELECT MAX(end_date) FROM sprints WHERE project_key = ?1 AND state IN ('future', 'active')",
-                [&input.project],
-                |row| row.get::<_, Option<String>>(0),
-            )?
-            .map(|value| parse_date(&value))
-            .transpose()?;
-        let default_start = match latest_end {
-            Some(end) => std::cmp::max(
-                today,
-                crate::time::checked_add_days(end, 1).map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?,
-            ),
-            None => today,
-        };
-        let start = input.start.as_deref().map(parse_date).transpose()?.unwrap_or(default_start);
-        let end = match input.end.as_deref() {
-            Some(value) => parse_date(value)?,
-            None => crate::time::checked_add_days(start, 6).map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?,
-        };
-        validate_date_order(Some(start), Some(end))?;
-        let name = input.name.unwrap_or_else(|| format!("Sprint-{}", start.iso_week_date().week()));
-        if name.trim().is_empty() {
-            return Err(AppError::Invalid("sprint name must not be empty".to_owned()));
-        }
-        let goal = input.goal.unwrap_or_default();
-        let seq = next_sprint_seq(&transaction)?;
-        let project_uid = project_uid(&transaction, &input.project)?;
+        let default_start = default_sprint_start(&transaction, &input.project, today)?;
+        let fields = SprintFields::with_defaults(input.name, input.start.as_deref(), input.end.as_deref(), default_start)?;
         let mut group = OpGroup::new(&transaction, actor, now_value)?;
         let uid = group.new_entity();
-        group.push(
-            uid,
-            Operation::SprintCreate {
-                project: project_uid.to_string(),
-                seq: u64::try_from(seq).map_err(|_| AppError::Internal("negative sprint sequence".to_owned()))?,
-                fields: BTreeMap::from([
-                    ("name".to_owned(), json!(name)),
-                    ("state".to_owned(), json!("future")),
-                    ("start_date".to_owned(), json!(start.to_string())),
-                    ("end_date".to_owned(), json!(end.to_string())),
-                    ("goal".to_owned(), json!(goal)),
-                    ("completed_at".to_owned(), Value::Null),
-                ]),
-                external_id: None,
-            },
-        );
-        let operations = group.finish("sprint_create", format!("sprint create {name}"));
+        push_create_sprint(&transaction, &mut group, uid, &input.project, &fields, &input.goal.unwrap_or_default())?;
+        let operations = group.finish("sprint_create", format!("sprint create {}", fields.name));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
-        self.sprint(seq, false)
+        self.sprint_by_uid(uid)
+    }
+
+    pub(super) fn create_planned_sprint(&mut self, uid: EntityUid, project: &str, fields: &SprintFields, actor: &str) -> AppResult<SprintView> {
+        let now = clock::now()?;
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut group = OpGroup::new(&transaction, actor, now)?;
+        push_create_sprint(&transaction, &mut group, uid, project, fields, "")?;
+        let operations = group.finish("sprint_create", format!("sprint create {}", fields.name));
+        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
+        self.sprint_by_uid(uid)
+    }
+
+    pub(super) fn validate_planned_sprint(&self, uid: EntityUid, project: &str, fields: &SprintFields) -> AppResult<()> {
+        check_create_sprint(&self.connection, uid, project, fields)
+    }
+
+    pub(super) fn group_project_uid(&self, project: &str) -> AppResult<EntityUid> {
+        project_uid(&self.connection, project)
+    }
+
+    pub(super) fn group_project_key(&self, uid: EntityUid) -> AppResult<String> {
+        self.connection
+            .query_row("SELECT key FROM projects WHERE uid = ?1", [uid.to_string()], |row| row.get(0))
+            .optional()?
+            .ok_or_else(|| AppError::NotFound(format!("project {uid}")))
     }
 
     pub fn edit_sprint(&mut self, id: i64, input: EditSprintInput, actor: &str) -> AppResult<SprintView> {
@@ -231,18 +264,7 @@ impl Store {
         let now = clock::now()?;
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old = raw_sprint_at(&transaction, at)?;
-        if old.state == "closed" {
-            return Err(AppError::Workflow("closed sprints cannot be edited".to_owned()));
-        }
-        let name = input.name.unwrap_or_else(|| old.name.clone());
-        if name.trim().is_empty() {
-            return Err(AppError::Invalid("sprint name must not be empty".to_owned()));
-        }
-        let start = input.start.unwrap_or_else(|| old.start.clone());
-        let end = input.end.unwrap_or_else(|| old.end.clone());
-        let parsed_start = start.as_deref().map(parse_date).transpose()?;
-        let parsed_end = end.as_deref().map(parse_date).transpose()?;
-        validate_date_order(parsed_start, parsed_end)?;
+        let SprintFields { name, start, end } = edited_fields(&old, &input)?;
         let goal = input.goal.unwrap_or_else(|| old.goal.clone());
         let changes = [
             ("name", Some(old.name.as_str()), Some(name.as_str())),
@@ -282,25 +304,7 @@ impl Store {
         let today = today_date.to_string();
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sprint = raw_sprint_at(&transaction, at)?;
-        if sprint.state != "future" {
-            return Err(AppError::Workflow("only future sprints can be started".to_owned()));
-        }
-        let active = transaction
-            .query_row(
-                "SELECT seq FROM sprints WHERE project_key = ?1 AND state = 'active' ORDER BY seq LIMIT 1",
-                [&sprint.project],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()?;
-        if let Some(active) = active {
-            return Err(AppError::Workflow(format!(
-                "project {} already has active sprint {active}",
-                sprint.project
-            )));
-        }
-        let effective_start = sprint.start.as_deref().map(parse_date).transpose()?.unwrap_or(today_date);
-        let end = sprint.end.as_deref().map(parse_date).transpose()?;
-        validate_date_order(Some(effective_start), end)?;
+        check_start_sprint(&transaction, &sprint, today_date)?;
         let mut fields = BTreeMap::from([("state".to_owned(), json!("active"))]);
         if sprint.start.is_none() {
             fields.insert("start_date".to_owned(), json!(today));
@@ -312,95 +316,116 @@ impl Store {
         self.sprint_by_row(sprint.id, false)
     }
 
-    /// Completes an active sprint and carries its open issues into a new future sprint, in one
-    /// transaction. The new sprint runs for seven days from the day after the completed sprint's
-    /// end (today when it has none) and is named `Sprint-<ISO week of its start>`.
+    /// Completes an active sprint and carries its open issues into a new future sprint atomically.
     pub fn complete_sprint_into_new(&mut self, id: i64, actor: &str) -> AppResult<(SprintView, SprintView)> {
         self.complete_sprint_into_new_at(SprintAt::Number(id), actor)
     }
 
     pub fn complete_sprint_into_new_at(&mut self, at: SprintAt, actor: &str) -> AppResult<(SprintView, SprintView)> {
-        let now_value = clock::now()?;
-        let today = crate::time::local_date(now_value);
-        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let sprint = raw_sprint_at(&transaction, at)?;
-        if sprint.state != "active" {
-            return Err(AppError::Workflow("only active sprints can be completed".to_owned()));
-        }
-        let (name, start, end) = checked_next_sprint_fields(sprint.end.as_deref().map(parse_date).transpose()?, today)?;
-        let new_seq = next_sprint_seq(&transaction)?;
-        let project_uid = project_uid(&transaction, &sprint.project)?;
-        let mut group = OpGroup::new(&transaction, actor, now_value)?;
-        let new_uid = group.new_entity();
-        group.push(
-            new_uid,
-            Operation::SprintCreate {
-                project: project_uid.to_string(),
-                seq: u64::try_from(new_seq).map_err(|_| AppError::Internal("negative sprint sequence".to_owned()))?,
-                fields: BTreeMap::from([
-                    ("name".to_owned(), json!(name)),
-                    ("state".to_owned(), json!("future")),
-                    ("start_date".to_owned(), json!(start.to_string())),
-                    ("end_date".to_owned(), json!(end.to_string())),
-                    ("goal".to_owned(), json!("")),
-                    ("completed_at".to_owned(), Value::Null),
-                ]),
-                external_id: None,
-            },
-        );
-        push_close_sprint(&transaction, &mut group, &sprint, Some(new_uid), now_value)?;
-        let operations = group.finish("sprint_complete", format!("sprint complete {} → {name}", sprint.name));
-        append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
-        let new_row = self
-            .connection
-            .query_row("SELECT id FROM sprints WHERE uid = ?1", [new_uid.to_string()], |row| row.get::<_, i64>(0))?;
-        Ok((self.sprint_by_row(sprint.id, false)?, self.sprint_by_row(new_row, false)?))
+        let (closed, next) = self.complete_sprint_with(at, Completion::Next, false, actor)?;
+        Ok((closed, next.expect("completing into a new sprint returns that sprint")))
     }
 
     pub fn complete_sprint(&mut self, id: i64, carry_over: &str, actor: &str) -> AppResult<SprintView> {
+        if carry_over == "new" {
+            return Ok(self.complete_sprint_into_new(id, actor)?.0);
+        }
         let carry_over = if carry_over == "backlog" {
             None
         } else {
-            Some(SprintAt::Number(
-                carry_over
-                    .parse::<i64>()
-                    .map_err(|_| AppError::Invalid("carry-over must be a sprint id or backlog".to_owned()))?,
-            ))
+            Some(SprintAt::Number(carry_over.parse::<i64>().map_err(|_| {
+                AppError::Invalid("carry-over must be a sprint id, new, or backlog".to_owned())
+            })?))
         };
         self.complete_sprint_at(SprintAt::Number(id), carry_over, actor)
     }
 
     /// Completes an active sprint; its open issues go to `carry_over`, or to the backlog.
     pub fn complete_sprint_at(&mut self, at: SprintAt, carry_over: Option<SprintAt>, actor: &str) -> AppResult<SprintView> {
+        Ok(self.complete_sprint_with(at, Completion::Existing(carry_over), false, actor)?.0)
+    }
+
+    pub(super) fn complete_sprint_with(
+        &mut self,
+        at: SprintAt,
+        completion: Completion<'_>,
+        allow_future: bool,
+        actor: &str,
+    ) -> AppResult<(SprintView, Option<SprintView>)> {
         let now = clock::now()?;
+        let today = crate::time::local_date(now);
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sprint = raw_sprint_at(&transaction, at)?;
-        if sprint.state != "active" {
-            return Err(AppError::Workflow("only active sprints can be completed".to_owned()));
-        }
-        let target = if let Some(target_at) = carry_over {
-            let target = raw_sprint_at(&transaction, target_at)?;
-            if target.id == sprint.id {
-                return Err(AppError::Workflow("a sprint cannot carry over to itself".to_owned()));
-            }
-            if target.project != sprint.project {
-                return Err(AppError::Workflow("carry-over sprint must belong to the same project".to_owned()));
-            }
-            if target.state != "future" {
-                return Err(AppError::Workflow("carry-over sprint must be future".to_owned()));
-            }
-            Some(target)
-        } else {
-            None
-        };
-        let target_uid = target.as_ref().map(|target| sprint_uid(&transaction, target.id)).transpose()?;
-        let target_name = target.as_ref().map_or("backlog", |value| value.name.as_str());
-        let summary = format!("sprint complete {} → {target_name}", sprint.name);
+        check_complete_sprint(&transaction, &sprint, allow_future, today)?;
         let mut group = OpGroup::new(&transaction, actor, now)?;
+        let (target_uid, target_name, next_uid) = match completion {
+            Completion::Existing(target) => {
+                let target = target.map(|at| carry_over_target(&transaction, &sprint, at)).transpose()?;
+                let uid = target.as_ref().map(|target| sprint_uid(&transaction, target.id)).transpose()?;
+                (uid, target.map_or_else(|| "backlog".to_owned(), |target| target.name), None)
+            }
+            Completion::Next | Completion::Planned(..) => {
+                let (uid, fields) = match completion {
+                    Completion::Next => {
+                        let (name, start, end) = checked_next_sprint_fields(sprint.end.as_deref().map(parse_date).transpose()?, today)?;
+                        (group.new_entity(), SprintFields::dated(name, start, end))
+                    }
+                    Completion::Planned(uid, fields) => (uid, fields.clone()),
+                    Completion::Existing(_) => unreachable!(),
+                };
+                push_create_sprint(&transaction, &mut group, uid, &sprint.project, &fields, "")?;
+                (Some(uid), fields.name, Some(uid))
+            }
+        };
+        if sprint.state == "future" && sprint.start.is_none() {
+            group.push(
+                sprint_uid(&transaction, sprint.id)?,
+                Operation::SprintSet {
+                    fields: BTreeMap::from([("start_date".to_owned(), json!(today.to_string()))]),
+                },
+            );
+        }
         push_close_sprint(&transaction, &mut group, &sprint, target_uid, now)?;
-        let operations = group.finish("sprint_complete", summary);
+        let operations = group.finish("sprint_complete", format!("sprint complete {} → {target_name}", sprint.name));
         append_apply_commit(transaction, self.sink.as_mut(), &operations)?;
-        self.sprint_by_row(sprint.id, false)
+        Ok((
+            self.sprint_by_row(sprint.id, false)?,
+            next_uid.map(|uid| self.sprint_by_uid(uid)).transpose()?,
+        ))
+    }
+
+    pub(super) fn validate_group_start(&self, row: i64, today: Date) -> AppResult<()> {
+        check_start_sprint(&self.connection, &raw_sprint_by_row(&self.connection, row)?, today)
+    }
+
+    pub(super) fn validate_group_edit(&self, row: i64, input: &EditSprintInput) -> AppResult<SprintFields> {
+        edited_fields(&raw_sprint_by_row(&self.connection, row)?, input)
+    }
+
+    pub(super) fn validate_group_complete(&self, row: i64, target: Option<i64>, today: Date) -> AppResult<()> {
+        let sprint = raw_sprint_by_row(&self.connection, row)?;
+        check_complete_sprint(&self.connection, &sprint, true, today)?;
+        if let Some(target) = target {
+            carry_over_target(&self.connection, &sprint, SprintAt::Row(target))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn sprint_uid_at(&self, at: SprintAt) -> AppResult<EntityUid> {
+        sprint_uid(&self.connection, raw_sprint_at(&self.connection, at)?.id)
+    }
+
+    pub(super) fn sprint_by_uid(&self, uid: EntityUid) -> AppResult<SprintView> {
+        let row = self
+            .connection
+            .query_row("SELECT id FROM sprints WHERE uid = ?1", [uid.to_string()], |row| row.get(0))
+            .optional()?
+            .ok_or_else(|| AppError::NotFound(format!("sprint {uid}")))?;
+        self.sprint_by_row(row, false)
+    }
+
+    pub(super) fn sprint_was_deleted(&self, uid: EntityUid) -> AppResult<bool> {
+        sprint_was_deleted(&self.connection, uid)
     }
 
     pub fn sprint_issue_count(&self, id: i64) -> AppResult<usize> {
@@ -427,7 +452,7 @@ impl Store {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let sprint = raw_sprint_at(&transaction, at)?;
         if sprint.state == "closed" {
-            return Err(AppError::Workflow("closed sprints cannot be deleted".to_owned()));
+            return Err(closed_sprint_delete_error());
         }
         let mut statement = transaction.prepare(
             "SELECT si.issue_key FROM sprint_issues si
@@ -771,6 +796,117 @@ pub(crate) fn issue_sprints<'a>(
         .collect())
 }
 
+pub(super) fn closed_sprint_delete_error() -> AppError {
+    AppError::Workflow("closed sprints cannot be deleted".to_owned())
+}
+
+fn sprint_was_deleted(connection: &Connection, uid: EntityUid) -> AppResult<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tombstones WHERE entity_uid = ?1 AND kind = 'sprint')",
+        [uid.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
+fn check_create_sprint(connection: &Connection, uid: EntityUid, project: &str, fields: &SprintFields) -> AppResult<()> {
+    fields.validate()?;
+    project_uid(connection, project)?;
+    if sprint_was_deleted(connection, uid)? {
+        return Err(AppError::NotFound(format!("sprint {uid}")));
+    }
+    Ok(())
+}
+
+fn push_create_sprint(
+    connection: &Connection,
+    group: &mut OpGroup,
+    uid: EntityUid,
+    project: &str,
+    fields: &SprintFields,
+    goal: &str,
+) -> AppResult<()> {
+    check_create_sprint(connection, uid, project, fields)?;
+    let seq = next_sprint_seq(connection)?;
+    group.push(
+        uid,
+        Operation::SprintCreate {
+            project: project_uid(connection, project)?.to_string(),
+            seq: u64::try_from(seq).map_err(|_| AppError::Internal("negative sprint sequence".to_owned()))?,
+            fields: BTreeMap::from([
+                ("name".to_owned(), json!(fields.name)),
+                ("state".to_owned(), json!("future")),
+                ("start_date".to_owned(), json!(fields.start)),
+                ("end_date".to_owned(), json!(fields.end)),
+                ("goal".to_owned(), json!(goal)),
+                ("completed_at".to_owned(), Value::Null),
+            ]),
+            external_id: None,
+        },
+    );
+    Ok(())
+}
+
+fn edited_fields(old: &RawSprint, input: &EditSprintInput) -> AppResult<SprintFields> {
+    if old.state == "closed" {
+        return Err(AppError::Workflow("closed sprints cannot be edited".to_owned()));
+    }
+    let fields = SprintFields {
+        name: input.name.clone().unwrap_or_else(|| old.name.clone()),
+        start: input.start.clone().unwrap_or_else(|| old.start.clone()),
+        end: input.end.clone().unwrap_or_else(|| old.end.clone()),
+    };
+    fields.validate()?;
+    Ok(fields)
+}
+
+fn check_start_sprint(connection: &Connection, sprint: &RawSprint, today: Date) -> AppResult<()> {
+    if sprint.state != "future" {
+        return Err(AppError::Workflow("only future sprints can be started".to_owned()));
+    }
+    let active = connection
+        .query_row(
+            "SELECT seq FROM sprints WHERE project_key = ?1 AND state = 'active' ORDER BY seq LIMIT 1",
+            [&sprint.project],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
+    if let Some(active) = active {
+        return Err(AppError::Workflow(format!(
+            "project {} already has active sprint {active}",
+            sprint.project
+        )));
+    }
+    let effective_start = sprint.start.as_deref().map(parse_date).transpose()?.unwrap_or(today);
+    let end = sprint.end.as_deref().map(parse_date).transpose()?;
+    validate_date_order(Some(effective_start), end)
+}
+
+fn check_complete_sprint(connection: &Connection, sprint: &RawSprint, allow_future: bool, today: Date) -> AppResult<()> {
+    match sprint.state.as_str() {
+        "future" if allow_future => check_start_sprint(connection, sprint, today),
+        "active" if allow_future => validate_date_order(
+            sprint.start.as_deref().map(parse_date).transpose()?,
+            sprint.end.as_deref().map(parse_date).transpose()?,
+        ),
+        "active" => Ok(()),
+        _ => Err(AppError::Workflow("only active sprints can be completed".to_owned())),
+    }
+}
+
+fn carry_over_target(connection: &Connection, sprint: &RawSprint, at: SprintAt) -> AppResult<RawSprint> {
+    let target = raw_sprint_at(connection, at)?;
+    if target.id == sprint.id {
+        return Err(AppError::Workflow("a sprint cannot carry over to itself".to_owned()));
+    }
+    if target.project != sprint.project {
+        return Err(AppError::Workflow("carry-over sprint must belong to the same project".to_owned()));
+    }
+    if target.state != "future" {
+        return Err(AppError::Workflow("carry-over sprint must be future".to_owned()));
+    }
+    Ok(target)
+}
+
 /// The clock that gave a sprint its number: its latest `sprint.rekey`, else its earliest create
 /// (05 §6.2). Of two sprints with one number, the earlier claim keeps it.
 pub(super) const SPRINT_CLAIM: &str = "COALESCE((SELECT hlc FROM field_clock WHERE entity_uid=sprints.uid AND field='$rekey'),
@@ -958,7 +1094,7 @@ fn active_sprint_tags(connection: &Connection, sprint: EntityUid, issue: EntityU
         .collect()
 }
 
-fn parse_date(value: &str) -> AppResult<Date> {
+pub(super) fn parse_date(value: &str) -> AppResult<Date> {
     if value.len() != 10 || value.as_bytes().get(4) != Some(&b'-') || value.as_bytes().get(7) != Some(&b'-') {
         return Err(AppError::Invalid(format!("invalid date {value}")));
     }
@@ -1165,18 +1301,35 @@ fn push_close_sprint(
     Ok(())
 }
 
+fn default_sprint_start(connection: &Connection, project: &str, today: Date) -> AppResult<Date> {
+    let latest_end: Option<String> = connection.query_row(
+        "SELECT MAX(end_date) FROM sprints WHERE project_key = ?1 AND state IN ('future', 'active')",
+        [project],
+        |row| row.get(0),
+    )?;
+    latest_end
+        .map(|end| parse_date(&end).and_then(|end| sprint_date_after(end, 1)))
+        .transpose()
+        .map(|start| start.map_or(today, |start| today.max(start)))
+}
+
+fn sprint_date_after(date: Date, days: i64) -> AppResult<Date> {
+    crate::time::checked_add_days(date, days).map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))
+}
+
+fn week_from(start: Date, today: Date, add_days: impl Fn(Date, i64) -> AppResult<Date>) -> AppResult<(String, Date, Date)> {
+    let end = add_days(start, 6)?;
+    let (start, end) = if end < today { (today, add_days(today, 6)?) } else { (start, end) };
+    Ok((format!("Sprint-{}", start.iso_week_date().week()), start, end))
+}
+
 /// Name and dates for the sprint that follows one ending on `previous_end`.
 pub fn next_sprint_fields(previous_end: Option<Date>, today: Date) -> (String, Date, Date) {
     let start = previous_end.map_or(today, |end| crate::time::saturating_add_days(end, 1));
-    let end = crate::time::saturating_add_days(start, 6);
-    (format!("Sprint-{}", start.iso_week_date().week()), start, end)
+    week_from(start, today, |date, days| Ok(crate::time::saturating_add_days(date, days))).expect("saturating dates")
 }
 
-fn checked_next_sprint_fields(previous_end: Option<Date>, today: Date) -> AppResult<(String, Date, Date)> {
-    let start = match previous_end {
-        Some(end) => crate::time::checked_add_days(end, 1).map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?,
-        None => today,
-    };
-    let end = crate::time::checked_add_days(start, 6).map_err(|_| AppError::Invalid(crate::time::SUPPORTED_DATE_RANGE.to_owned()))?;
-    Ok((format!("Sprint-{}", start.iso_week_date().week()), start, end))
+pub(super) fn checked_next_sprint_fields(previous_end: Option<Date>, today: Date) -> AppResult<(String, Date, Date)> {
+    let start = previous_end.map(|end| sprint_date_after(end, 1)).transpose()?.unwrap_or(today);
+    week_from(start, today, sprint_date_after)
 }

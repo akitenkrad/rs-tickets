@@ -4,6 +4,7 @@ mod process;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Once;
 use std::thread;
 
 use serde::Deserialize;
@@ -22,6 +23,7 @@ const SYSTEM_PROMPT: &str = "Estimate story points only from the supplied guide 
 const SCHEMA: &str = r#"{"type":"object","properties":{"suggestions":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"points":{"type":["number","null"]},"reason":{"type":"string"}},"required":["key","points","reason"],"additionalProperties":false}}},"required":["suggestions"],"additionalProperties":false}"#;
 
 struct Estimator<'a> {
+    database: &'a Path,
     examples: &'a BTreeMap<String, Vec<SiblingExample>>,
     command: Vec<String>,
     guide: String,
@@ -44,10 +46,23 @@ pub(super) fn estimate(
     suggestions: &mut [Suggestion],
     cancellation: &Cancellation,
     lang: Lang,
+    announce: bool,
 ) -> AppResult<()> {
-    let settings = PointSuggestSettings::load(database, lang)?;
+    let Some(settings) = PointSuggestSettings::load(database, lang)? else {
+        for (index, _) in issues {
+            suggestions[*index].reason = i18n::point_suggest_external_blocked(lang).to_owned();
+        }
+        return Ok(());
+    };
+    let announced = Once::new();
+    let on_spawn = || {
+        if announce {
+            announced.call_once(|| crate::output::human_stderr(&i18n::point_suggest_sending(lang, issues.len())));
+        }
+    };
     let guide = guide(&settings, lang)?;
     let estimator = Estimator {
+        database,
         guide,
         examples,
         command: settings.command.unwrap_or_else(|| default_command(settings.model)),
@@ -61,12 +76,13 @@ pub(super) fn estimate(
             .map(|offset| {
                 let estimator = &estimator;
                 let batches = &batches;
+                let on_spawn = &on_spawn;
                 scope.spawn(move || {
                     batches
                         .iter()
                         .skip(offset)
                         .step_by(PARALLELISM)
-                        .map(|batch| (*batch, estimator.run(batch, cancellation)))
+                        .map(|batch| (*batch, estimator.run(batch, cancellation, on_spawn)))
                         .collect::<Vec<_>>()
                 })
             })
@@ -74,7 +90,7 @@ pub(super) fn estimate(
         for worker in workers {
             for (batch, result) in worker.join().expect("point estimator worker panicked") {
                 match result {
-                    Ok(mut answers) => {
+                    Ok(Some(mut answers)) => {
                         for (index, issue) in batch {
                             if let Some(answer) = answers.remove(&issue.key) {
                                 let suggestion = &mut suggestions[*index];
@@ -97,6 +113,11 @@ pub(super) fn estimate(
                             }
                         }
                     }
+                    Ok(None) => {
+                        for (index, _) in batch {
+                            suggestions[*index].reason = i18n::point_suggest_external_blocked(lang).to_owned();
+                        }
+                    }
                     Err(reason) => {
                         for (index, _) in batch {
                             suggestions[*index].status = Status::Failed;
@@ -111,7 +132,12 @@ pub(super) fn estimate(
 }
 
 impl Estimator<'_> {
-    fn run(&self, batch: &[(usize, EstimateIssue)], cancellation: &Cancellation) -> Result<BTreeMap<String, Answer>, String> {
+    fn run(
+        &self,
+        batch: &[(usize, EstimateIssue)],
+        cancellation: &Cancellation,
+        on_spawn: &impl Fn(),
+    ) -> Result<Option<BTreeMap<String, Answer>>, String> {
         let issues = batch.iter().map(|(_, issue)| issue).collect::<Vec<_>>();
         let examples = issues
             .iter()
@@ -134,9 +160,20 @@ impl Estimator<'_> {
             serde_json::json!(examples),
             serde_json::json!(issues),
         );
-        let (stdout, stderr) = process::run(&self.command, prompt, self.timeout_seconds, cancellation, self.lang)?;
+        let Some((stdout, stderr)) = process::run(
+            self.database,
+            &self.command,
+            prompt,
+            self.timeout_seconds,
+            cancellation,
+            self.lang,
+            on_spawn,
+        )?
+        else {
+            return Ok(None);
+        };
         let requested = issues.iter().map(|issue| issue.key.as_str()).collect::<BTreeSet<_>>();
-        decode(&stdout, &requested).map_err(|error| {
+        decode(&stdout, &requested).map(Some).map_err(|error| {
             let message = match error {
                 ResponseError::Json => i18n::point_suggest_invalid_json(self.lang),
                 ResponseError::Reported => i18n::point_suggest_reported_error(self.lang),

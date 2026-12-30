@@ -222,16 +222,16 @@ fn tui_duplicate_writes_to_the_selected_ledger_in_the_all_ledger_list() {
     let mut app = ledger_app(temp.path(), "personal", Box::new(NoopEditor));
     tui_command(&mut app, "store all");
     app.handle_key(Key::Down).unwrap();
-    assert_eq!(app.selected_key(), Some("work:NTTTASK-1"));
+    assert_eq!(app.selected_key(), Some("work:TASK-1"));
     tui_command(&mut app, "duplicate");
     app.handle_key(Key::Enter).unwrap();
     let confirmation = screen(&app, 80, 24);
     assert!(confirmation.contains("Ledger: work"), "{confirmation}");
     app.handle_key(Key::Char('y')).unwrap();
 
-    assert!(Store::open(&first).unwrap().issue("NTTTASK-2", false, false).is_err());
+    assert!(Store::open(&first).unwrap().issue("TASK-2", false, false).is_err());
     let work = Store::open(&second).unwrap();
-    let copy = work.issue("NTTTASK-2", false, false).unwrap();
+    let copy = work.issue("TASK-2", false, false).unwrap();
     assert_eq!(copy.summary, "work row");
     assert_eq!(work.operations(1, false).unwrap().operations[0].kind, "duplicate");
 }

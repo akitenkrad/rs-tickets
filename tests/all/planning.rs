@@ -763,7 +763,7 @@ fn planning_search_checks_exact_parent_numbers_and_due_boundaries() {
     let second = planning_issue(&mut store, "Epic", "second", None, None, &[]);
     drop(store);
     let connection = Connection::open(&db).unwrap();
-    for (key, seq) in [(first, 268), (second, 2681)] {
+    for (key, seq) in [(first, 11), (second, 111)] {
         connection
             .execute(
                 "UPDATE issues SET key = ?1, seq = ?2 WHERE key = ?3",
@@ -775,17 +775,17 @@ fn planning_search_checks_exact_parent_numbers_and_due_boundaries() {
     let mut store = Store::open(&db).unwrap();
     let today = rs_tickets::clock::today().unwrap();
     let date = |offset| Some(rs_tickets::time::saturating_add_days(today, offset).to_string());
-    let overdue = planning_issue(&mut store, "Task", "tool rs-tickets: cli", Some("TASK-268"), date(-1), &[]);
-    let boundary = planning_issue(&mut store, "Task", "Boundary", Some("TASK-2681"), date(14), &[]);
-    let later = planning_issue(&mut store, "Task", "Later", Some("TASK-2681"), date(15), &[]);
+    let overdue = planning_issue(&mut store, "Task", "tool rs-tickets: cli", Some("TASK-11"), date(-1), &[]);
+    let boundary = planning_issue(&mut store, "Task", "Boundary", Some("TASK-111"), date(14), &[]);
+    let later = planning_issue(&mut store, "Task", "Later", Some("TASK-111"), date(15), &[]);
     let none = issue(&mut store, "Without due", None);
     drop(store);
 
     let mut app = app(&db);
     press(&mut app, &[Key::Char('3')]);
     for (query, expected) in [
-        ("parent:268", vec![&overdue]),
-        ("PARENT:2681", vec![&boundary, &later]),
+        ("parent:11", vec![&overdue]),
+        ("PARENT:111", vec![&boundary, &later]),
         ("due:2w TYPE:as status:\"TO DO\" priority:none", vec![&overdue, &boundary]),
         ("due:0d", vec![&overdue]),
         ("due:overdue", vec![&overdue]),

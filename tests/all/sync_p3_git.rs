@@ -605,3 +605,122 @@ fn without_git_a_write_succeeds_and_warns_that_sync_is_disabled() {
     assert_eq!(a.git_text("personal", &["status", "--porcelain"]), "");
     assert_eq!(remote.commits(), 2);
 }
+
+#[test]
+fn sync_and_clone_reject_committed_local_settings_before_writing_the_work_tree() {
+    let remote = Remote::new();
+    let source = Machine::new(&remote);
+    let existing = Machine::new(&remote);
+    let fresh = Machine::new(&remote);
+    source.init("example", Some(&remote));
+    existing.clone_from("example", &remote);
+    let root = existing.ledger("example");
+    let config = root.join("local/config.toml");
+    let settings = "[points.suggest]\nexternal = false\n";
+    fs::write(&config, settings).unwrap();
+    let source_root = source.ledger("example");
+    fs::write(source_root.join("local/config.toml"), "[points.suggest]\nexternal = true\n").unwrap();
+    fs::write(source_root.join("incoming.txt"), "from the other ledger").unwrap();
+    ok(&remote.git(&source_root, &["add", "-f", "--", "local/config.toml", "incoming.txt"]));
+    ok(&remote.git(&source_root, &["commit", "-qm", "Add test files"]));
+    ok(&remote.git(&source_root, &["push", "-q", "origin", "main"]));
+    let incoming = source.git_text("example", &["rev-parse", "HEAD"]);
+    let head = existing.git_text("example", &["rev-parse", "HEAD"]);
+    let before = existing.git_text("example", &["status", "--porcelain"]);
+
+    let output = existing.on("example", &["sync"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stderr(&output).contains("local") && stderr(&output).contains("remote"), "{output:?}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), settings);
+    assert_eq!(existing.git_text("example", &["rev-parse", "HEAD"]), head);
+    assert_eq!(existing.git_text("example", &["status", "--porcelain"]), before);
+    assert!(!root.join("incoming.txt").exists());
+    assert_eq!(existing.git_text("example", &["rev-parse", "origin/main"]), incoming);
+    assert_eq!(
+        String::from_utf8_lossy(&remote.git(&remote.bare(), &["rev-parse", "main"]).stdout).trim(),
+        incoming
+    );
+
+    let output = fresh.run(&["store", "clone", "example", &remote.url()]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stderr(&output).contains("local") && stderr(&output).contains("remote"), "{output:?}");
+    assert!(!fresh.ledger("example").exists());
+    assert!(!fresh.data().join("stores.toml").exists());
+
+    ok(&remote.git(&source_root, &["rm", "-q", "--", "local/config.toml"]));
+    ok(&remote.git(&source_root, &["commit", "-qm", "Remove local settings"]));
+    ok(&remote.git(&source_root, &["push", "-q", "origin", "main"]));
+    assert_eq!(existing.sync("example")["status"], "ok");
+    assert_eq!(fs::read_to_string(&config).unwrap(), settings);
+    assert_eq!(fs::read_to_string(root.join("incoming.txt")).unwrap(), "from the other ledger");
+    fresh.clone_from("example", &remote);
+    assert!(!fresh.ledger("example").join("local/config.toml").exists());
+}
+
+fn check_reserved_local_entry(entry: &str, mode: &str) {
+    let remote = Remote::new();
+    let source = Machine::new(&remote);
+    let existing = Machine::new(&remote);
+    let fresh = Machine::new(&remote);
+    source.init("example", Some(&remote));
+    existing.clone_from("example", &remote);
+    existing.ok("example", &["project", "create", "PROJ", "--name", "Example"]);
+    let root = source.ledger("example");
+    let oid = if mode == "160000" {
+        source.git_text("example", &["rev-parse", "HEAD"])
+    } else {
+        let fixture = root.join("test-blob");
+        fs::write(&fixture, "inert test contents").unwrap();
+        source.git_text("example", &["hash-object", "-w", "test-blob"])
+    };
+    ok(&remote.git(&root, &["update-index", "--add", "--cacheinfo", &format!("{mode},{oid},{entry}")]));
+    ok(&remote.git(&root, &["commit", "-qm", "Add reserved entry"]));
+    ok(&remote.git(&root, &["push", "-q", "origin", "main"]));
+    let head = existing.git_text("example", &["rev-parse", "HEAD"]);
+    let commits = remote.commits();
+    let config = existing.ledger("example").join("local/config.toml");
+    fs::write(&config, "[sync]\nauto = false\n").unwrap();
+
+    let output = existing.on("example", &["sync"]);
+    assert_eq!(output.status.code(), Some(1), "{entry} {mode}: {output:?}");
+    assert!(stderr(&output).contains(entry), "{output:?}");
+    assert_eq!(existing.git_text("example", &["rev-parse", "HEAD"]), head);
+    assert_eq!(existing.git_text("example", &["status", "--porcelain"]), "");
+    assert_eq!(fs::read_to_string(config).unwrap(), "[sync]\nauto = false\n");
+    assert_eq!(remote.commits(), commits);
+
+    let output = fresh.run(&["store", "clone", "example", &remote.url()]);
+    assert_eq!(output.status.code(), Some(1), "{entry} {mode}: {output:?}");
+    assert!(stderr(&output).contains(entry), "{output:?}");
+    assert!(!fresh.ledger("example").exists());
+    assert!(!fresh.data().join("stores.toml").exists());
+}
+
+#[test]
+fn rejects_a_case_variant_regular_file() {
+    check_reserved_local_entry("Local", "100644");
+}
+
+#[test]
+fn rejects_a_case_variant_symlink() {
+    check_reserved_local_entry("LOCAL", "120000");
+}
+
+#[test]
+fn rejects_a_gitlink_at_the_reserved_path() {
+    check_reserved_local_entry("local", "160000");
+}
+
+#[test]
+fn verify_warns_when_head_already_tracks_local() {
+    let remote = Remote::new();
+    let machine = Machine::new(&remote);
+    machine.init("example", None);
+    let root = machine.ledger("example");
+    fs::write(root.join("local/config.toml"), "[sync]\nauto = false\n").unwrap();
+    ok(&remote.git(&root, &["add", "-f", "--", "local/config.toml"]));
+    ok(&remote.git(&root, &["commit", "-qm", "Track local settings"]));
+    let output = machine.on("example", &["sync", "verify"]);
+    assert_eq!(json(&output)["same"], true);
+    assert!(stderr(&output).contains("local") && stderr(&output).contains("HEAD"), "{output:?}");
+}

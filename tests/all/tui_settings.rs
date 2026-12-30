@@ -22,11 +22,11 @@ use rs_tickets::tui::ui;
 fn create_database(directory: &TempDir) -> PathBuf {
     let db = directory.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "Settings target".into(),
                 parent: None,
@@ -55,7 +55,7 @@ fn app_with_environment(directory: &TempDir, visual: Option<&str>, editor: Optio
     let db = create_database(directory);
     let app = App::open_with_editor_and_environment(
         &db,
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         Lang::En,
         Box::new(NoopEditor),
@@ -145,7 +145,7 @@ fn create_ledger_database(data: &Path, name: &str) -> PathBuf {
     .unwrap();
     let db = root.join("local/tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     db
 }
 
@@ -163,7 +163,7 @@ fn ledger_app(data: &Path, current: &str, names: &[&str], lang: Lang) -> App {
     };
     App::open_with_ledgers(
         &data.join("stores").join(current).join("local/tickets.db"),
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         lang,
         Box::new(NoopEditor),
@@ -260,7 +260,7 @@ fn invalid_create_date_reason_is_localized_in_japanese() {
     let db = create_database(&directory);
     let mut app = App::open_with_editor(
         &db,
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         Lang::Ja,
         Box::new(NoopEditor),
@@ -335,7 +335,7 @@ fn switching_to_a_ledger_with_fewer_setting_rows_clamps_the_selection() {
     let _work = create_ledger_database(data, "work");
     let mut store = Store::open(&personal).unwrap();
     for index in 0..8 {
-        store.add_issue_type("MYTASK", &format!("Extra {index}"), 0, None, "test").unwrap();
+        store.add_issue_type("TASK", &format!("Extra {index}"), 0, None, "test").unwrap();
     }
     drop(store);
     let mut app = ledger_app(data, "personal", &["personal", "work"], Lang::En);
@@ -394,7 +394,7 @@ fn template_setting_uses_editor_saves_content_and_whitespace_removes_it() {
     let db = create_database(&directory);
     let mut changed = App::open_with_editor(
         &db,
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         Lang::En,
         Box::new(OutcomeEditor(EditOutcome::Changed)),
@@ -410,7 +410,7 @@ fn template_setting_uses_editor_saves_content_and_whitespace_removes_it() {
 
     let mut whitespace = App::open_with_editor(
         &db,
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         Lang::En,
         Box::new(OutcomeEditor(EditOutcome::Whitespace)),
@@ -459,7 +459,7 @@ fn description_and_comment_request_one_full_redraw_for_every_editor_outcome() {
             let db = create_database(&directory);
             let mut app = App::open_with_editor(
                 &db,
-                Some("project = MYTASK".into()),
+                Some("project = TASK".into()),
                 GraphicsPreference::Off,
                 Lang::En,
                 Box::new(OutcomeEditor(outcome)),
@@ -593,7 +593,7 @@ fn editor_saved_in_settings_is_used_by_the_next_description_edit() {
     let editor = ProcessEditor::from_environment(NoopTerminalMode);
     let mut app = App::open_with_editor_and_environment(
         &db,
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         Lang::En,
         Box::new(editor),
@@ -609,7 +609,7 @@ fn editor_saved_in_settings_is_used_by_the_next_description_edit() {
     app.handle_key(Key::Enter).unwrap();
     super::support::tui_command(&mut app, "edit");
 
-    let issue = Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap();
+    let issue = Store::open(&db).unwrap().issue("TASK-1", false, false).unwrap();
     assert_eq!(issue.description, "new editor used");
 }
 

@@ -155,6 +155,8 @@ Without an argument, a command opens the existing dialog. With an argument, it a
 
 In Issues, Detail, Sprint, Planning, and WBS, run `:points suggest` for the selected issue. In Planning, marks take precedence over the selection. Run `:points suggest all` for unfinished, unarchived issues without points at hierarchy 0 or below in the current project. In the all-ledger view, `:points suggest` uses the selected issue's ledger, and `all` uses the focused ledger.
 
+A ledger with `points.suggest.external = false` uses child totals and rules. Remaining issues appear as undecided, and the external command stays off.
+
 Estimation runs in the background and the status line shows its progress. If an input field or another window is open when the result arrives, close it and run `:points suggest` again to review the result. A result belongs to the ledger where it started. Switch back to that ledger to open it if you switched away.
 
 The review window marks only proposals for issues without an existing Point. Move with the configured movement keys or `↑` and `↓`. Press `Space` to toggle a mark, `a` to mark or clear all proposals, and `e` to edit a value or add one to an undecided row. Enter saves the edit and marks the row. Esc cancels the edit. In the list, Enter writes the marked rows and Esc closes the review. Use `Ctrl+u` and `Ctrl+d` to scroll if the selected title and reason exceed the available height. The status line reports writes and skips, including skips for issues changed since estimation. See [estimator configuration](configuration.md#point-suggestions) for what is sent to the external command.
@@ -283,11 +285,11 @@ The Sprint screen shows one sprint of the project of the selected issue: its nam
 Issues in a pinned status always come first.
 
 - **Search (`/`).** Type part of a name or a date, select with `↑` `↓`, and press `Enter` to show that sprint. A sprint opened this way is marked "Viewed from search".
-- **Create (`:sprint new`).** Fields: Name, Start, End, and Goal; `Tab` / `Shift+Tab` move forward / backward. They are prefilled with `Sprint-<ISO week of today>`, today, and six days after today (a seven-day sprint). `Enter` creates a future sprint and shows it.
+- **Create (`:sprint new`).** Fields: Name, Start, End, and Goal; `Tab` / `Shift+Tab` move forward / backward. Start defaults to today or the day after the latest end date among the project’s active and future sprints, whichever is later. End is six days after Start, and Name is `Sprint-<ISO week of the start>`. `Enter` creates a future sprint and shows it.
 - **Edit (`:sprint edit`).** The same fields for the shown sprint. Only future and active sprints can be edited. If a value is rejected, the dialog stays open and shows the error.
 - **Start (`:sprint start`).** Makes the shown future sprint active. A project can have only one active sprint.
 - **Complete (`:sprint complete`).** Choose where the unfinished issues go:
-  - a new sprint, created in the same transaction: named `Sprint-<ISO week of its start>`, starting the day after the completed sprint ends (today if it has no end) and lasting seven days;
+  - a new sprint, created in the same transaction: named `Sprint-<ISO week of its start>`, lasting seven days from the day after the completed sprint ends. It starts today if the completed sprint has no end date or the next seven-day period would already have ended;
   - the backlog;
   - any other future sprint of the project.
 

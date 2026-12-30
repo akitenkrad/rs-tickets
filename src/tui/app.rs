@@ -2083,7 +2083,8 @@ impl App {
             CommandId::SprintMove => self.open_issue_sprint_move(),
             CommandId::Backlog => self.move_planning_to_backlog(),
             CommandId::SprintNew => {
-                let (name, start, end) = default_sprint_fields(crate::clock::today()?);
+                let start = self.store.default_sprint_start(&self.current_project()?, crate::clock::today()?)?;
+                let (name, start, end) = default_sprint_fields(start);
                 self.modal = Some(Modal::SprintCreate {
                     editing: None,
                     name,
@@ -6800,11 +6801,10 @@ fn update_properties_after_save(
     }
 }
 
-/// Defaults for a new sprint: `Sprint-<ISO week>`, seven days starting today (the same length as the CLI
-/// default and the sprint created when one is completed).
-pub fn default_sprint_fields(today: Date) -> (String, String, String) {
-    let end = crate::time::saturating_add_days(today, 6);
-    (format!("Sprint-{}", today.iso_week_date().week()), today.to_string(), end.to_string())
+/// Defaults for a new sprint starting on the selected project's next available day.
+pub fn default_sprint_fields(start: Date) -> (String, String, String) {
+    let (name, start, end) = crate::store::sprints::next_sprint_fields(None, start);
+    (name, start.to_string(), end.to_string())
 }
 
 fn add_calendar_days(day: Date, days: isize) -> Date {

@@ -21,7 +21,7 @@ const SPRINT_ISSUES: usize = 15;
 
 fn task(summary: String, description: String) -> CreateIssueInput {
     CreateIssueInput {
-        project: "MYTASK".into(),
+        project: "TASK".into(),
         issue_type: "Task".into(),
         summary,
         parent: None,
@@ -38,7 +38,7 @@ fn task(summary: String, description: String) -> CreateIssueInput {
 /// description so that its details scroll.
 fn seed(db: &std::path::Path) {
     let mut store = Store::open(db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     let mut keys = Vec::new();
     for index in 0..ISSUES {
         let description = if index == 0 {
@@ -52,7 +52,7 @@ fn seed(db: &std::path::Path) {
     let sprint = store
         .create_sprint(
             CreateSprintInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 name: Some("Week-49".into()),
                 start: Some("2026-12-01".into()),
                 end: Some("2026-12-14".into()),
@@ -69,7 +69,7 @@ fn fixture(lang: Lang) -> (TempDir, App) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     seed(&db);
-    let app = App::open_with_editor(&db, Some("project = MYTASK".into()), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap();
+    let app = App::open_with_editor(&db, Some("project = TASK".into()), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap();
     (temp, app)
 }
 
@@ -78,7 +78,7 @@ fn fixture_with_config(lang: Lang, config: &str) -> (TempDir, App) {
     let db = temp.path().join("tickets.db");
     seed(&db);
     std::fs::write(temp.path().join("config.toml"), config).unwrap();
-    let app = App::open_with_editor(&db, Some("project = MYTASK".into()), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap();
+    let app = App::open_with_editor(&db, Some("project = TASK".into()), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap();
     (temp, app)
 }
 
@@ -322,7 +322,7 @@ fn g_and_shift_g_and_half_pages_move_on_every_screen() {
         let rows = fixed_rows.unwrap_or_else(|| {
             let issue_types = Store::open(&temp.path().join("tickets.db"))
                 .unwrap()
-                .project("MYTASK")
+                .project("TASK")
                 .unwrap()
                 .issue_types
                 .len();
@@ -404,7 +404,7 @@ fn wbs_moves_the_period_with_brackets_and_folds_with_arrows_and_hl_alike() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     let mut epic = task("Epic".into(), String::new());
     epic.issue_type = "Epic".into();
     let epic = store.create_issue(epic, "test").unwrap();
@@ -414,7 +414,7 @@ fn wbs_moves_the_period_with_brackets_and_folds_with_arrows_and_hl_alike() {
     drop(store);
     let mut app = App::open_with_editor(
         &db,
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         Lang::En,
         Box::new(NoopEditor),
@@ -503,7 +503,7 @@ fn esc_clears_the_planning_filter() {
     }
     press(&mut app, &[Key::Enter]);
     // "3" can match either the issue key or the summary once the terms are split.
-    let matches = [23, 24].into_iter().chain(30..=40).map(|seq| format!("MYTASK-{seq}")).collect::<Vec<_>>();
+    let matches = [23, 24].into_iter().chain(30..=40).map(|seq| format!("TASK-{seq}")).collect::<Vec<_>>();
     assert_eq!(app.planning_backlog_keys(), matches);
     press(&mut app, &[Key::Esc]);
     assert_eq!(app.planning_backlog_keys().len(), ISSUES - SPRINT_ISSUES);

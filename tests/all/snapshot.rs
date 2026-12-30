@@ -27,7 +27,7 @@ fn automatic_snapshot_follows_successful_writes_but_not_reads_or_failures() {
     let snapshot = directory.path().join("snapshot.json");
     configure(&db, &snapshot);
 
-    let project = assert_automatic_write(&db, &snapshot, &["project", "create", "MYTASK", "--name", "My tasks"]);
+    let project = assert_automatic_write(&db, &snapshot, &["project", "create", "TASK", "--name", "My tasks"]);
     let project_revision = project["revision"].as_i64().unwrap();
     let created = assert_automatic_write(
         &db,
@@ -35,7 +35,7 @@ fn automatic_snapshot_follows_successful_writes_but_not_reads_or_failures() {
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -46,12 +46,12 @@ fn automatic_snapshot_follows_successful_writes_but_not_reads_or_failures() {
     );
     assert!(created["revision"].as_i64().unwrap() > project_revision);
 
-    let edited = assert_automatic_write(&db, &snapshot, &["edit", "MYTASK-1", "--summary", "Edited"]);
-    let transitioned = assert_automatic_write(&db, &snapshot, &["transition", "MYTASK-1", "In Progress"]);
-    let sprint = assert_automatic_write(&db, &snapshot, &["sprint", "create", "--project", "MYTASK"]);
+    let edited = assert_automatic_write(&db, &snapshot, &["edit", "TASK-1", "--summary", "Edited"]);
+    let transitioned = assert_automatic_write(&db, &snapshot, &["transition", "TASK-1", "In Progress"]);
+    let sprint = assert_automatic_write(&db, &snapshot, &["sprint", "create", "--project", "TASK"]);
     assert!(edited["revision"].as_i64() < transitioned["revision"].as_i64());
     assert!(transitioned["revision"].as_i64() < sprint["revision"].as_i64());
-    let edited_again = assert_automatic_write(&db, &snapshot, &["edit", "MYTASK-1", "--summary", "Edited again"]);
+    let edited_again = assert_automatic_write(&db, &snapshot, &["edit", "TASK-1", "--summary", "Edited again"]);
     assert!(
         edited_again["revision"].as_i64().unwrap() > sprint["revision"].as_i64().unwrap(),
         "sprint revision {}, later edit revision {}",
@@ -77,13 +77,13 @@ fn snapshot_content_is_complete_compact_and_byte_deterministic() {
     let first = directory.path().join("first.json");
     let second = directory.path().join("second.json");
     configure(&db, &configured);
-    json(&run(&db, &["project", "create", "MYTASK", "--name", "My tasks"]));
+    json(&run(&db, &["project", "create", "TASK", "--name", "My tasks"]));
     json(&run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -94,8 +94,8 @@ fn snapshot_content_is_complete_compact_and_byte_deterministic() {
             "Secret body [[Notes/Page]]",
         ],
     ));
-    json(&run(&db, &["comment", "MYTASK-1", "--body", "First comment"]));
-    json(&run(&db, &["sprint", "create", "--project", "MYTASK"]));
+    json(&run(&db, &["comment", "TASK-1", "--body", "First comment"]));
+    json(&run(&db, &["sprint", "create", "--project", "TASK"]));
 
     json(&run_at(&db, NOW, &["snapshot", "--out", first.to_str().unwrap()]));
     json(&run_at(&db, NOW, &["snapshot", "--out", second.to_str().unwrap()]));
@@ -105,7 +105,7 @@ fn snapshot_content_is_complete_compact_and_byte_deterministic() {
     assert_eq!(value["schema"], "rs-tickets.snapshot/v1");
     assert_eq!(value["generated_at"], NOW);
     assert_eq!(value["today"], "2026-12-02");
-    assert_eq!(value["projects"][0]["key"], "MYTASK");
+    assert_eq!(value["projects"][0]["key"], "TASK");
     assert_eq!(
         value["projects"][0]["priorities"],
         serde_json::json!([
@@ -131,19 +131,11 @@ fn snapshot_content_is_complete_compact_and_byte_deterministic() {
 fn snapshot_issues_use_project_then_numeric_sequence_order() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    json(&run(&db, &["project", "create", "MYTASK", "--name", "My tasks"]));
+    json(&run(&db, &["project", "create", "TASK", "--name", "My tasks"]));
     for sequence in 1..=11 {
         json(&run(
             &db,
-            &[
-                "create",
-                "--project",
-                "MYTASK",
-                "--type",
-                "Task",
-                "--summary",
-                &format!("Task {sequence}"),
-            ],
+            &["create", "--project", "TASK", "--type", "Task", "--summary", &format!("Task {sequence}")],
         ));
     }
     let snapshot = json(&run(
@@ -156,7 +148,7 @@ fn snapshot_issues_use_project_then_numeric_sequence_order() {
         .iter()
         .map(|issue| issue["key"].as_str().unwrap().to_owned())
         .collect::<Vec<_>>();
-    let expected = (1..=11).map(|sequence| format!("MYTASK-{sequence}")).collect::<Vec<_>>();
+    let expected = (1..=11).map(|sequence| format!("TASK-{sequence}")).collect::<Vec<_>>();
     assert_eq!(keys, expected);
 }
 
@@ -168,7 +160,7 @@ fn snapshot_write_failure_warns_keeps_json_valid_and_removes_the_temporary_file(
     fs::create_dir(&destination).unwrap();
     configure(&db, &destination);
 
-    let output = run(&db, &["project", "create", "MYTASK", "--name", "My tasks"]);
+    let output = run(&db, &["project", "create", "TASK", "--name", "My tasks"]);
     assert!(output.status.success());
     let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(stdout["schema"], "rs-tickets.project/v1");

@@ -33,31 +33,26 @@ fn parse_day_reads_a_calendar_day_and_rejects_invalid_input() {
 fn assign_wbs_numbers_epic_task_and_subtask() {
     let groups = vec![
         WbsGroup::new(
-            "MYTASK-2681",
+            "TASK-1",
             DateSpan::default(),
             vec![
-                node(
-                    "MYTASK-2682",
-                    "",
-                    "",
-                    vec![node("MYTASK-2700", "", "", vec![]), node("MYTASK-2701", "", "", vec![])],
-                ),
-                node("MYTASK-2683", "", "", vec![]),
+                node("TASK-2", "", "", vec![node("TASK-4", "", "", vec![]), node("TASK-5", "", "", vec![])]),
+                node("TASK-3", "", "", vec![]),
             ],
         ),
-        WbsGroup::new("MYTASK-2733", DateSpan::default(), vec![node("MYTASK-2734", "", "", vec![])]),
-        WbsGroup::new("__none", DateSpan::default(), vec![node("MYTASK-9999", "", "", vec![])]),
+        WbsGroup::new("TASK-6", DateSpan::default(), vec![node("TASK-7", "", "", vec![])]),
+        WbsGroup::new("__none", DateSpan::default(), vec![node("TASK-8", "", "", vec![])]),
     ];
     let numbers = assign_wbs(&groups);
-    assert_eq!(numbers["MYTASK-2681"], "1");
-    assert_eq!(numbers["MYTASK-2682"], "1.1");
-    assert_eq!(numbers["MYTASK-2700"], "1.1.1");
-    assert_eq!(numbers["MYTASK-2701"], "1.1.2");
-    assert_eq!(numbers["MYTASK-2683"], "1.2");
-    assert_eq!(numbers["MYTASK-2733"], "2");
-    assert_eq!(numbers["MYTASK-2734"], "2.1");
+    assert_eq!(numbers["TASK-1"], "1");
+    assert_eq!(numbers["TASK-2"], "1.1");
+    assert_eq!(numbers["TASK-4"], "1.1.1");
+    assert_eq!(numbers["TASK-5"], "1.1.2");
+    assert_eq!(numbers["TASK-3"], "1.2");
+    assert_eq!(numbers["TASK-6"], "2");
+    assert_eq!(numbers["TASK-7"], "2.1");
     assert_eq!(numbers["__none"], "3");
-    assert_eq!(numbers["MYTASK-9999"], "3.1");
+    assert_eq!(numbers["TASK-8"], "3.1");
 }
 
 #[test]

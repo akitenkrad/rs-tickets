@@ -21,7 +21,7 @@ fn assert_human_output_is_sanitized(output: std::process::Output) -> String {
 fn populated_database() -> (TempDir, std::path::PathBuf, String) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    json(&run(&db, &["project", "create", "MYTASK", "--name", HOSTILE]));
+    json(&run(&db, &["project", "create", "TASK", "--name", HOSTILE]));
     let description = format!("first line\nsecond\tline {HOSTILE}");
     json(&run(
         &db,
@@ -30,7 +30,7 @@ fn populated_database() -> (TempDir, std::path::PathBuf, String) {
             HOSTILE,
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -41,13 +41,13 @@ fn populated_database() -> (TempDir, std::path::PathBuf, String) {
     ));
     let connection = rusqlite::Connection::open(&db).unwrap();
     connection
-        .execute("INSERT INTO labels(issue_key, label) VALUES ('MYTASK-1', ?1)", [HOSTILE])
+        .execute("INSERT INTO labels(issue_key, label) VALUES ('TASK-1', ?1)", [HOSTILE])
         .unwrap();
     drop(connection);
-    json(&run(&db, &["comment", "MYTASK-1", "--body", HOSTILE]));
+    json(&run(&db, &["comment", "TASK-1", "--body", HOSTILE]));
     let sprint = json(&run(
         &db,
-        &["sprint", "create", "--project", "MYTASK", "--name", HOSTILE, "--goal", HOSTILE],
+        &["sprint", "create", "--project", "TASK", "--name", HOSTILE, "--goal", HOSTILE],
     ));
     (temp, db, sprint["id"].as_i64().unwrap().to_string())
 }
@@ -56,7 +56,7 @@ fn populated_database() -> (TempDir, std::path::PathBuf, String) {
 fn human_stdout_sanitizes_show_lists_sprint_project_messages_and_log() {
     let (_temp, db, sprint_id) = populated_database();
 
-    let shown = assert_human_output_is_sanitized(run_human(&db, "en", &["show", "MYTASK-1", "--comments"]));
+    let shown = assert_human_output_is_sanitized(run_human(&db, "en", &["show", "TASK-1", "--comments"]));
     assert!(shown.contains("first line\nsecond\tline"), "newlines and tabs changed: {shown:?}");
 
     for args in [vec!["list"], vec!["list", "--tree"], vec!["project", "list"]] {
@@ -68,17 +68,17 @@ fn human_stdout_sanitizes_show_lists_sprint_project_messages_and_log() {
     assert_human_output_is_sanitized(run_human(
         &db,
         "en",
-        &["create", "--project", "MYTASK", "--type", "Task", "--summary", HOSTILE],
+        &["create", "--project", "TASK", "--type", "Task", "--summary", HOSTILE],
     ));
     let edited = format!("{HOSTILE} edited");
-    assert_human_output_is_sanitized(run_human(&db, "en", &["edit", "MYTASK-2", "--summary", &edited]));
+    assert_human_output_is_sanitized(run_human(&db, "en", &["edit", "TASK-2", "--summary", &edited]));
 }
 
 #[test]
 fn json_output_round_trips_original_control_characters() {
     let (_temp, db, _sprint_id) = populated_database();
 
-    let shown = json(&run(&db, &["show", "MYTASK-1", "--comments"]));
+    let shown = json(&run(&db, &["show", "TASK-1", "--comments"]));
     assert_eq!(shown["summary"], HOSTILE);
     assert_eq!(shown["description"], format!("first line\nsecond\tline {HOSTILE}"));
     assert_eq!(shown["labels"], serde_json::json!([HOSTILE]));

@@ -39,11 +39,14 @@ pub fn take_ledger_names(command: &mut Command) -> AppResult<Option<String>> {
             keys.push(&mut arguments.key);
             keys.push(&mut arguments.other);
         }
-        Command::Sprint(arguments) => {
-            if let SprintCommand::Add { keys: issues, .. } | SprintCommand::Remove { keys: issues } = &mut arguments.command {
-                keys.extend(issues.iter_mut());
-            }
-        }
+        Command::Sprint(arguments) => match &mut arguments.command {
+            SprintCommand::Add { keys: issues, .. } | SprintCommand::Remove { keys: issues } => keys.extend(issues.iter_mut()),
+            SprintCommand::Start { id, linked: false }
+            | SprintCommand::Complete { id, linked: false, .. }
+            | SprintCommand::Delete { id, linked: false, .. }
+            | SprintCommand::Edit(crate::cli::SprintEditArgs { id, linked: false, .. }) => keys.push(id),
+            _ => {}
+        },
         Command::Points(arguments) => match &mut arguments.command {
             PointsCommand::Rules {
                 command: Some(PointRulesCommand::Add { parent, .. }),

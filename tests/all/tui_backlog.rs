@@ -15,7 +15,7 @@ use rs_tickets::tui::{editor::NoopEditor, ui};
 fn project_fixture() -> (TempDir, PathBuf) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    Store::open(&db).unwrap().create_project("MYTASK", "Tasks", "test").unwrap();
+    Store::open(&db).unwrap().create_project("TASK", "Tasks", "test").unwrap();
     (temp, db)
 }
 
@@ -23,7 +23,7 @@ fn create_issue(store: &mut Store, issue_type: &str, summary: &str, parent: Opti
     store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: issue_type.into(),
                 summary: summary.into(),
                 parent,
@@ -44,7 +44,7 @@ fn create_sprint(store: &mut Store, name: &str) -> i64 {
     store
         .create_sprint(
             CreateSprintInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 name: Some(name.into()),
                 start: None,
                 end: None,
@@ -103,12 +103,12 @@ fn backlog_key_filters_restores_and_search_clears_the_backlog_mode() {
     store.add_to_sprint(sprint, std::slice::from_ref(&sprint_issue), "test").unwrap();
     drop(store);
 
-    let original = "project = MYTASK ORDER BY key ASC";
+    let original = "project = TASK ORDER BY key ASC";
     let mut app = open_app(&db, original, Lang::En);
     app.handle_key(Key::Char('b')).unwrap();
     assert_eq!(
         app.query(),
-        "project = MYTASK AND sprint is EMPTY AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC"
+        "project = TASK AND sprint is EMPTY AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC"
     );
     assert_eq!(app.visible_keys(), vec![backlog.as_str()]);
     assert!(render(&app, 110, 28).lines().nth(1).unwrap().trim_start().starts_with("Backlog"));
@@ -138,7 +138,7 @@ fn backlog_uses_the_parent_sprint_for_subtasks() {
     store.add_to_sprint(sprint, std::slice::from_ref(&parent), "test").unwrap();
     drop(store);
 
-    let mut app = open_app(&db, "project = MYTASK ORDER BY key ASC", Lang::En);
+    let mut app = open_app(&db, "project = TASK ORDER BY key ASC", Lang::En);
     app.handle_key(Key::Char('b')).unwrap();
     assert_eq!(app.visible_keys(), vec![visible.as_str()]);
     assert!(!app.visible_keys().contains(&parent.as_str()));
@@ -153,7 +153,7 @@ fn list_issue_can_be_added_to_a_future_sprint_and_disappears_from_backlog() {
     let sprint = create_sprint(&mut store, "Week-49");
     drop(store);
 
-    let mut app = open_app(&db, "project = MYTASK", Lang::En);
+    let mut app = open_app(&db, "project = TASK", Lang::En);
     app.handle_key(Key::Char('b')).unwrap();
     super::support::tui_command(&mut app, "sprint move");
     assert!(render(&app, 90, 24).contains("Week-49"));
@@ -172,7 +172,7 @@ fn detail_uses_the_displayed_issue_when_adding_a_nested_issue_to_a_sprint() {
     let sprint = create_sprint(&mut store, "Detail target");
     drop(store);
 
-    let mut app = open_app(&db, "project = MYTASK ORDER BY key ASC", Lang::En);
+    let mut app = open_app(&db, "project = TASK ORDER BY key ASC", Lang::En);
     app.handle_key(Key::Char('l')).unwrap();
     app.handle_key(Key::Down).unwrap();
     assert_eq!(app.selected_key(), Some(task.as_str()));
@@ -195,7 +195,7 @@ fn current_sprint_choice_marks_current_and_can_move_the_issue_to_backlog() {
     store.add_to_sprint(sprint, std::slice::from_ref(&issue), "test").unwrap();
     drop(store);
 
-    let mut app = open_app(&db, "project = MYTASK", Lang::En);
+    let mut app = open_app(&db, "project = TASK", Lang::En);
     super::support::tui_command(&mut app, "sprint move");
     let modal = render(&app, 90, 24);
     assert!(modal.contains("Move to backlog"), "{modal}");
@@ -215,7 +215,7 @@ fn epic_and_subtask_report_why_they_cannot_be_added_to_a_sprint() {
     create_sprint(&mut store, "Week-50");
     drop(store);
 
-    let mut app = open_app(&db, "project = MYTASK ORDER BY key ASC", Lang::Ja);
+    let mut app = open_app(&db, "project = TASK ORDER BY key ASC", Lang::Ja);
     super::support::tui_command(&mut app, "sprint move");
     assert_eq!(app.status_message(), Some("エピックはスプリントに入れられません"));
 
@@ -235,7 +235,7 @@ fn issue_move_reports_when_no_active_or_future_sprint_exists() {
     create_issue(&mut store, "Task", "Unplanned", None);
     drop(store);
 
-    let mut app = open_app(&db, "project = MYTASK", Lang::Ja);
+    let mut app = open_app(&db, "project = TASK", Lang::Ja);
     super::support::tui_command(&mut app, "sprint move");
     assert_eq!(
         app.status_message(),
@@ -261,7 +261,7 @@ fn detail_shows_open_sprint_name_and_dash_for_backlog_or_closed_sprint() {
     store.complete_sprint(closed_sprint, "backlog", "test").unwrap();
     drop(store);
 
-    let mut app = open_app(&db, "project = MYTASK ORDER BY key ASC", Lang::En);
+    let mut app = open_app(&db, "project = TASK ORDER BY key ASC", Lang::En);
     app.handle_key(Key::Enter).unwrap();
     let open = render(&app, 90, 32);
     assert!(open.contains("Sprint: Week-48"), "{open}");
@@ -287,7 +287,7 @@ fn list_and_detail_help_moves_sprint_writes_to_commands() {
     create_issue(&mut store, "Task", "Help target", None);
     drop(store);
 
-    let mut app = open_app(&db, "project = MYTASK", Lang::En);
+    let mut app = open_app(&db, "project = TASK", Lang::En);
     super::support::show_full_footer(&mut app);
     let list = render(&app, 160, 28);
     assert!(!list.contains("m  sprint") && list.contains("b  Backlog"), "{list}");

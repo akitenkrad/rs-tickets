@@ -106,6 +106,30 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
         }
         return print(&commands::all_stores(&cli.command, cli.json, cli.lang)?, cli.json);
     }
+    if let Command::Sprint(arguments) = &cli.command
+        && commands::wants_sprint_group(&arguments.command)
+    {
+        let Command::Sprint(arguments) = cli.command else { unreachable!() };
+        let (report, failed) = commands::execute_group(
+            arguments.command,
+            cli.db.is_some() || cli.store.is_some(),
+            &cli.actor,
+            cli.json,
+            cli.lang,
+            |name, store| {
+                commit_and_sync(store, &["--store".into(), name.into()], cli.lang);
+                if let Err(error) = rs_tickets::snapshot::write_configured(store) {
+                    output::human_stderr(&rs_tickets::i18n::snapshot_warning(cli.lang, &error.to_string()));
+                }
+            },
+        )?;
+        if failed && !cli.json {
+            output::human_stderr(&report);
+        } else {
+            write_stdout(&report, cli.json)?;
+        }
+        return Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS });
+    }
     // A key with a ledger name (`work:TASK-12`) chooses the ledger before the other stages (05 §9.3).
     let key_store = commands::take_ledger_names(&mut cli.command)?;
     let chosen = selection::select(cli.db.as_deref(), cli.store.as_deref(), key_store.as_deref())?;
@@ -162,7 +186,8 @@ fn execute(mut cli: Cli) -> AppResult<ExitCode> {
                 let output = commands::sync_rebuild(&path, cli.json, cli.lang)?;
                 return print(&output, cli.json);
             }
-            Some(SyncCommand::Verify | SyncCommand::Status) => {}
+            Some(SyncCommand::Verify) => commands::warn_verified_head(&path, cli.lang)?,
+            Some(SyncCommand::Status) => {}
         }
     } else if !matches!(cli.command, Command::Tui(_))
         && let Some(root) = ledger::root_of_database(&path)

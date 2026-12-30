@@ -21,15 +21,15 @@ fn fixture_with_lang(lang: Lang) -> (TempDir, App) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "幅検査", "test").unwrap();
-    store.add_status("MYTASK", "今日やる", "new", true, None, "test").unwrap();
-    store.allow_transition("MYTASK", Some("To Do"), "今日やる", None, "test").unwrap();
-    store.allow_transition("MYTASK", Some("To Do"), "In Progress", None, "test").unwrap();
+    store.create_project("TASK", "幅検査", "test").unwrap();
+    store.add_status("TASK", "今日やる", "new", true, None, "test").unwrap();
+    store.allow_transition("TASK", Some("To Do"), "今日やる", None, "test").unwrap();
+    store.allow_transition("TASK", Some("To Do"), "In Progress", None, "test").unwrap();
     let today = rs_tickets::clock::today().unwrap();
     let epic = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Epic".into(),
                 summary: "ローカルチケット管理への移行".into(),
                 parent: None,
@@ -46,7 +46,7 @@ fn fixture_with_lang(lang: Lang) -> (TempDir, App) {
     let japanese = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "JIRA から全件を取り込んで照合する".into(),
                 parent: Some(epic.key.clone()),
@@ -64,7 +64,7 @@ fn fixture_with_lang(lang: Lang) -> (TempDir, App) {
     let english = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "TUI の一覧と詳細を実装する".into(),
                 parent: Some(epic.key),
@@ -85,7 +85,7 @@ fn fixture_with_lang(lang: Lang) -> (TempDir, App) {
         store
             .create_issue(
                 CreateIssueInput {
-                    project: "MYTASK".into(),
+                    project: "TASK".into(),
                     issue_type: "Task".into(),
                     summary: if index == 6 {
                         "日付を持たない十番目の課題".into()
@@ -107,7 +107,7 @@ fn fixture_with_lang(lang: Lang) -> (TempDir, App) {
     let sprint = store
         .create_sprint(
             CreateSprintInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 name: Some("Week-49・日本語".into()),
                 start: Some(today.checked_sub(3.days()).unwrap().to_string()),
                 end: Some(today.checked_add(3.days()).unwrap().to_string()),
@@ -121,7 +121,7 @@ fn fixture_with_lang(lang: Lang) -> (TempDir, App) {
     drop(store);
     let mut app = App::open_with_editor(
         &db,
-        Some("project = MYTASK ORDER BY key ASC".into()),
+        Some("project = TASK ORDER BY key ASC".into()),
         GraphicsPreference::Off,
         lang,
         Box::new(NoopEditor),
@@ -282,8 +282,8 @@ fn display_width_helpers_pad_and_truncate_full_width_text() {
 fn display_table_aligns_columns_with_japanese_and_english_cells() {
     let rows = vec![
         vec!["キー".to_owned(), "ステータス".to_owned(), "件名".to_owned()],
-        vec!["MYTASK-1".to_owned(), "今日やる".to_owned(), "日本語".to_owned()],
-        vec!["MYTASK-10".to_owned(), "In Progress".to_owned(), "English".to_owned()],
+        vec!["TASK-1".to_owned(), "今日やる".to_owned(), "日本語".to_owned()],
+        vec!["TASK-10".to_owned(), "In Progress".to_owned(), "English".to_owned()],
     ];
     let lines = rs_tickets::text::format_table(&rows);
     let separators = lines
@@ -902,8 +902,8 @@ fn list_detail_sprint_and_wbs_keep_columns_and_borders_at_110_and_80_cells() {
     for (width, height) in [(110, 28), (80, 26)] {
         let (_temp, mut app) = fixture();
         let list = draw(&app, width, height);
-        let ja_row = row_with(&list, width, height, "MYTASK-2");
-        let en_row = row_with(&list, width, height, "MYTASK-3");
+        let ja_row = row_with(&list, width, height, "TASK-2");
+        let en_row = row_with(&list, width, height, "TASK-3");
         assert_eq!(find_symbol(&list, width, ja_row, "今"), find_ascii(&list, width, en_row, "In Progress"));
         assert_eq!(find_ascii(&list, width, ja_row, "High"), find_ascii(&list, width, en_row, "Medium"));
         assert_eq!(find_ascii(&list, width, ja_row, &ja_year), find_ascii(&list, width, en_row, &en_year));
@@ -920,8 +920,8 @@ fn list_detail_sprint_and_wbs_keep_columns_and_borders_at_110_and_80_cells() {
         app.handle_key(Key::Char('o')).unwrap();
         app.handle_key(Key::Char('o')).unwrap();
         let sprint = draw(&app, width, height);
-        let ja_row = row_with(&sprint, width, height, "MYTASK-2");
-        let en_row = row_with(&sprint, width, height, "MYTASK-3");
+        let ja_row = row_with(&sprint, width, height, "TASK-2");
+        let en_row = row_with(&sprint, width, height, "TASK-3");
         assert_eq!(
             find_symbol(&sprint, width, ja_row, "今"),
             find_ascii(&sprint, width, en_row, "In Progress")
@@ -934,9 +934,9 @@ fn list_detail_sprint_and_wbs_keep_columns_and_borders_at_110_and_80_cells() {
 
         app.handle_key(Key::Char('4')).unwrap();
         let wbs = draw(&app, width, height);
-        let short = row_with(&wbs, width, height, "MYTASK-2");
-        let long = row_with(&wbs, width, height, "MYTASK-10");
-        assert_eq!(find_ascii(&wbs, width, short, "MYTASK"), find_ascii(&wbs, width, long, "MYTASK"));
+        let short = row_with(&wbs, width, height, "TASK-2");
+        let long = row_with(&wbs, width, height, "TASK-10");
+        assert_eq!(find_ascii(&wbs, width, short, "TASK"), find_ascii(&wbs, width, long, "TASK"));
         assert_eq!(find_symbol(&wbs, width, short, "J"), find_symbol(&wbs, width, long, "日"));
         let month_header = (48..width).map(|x| wbs[(x, 2)].symbol()).collect::<String>();
         let starts = month_header.match_indices("20").map(|(start, _)| start).collect::<Vec<_>>();

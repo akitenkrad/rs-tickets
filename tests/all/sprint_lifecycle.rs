@@ -6,12 +6,12 @@ use super::support::{create_project, error_json, json, run, run_at};
 fn sprint_start_prechecks_active_conflicts_and_fills_a_missing_start() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let first = json(&run(
         &db,
-        &["sprint", "create", "--project", "MYTASK", "--name", "First", "--end", "2027-01-07"],
+        &["sprint", "create", "--project", "TASK", "--name", "First", "--end", "2027-01-07"],
     ));
-    let second = json(&run(&db, &["sprint", "create", "--project", "MYTASK", "--name", "Second"]));
+    let second = json(&run(&db, &["sprint", "create", "--project", "TASK", "--name", "Second"]));
     let first_id = first["id"].as_i64().unwrap().to_string();
     let second_id = second["id"].as_i64().unwrap().to_string();
 
@@ -29,10 +29,10 @@ fn sprint_start_prechecks_active_conflicts_and_fills_a_missing_start() {
 fn sprint_days_left_is_clamped_and_closed_sprints_cannot_be_edited() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let sprint = json(&run(
         &db,
-        &["sprint", "create", "--project", "MYTASK", "--start", "2026-12-01", "--end", "2026-12-05"],
+        &["sprint", "create", "--project", "TASK", "--start", "2026-12-01", "--end", "2026-12-05"],
     ));
     let id = sprint["id"].as_i64().unwrap().to_string();
     json(&run(&db, &["sprint", "start", &id]));
@@ -49,14 +49,14 @@ fn sprint_days_left_is_clamped_and_closed_sprints_cannot_be_edited() {
 fn sprint_list_orders_states_and_dates_and_filters_repeated_state_options() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let closed = json(&run(
         &db,
         &[
             "sprint",
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--name",
             "Closed",
             "--start",
@@ -74,7 +74,7 @@ fn sprint_list_orders_states_and_dates_and_filters_repeated_state_options() {
             "sprint",
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--name",
             "Active",
             "--start",
@@ -91,7 +91,7 @@ fn sprint_list_orders_states_and_dates_and_filters_repeated_state_options() {
             "sprint",
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--name",
             "Later",
             "--start",
@@ -106,7 +106,7 @@ fn sprint_list_orders_states_and_dates_and_filters_repeated_state_options() {
             "sprint",
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--name",
             "Earlier",
             "--start",
@@ -115,11 +115,11 @@ fn sprint_list_orders_states_and_dates_and_filters_repeated_state_options() {
             "2026-12-14",
         ],
     ));
-    let undated = json(&run(&db, &["sprint", "create", "--project", "MYTASK", "--name", "Undated"]));
+    let undated = json(&run(&db, &["sprint", "create", "--project", "TASK", "--name", "Undated"]));
     let undated_id = undated["id"].as_i64().unwrap().to_string();
     json(&run(&db, &["sprint", "edit", &undated_id, "--clear-start"]));
 
-    let listed = json(&run(&db, &["sprint", "list", "--project", "MYTASK"]));
+    let listed = json(&run(&db, &["sprint", "list", "--project", "TASK"]));
     let names = listed["sprints"]
         .as_array()
         .unwrap()
@@ -130,7 +130,7 @@ fn sprint_list_orders_states_and_dates_and_filters_repeated_state_options() {
 
     let open = json(&run(
         &db,
-        &["sprint", "list", "--project", "MYTASK", "--state", "active", "--state", "future"],
+        &["sprint", "list", "--project", "TASK", "--state", "active", "--state", "future"],
     ));
     assert!(open["sprints"].as_array().unwrap().iter().all(|sprint| sprint["state"] != "closed"));
 }

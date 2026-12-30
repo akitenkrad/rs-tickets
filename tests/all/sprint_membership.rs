@@ -6,15 +6,15 @@ use super::support::{create_project, create_task, error_json, json, run};
 fn sprint_membership_reassigns_only_level_zero_and_subtasks_follow_the_parent() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let task = create_task(&db, "Task");
-    let epic = json(&run(&db, &["create", "--project", "MYTASK", "--type", "Epic", "--summary", "Epic"]));
+    let epic = json(&run(&db, &["create", "--project", "TASK", "--type", "Epic", "--summary", "Epic"]));
     let subtask = json(&run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Subtask",
             "--parent",
@@ -23,8 +23,8 @@ fn sprint_membership_reassigns_only_level_zero_and_subtasks_follow_the_parent() 
             "Child",
         ],
     ));
-    let first = json(&run(&db, &["sprint", "create", "--project", "MYTASK", "--name", "First"]));
-    let second = json(&run(&db, &["sprint", "create", "--project", "MYTASK", "--name", "Second"]));
+    let first = json(&run(&db, &["sprint", "create", "--project", "TASK", "--name", "First"]));
+    let second = json(&run(&db, &["sprint", "create", "--project", "TASK", "--name", "Second"]));
     let first_id = first["id"].as_i64().unwrap().to_string();
     let second_id = second["id"].as_i64().unwrap().to_string();
 

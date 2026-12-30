@@ -503,7 +503,7 @@ pub struct SyncReport {
     pub imported_groups: usize,
     /// Commits that reached the remote.
     pub pushed_commits: u64,
-    /// Whether writes left uncommitted were committed first.
+    /// Whether writes left uncommitted were committed before merging.
     pub committed_pending: bool,
     /// Issues and sprints this replica renumbered (05 §6.2).
     pub rekeyed: Vec<Rekeyed>,
@@ -522,7 +522,7 @@ impl SyncReport {
 }
 
 /// `rs-tickets sync`: takes the lock (or asks its holder for another round and returns `busy`),
-/// then goes round — commit what was left, fetch, merge, apply the new groups, push, and from the
+/// then goes round — fetch and check, commit what was left, merge, apply the new groups, push, and from the
 /// fetch again when the push lost a race (at most 3 pushes) — once more whenever `sync.again`
 /// appeared meanwhile (at most 5 rounds). Every round is recorded in `sync.log` and
 /// `sync-state.json`; a failure is also returned as the error.
@@ -663,24 +663,23 @@ fn rekey_and_commit(store: &mut Store, root: &Path, report: &mut SyncReport, act
 fn round(store: &mut Store, root: &Path, report: &mut SyncReport, actor: &str) -> AppResult<()> {
     let replica = own_replica(store)?;
     let repo = Repo::new(root).with_identity(replica.as_deref().unwrap_or("local"));
+    report.remote = remote_url(&repo)?.is_some();
+    let mut incoming = if report.remote { fetch_checked_main(&repo)? } else { None };
     if let Some(replica) = &replica
         && commit_leftovers(&repo, root, replica)?
     {
         report.committed_pending = true;
     }
-    if remote_url(&repo)?.is_none() {
-        report.remote = false;
+    if !report.remote {
         report.imported_groups += store.catch_up_ledger()?;
         rekey_and_commit(store, root, report, actor)?;
         // A renumbering commit is a write like any other; without a remote, committing is all.
         return Ok(());
     }
-    report.remote = true;
     for attempt in 1..=MAX_PUSH_ATTEMPTS {
-        let (tracked, imported) = fetch_merge_catch_up(store, &repo)?;
-        report.imported_groups += imported;
+        report.imported_groups += merge_catch_up(store, &repo, incoming.as_deref())?;
         rekey_and_commit(store, root, report, actor)?;
-        let ahead = unpushed(&repo, tracked)?;
+        let ahead = unpushed(&repo, incoming.is_some())?;
         if ahead == 0 {
             return Ok(());
         }
@@ -690,7 +689,7 @@ fn round(store: &mut Store, root: &Path, report: &mut SyncReport, actor: &str) -
                 report.pushed_commits += ahead;
                 return Ok(());
             }
-            Err(failure) if lost_race(&failure) && attempt < MAX_PUSH_ATTEMPTS => {}
+            Err(failure) if lost_race(&failure) && attempt < MAX_PUSH_ATTEMPTS => incoming = fetch_checked_main(&repo)?,
             Err(failure) => {
                 return Err(AppError::Invalid(if lost_race(&failure) {
                     format!("the push was rejected {MAX_PUSH_ATTEMPTS} times: {}", failure.message())
@@ -703,37 +702,50 @@ fn round(store: &mut Store, root: &Path, report: &mut SyncReport, actor: &str) -
     Ok(())
 }
 
-/// Fetches and merges origin/main while the caller holds [`SyncLock`], then applies received
-/// operation groups. `sync` and `import inbox` share this exact ordering.
-pub(crate) fn fetch_merge_catch_up(store: &mut Store, repo: &Repo) -> AppResult<(bool, usize)> {
+fn fetch_checked_main(repo: &Repo) -> AppResult<Option<String>> {
     repo.check(&["fetch", "-q", "origin"])?;
-    let tracked = repo.succeeds(&["rev-parse", "-q", "--verify", REMOTE_BRANCH])?;
-    if tracked {
-        merge(repo)?;
+    checked_remote_main(repo)
+}
+
+fn checked_remote_main(repo: &Repo) -> AppResult<Option<String>> {
+    if !repo.succeeds(&["rev-parse", "-q", "--verify", REMOTE_BRANCH])? {
+        return Ok(None);
     }
-    Ok((tracked, store.catch_up_ledger()?))
+    let commit = repo.commit_id(REMOTE_BRANCH)?;
+    repo.check_ledger_tree(&commit)?;
+    Ok(Some(commit))
+}
+
+fn merge_catch_up(store: &mut Store, repo: &Repo, incoming: Option<&str>) -> AppResult<usize> {
+    if let Some(commit) = incoming {
+        merge(repo, commit)?;
+    }
+    store.catch_up_ledger()
+}
+
+/// Retries the fetch and merge after an inbox claim loses a push race.
+pub(crate) fn fetch_merge_catch_up(store: &mut Store, repo: &Repo) -> AppResult<usize> {
+    let incoming = fetch_checked_main(repo)?;
+    merge_catch_up(store, repo, incoming.as_deref())
 }
 
 /// Performs the pre-import part of a sync round while an inbox caller holds [`SyncLock`].
 pub(crate) fn prepare_inbox_locked(store: &mut Store, root: &Path, skip_fetch: bool) -> AppResult<Repo> {
     let replica = own_replica(store)?;
     let repo = Repo::new(root).with_identity(replica.as_deref().unwrap_or("local"));
+    let incoming = if skip_fetch { None } else { fetch_checked_main(&repo)? };
     if let Some(replica) = &replica {
         commit_leftovers(&repo, root, replica)?;
     }
-    if skip_fetch {
-        store.catch_up_ledger()?;
-    } else {
-        fetch_merge_catch_up(store, &repo)?;
-    }
+    merge_catch_up(store, &repo, incoming.as_deref())?;
     Ok(repo)
 }
 
 /// Merges the fetched `main`. Every machine writes only its own directory, so a conflict means
 /// that someone wrote into another machine's directory: the merge is aborted, the work tree left as
 /// it was, and the sync fails. Nothing is resolved automatically.
-fn merge(repo: &Repo) -> AppResult<()> {
-    match run_waiting_for_index(repo, &["merge", "-q", "--no-edit", "--no-verify", REMOTE_BRANCH])? {
+fn merge(repo: &Repo, commit: &str) -> AppResult<()> {
+    match run_waiting_for_index(repo, &["merge", "-q", "--no-edit", "--no-verify", commit])? {
         Ok(_) => Ok(()),
         Err(failure) => {
             if repo.succeeds(&["rev-parse", "-q", "--verify", "MERGE_HEAD"])? {
@@ -869,10 +881,8 @@ pub fn fetch_before_create(store: &mut Store) -> usize {
             Some(Err(failure)) => return Err(failure.into()),
             Some(Ok(_)) => {}
         }
-        if repo.succeeds(&["rev-parse", "-q", "--verify", REMOTE_BRANCH])? {
-            merge(&repo)?;
-        }
-        Ok(Some(store.catch_up_ledger()?))
+        let incoming = checked_remote_main(&repo)?;
+        Ok(Some(merge_catch_up(store, &repo, incoming.as_deref())?))
     })();
     match result {
         Ok(Some(imported)) => {

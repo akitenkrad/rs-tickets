@@ -6,34 +6,14 @@ use crate::support::{create_project, error_json, json, run};
 fn create_rejects_impossible_malformed_and_reversed_dates() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     for args in [
+        vec!["create", "--project", "TASK", "--type", "Task", "--summary", "Bad", "--due", "2026-02-30"],
+        vec!["create", "--project", "TASK", "--type", "Task", "--summary", "Bad", "--start", "2026/1/1"],
         vec![
             "create",
             "--project",
-            "MYTASK",
-            "--type",
-            "Task",
-            "--summary",
-            "Bad",
-            "--due",
-            "2026-02-30",
-        ],
-        vec![
-            "create",
-            "--project",
-            "MYTASK",
-            "--type",
-            "Task",
-            "--summary",
-            "Bad",
-            "--start",
-            "2026/1/1",
-        ],
-        vec![
-            "create",
-            "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -52,13 +32,13 @@ fn create_rejects_impossible_malformed_and_reversed_dates() {
 fn edit_validates_the_complete_resulting_date_pair() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let issue = json(&run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -83,14 +63,14 @@ fn edit_validates_the_complete_resulting_date_pair() {
 fn date_input_acceptance_boundary_is_byte_stable() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
 
     let accepted = run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -113,7 +93,7 @@ fn date_input_acceptance_boundary_is_byte_stable() {
     ] {
         let output = run(
             &db,
-            &["create", "--project", "MYTASK", "--type", "Task", "--summary", "Boundary", "--due", value],
+            &["create", "--project", "TASK", "--type", "Task", "--summary", "Boundary", "--due", value],
         );
         assert_eq!(error_json(&output, 1)["code"], "invalid", "unexpectedly accepted {value:?}");
     }
@@ -123,14 +103,14 @@ fn date_input_acceptance_boundary_is_byte_stable() {
 fn supported_date_limits_remain_usable_across_reads_and_snapshot_generation() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
 
     json(&run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -148,7 +128,7 @@ fn supported_date_limits_remain_usable_across_reads_and_snapshot_generation() {
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -161,7 +141,7 @@ fn supported_date_limits_remain_usable_across_reads_and_snapshot_generation() {
 
     for args in [
         vec!["list"],
-        vec!["show", "MYTASK-1"],
+        vec!["show", "TASK-1"],
         vec!["stats"],
         vec!["list", "--tree"],
         vec!["list", "--jql", "due <= \"9999-12-31\""],
@@ -178,7 +158,7 @@ fn supported_date_limits_remain_usable_across_reads_and_snapshot_generation() {
 fn enormous_relative_dates_and_end_of_day_overflow_are_input_errors() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
 
     for query in ["due < -100000000d", "due > 100000000d", "created <= \"9999-12-31\""] {
         let error = error_json(&run(&db, &["list", "--jql", query]), 1);

@@ -505,11 +505,11 @@ fn tui_write_uses_the_same_operation_log_path() {
     if std::env::var_os(CHILD).is_some() {
         let db = PathBuf::from(std::env::var_os("RS_TICKETS_TUI_OPLOG_DB").unwrap());
         let oplog = PathBuf::from(std::env::var_os("RS_TICKETS_OPLOG").unwrap());
-        json(&run(&db, &["project", "create", "MYTASK", "--name", "MYTASK"]));
+        json(&run(&db, &["project", "create", "TASK", "--name", "TASK"]));
         let before = read_operations(&oplog).len();
         let mut app = App::open_with_editor(
             &db,
-            Some("project = MYTASK".to_owned()),
+            Some("project = TASK".to_owned()),
             GraphicsPreference::Off,
             Lang::En,
             Box::new(NoopEditor),

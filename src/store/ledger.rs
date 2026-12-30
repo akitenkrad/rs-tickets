@@ -11,7 +11,7 @@
 //! `local/replica.toml`. The database records the ledger it belongs to in `sync_meta`, together
 //! with how far it has read each log file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -222,7 +222,7 @@ fn register_store(file: &Path, name: &str, root: &Path) -> AppResult<()> {
     write_atomically(file, document.to_string().as_bytes())
 }
 
-fn write_atomically(path: &Path, bytes: &[u8]) -> AppResult<()> {
+pub(super) fn write_atomically(path: &Path, bytes: &[u8]) -> AppResult<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
@@ -344,6 +344,30 @@ fn ledger_files(root: &Path) -> AppResult<Vec<(String, PathBuf)>> {
         }
     }
     Ok(files)
+}
+
+/// Finds the last number of a deleted sprint so a linked deletion can be retried by number.
+pub(super) fn deleted_sprint_uid(root: &Path, candidates: &BTreeSet<EntityUid>, number: u64) -> AppResult<Option<EntityUid>> {
+    let mut claims = BTreeMap::new();
+    for op in read_new_groups(root, &BTreeMap::new())?.0.into_iter().flatten() {
+        if candidates.contains(&op.target) {
+            let (create, rekey) = claims.entry(op.target).or_insert((None, None));
+            match op.action {
+                crate::sync::Operation::SprintCreate { seq, .. } if create.is_none_or(|(clock, _)| op.hlc < clock) => {
+                    *create = Some((op.hlc, seq));
+                }
+                crate::sync::Operation::SprintRekey { seq } if rekey.is_none_or(|(clock, _)| op.hlc > clock) => {
+                    *rekey = Some((op.hlc, seq));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut matches = claims
+        .into_iter()
+        .filter_map(|(uid, (create, rekey))| rekey.or(create).filter(|(_, seq)| *seq == number).map(|_| uid));
+    let first = matches.next();
+    Ok(first.filter(|_| matches.next().is_none()))
 }
 
 /// Reads the groups of every log file after the recorded offsets. Returns the groups in file
@@ -948,8 +972,12 @@ pub fn clone(name: &str, url: &str) -> AppResult<CloneReport> {
     }
     fs::create_dir_all(data.join("stores"))?;
     let result = (|| -> AppResult<CloneReport> {
-        crate::git::Repo::clone_into(url, "main", &root)??;
-        crate::git::Repo::new(&root).check(&["config", "http.postBuffer", HTTP_POST_BUFFER])?;
+        crate::git::Repo::clone_without_checkout(url, "main", &root)??;
+        let repo = crate::git::Repo::new(&root);
+        let commit = repo.commit_id("HEAD")?;
+        repo.check_ledger_tree(&commit)?;
+        repo.check(&["checkout", "-q", "--no-recurse-submodules", "-B", "main", &commit])?;
+        repo.check(&["config", "http.postBuffer", HTTP_POST_BUFFER])?;
         let info = read_ledger(&root)?;
         fs::create_dir_all(root.join("local"))?;
         let rebuilt = rebuild(&root)?;

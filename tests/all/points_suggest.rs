@@ -172,6 +172,42 @@ mod external {
         .unwrap();
     }
 
+    #[test]
+    fn external_policy_keeps_the_estimator_from_starting_in_cli_and_tui() {
+        let (_temp, db) = fixture();
+        create(&db, "Task", "Local rule", &[]);
+        create(&db, "Task", "Needs estimate", &[]);
+        let marker = db.with_extension("started");
+        for flag in ["false", "'true'", "["] {
+            estimator(
+                &db,
+                "touch \"$1\"\nprintf '{\"suggestions\":[]}'\n",
+                &[&marker],
+                &format!("external = {flag}\n[[points.rules]]\nsummary='Local rule'\npoints=3"),
+            );
+            let output = run(&db, &["points", "suggest", "--lang", "ja"]);
+            assert!(!marker.exists(), "estimator started with external = {flag}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report = json(&output);
+            let rows = report["suggestions"].as_array().unwrap();
+            if flag != "[" {
+                assert_eq!(rows[0]["points"], 3.0);
+            }
+            assert_eq!(rows[1]["status"], "undecided");
+            assert_eq!(rows[1]["reason"], "この台帳では外部への送信が禁止されている");
+
+            // Open the TUI before damaging its configuration, as when another process edits it.
+            let config = db.with_file_name("config.toml");
+            let original = std::fs::read_to_string(&config).unwrap();
+            std::fs::write(&config, "").unwrap();
+            let mut app = App::open_with_editor(&db, None, GraphicsPreference::Off, Lang::En, Box::new(NoopEditor)).unwrap();
+            std::fs::write(config, original).unwrap();
+            tui_command(&mut app, "points suggest all");
+            wait_for_popup(&mut app, "Point suggestions");
+            assert!(!marker.exists(), "TUI estimator started with external = {flag}");
+        }
+    }
+
     fn reply(db: &Path, response: &Value) {
         let path = db.with_extension("response.json");
         std::fs::write(&path, response.to_string()).unwrap();
@@ -761,4 +797,65 @@ fn tui_all_ledgers_apply_to_the_focused_or_selected_ledger() {
     wait_for_popup(&mut app, "Point suggestions");
     app.handle_key(Key::Enter).unwrap();
     assert_eq!(show(&second, "PROJ-1")["story_points"], 3.0);
+}
+
+#[cfg(unix)]
+#[test]
+fn ledger_command_and_guide_settings_are_rejected_before_estimation() {
+    use super::sync_p3_git::{Machine, Remote, create, stderr};
+
+    let remote = Remote::new();
+    let machine = Machine::new(&remote);
+    machine.init("example", None);
+    machine.ok("example", &["project", "create", "DEMO", "--name", "Example"]);
+    create(&machine, "example", "Needs an estimate");
+
+    let marker = machine.home.path().join("started");
+    let script = machine.home.path().join("estimate.sh");
+    std::fs::write(&script, "touch \"$1\"\nprintf '{\"suggestions\":[]}'\n").unwrap();
+    let command = format!(
+        "['/bin/sh', {}, {}]",
+        crate::support::toml_string(script.to_str().unwrap()),
+        crate::support::toml_string(marker.to_str().unwrap()),
+    );
+    let local = machine.ledger("example").join("local/config.toml");
+    for (key, value) in [
+        ("command", command.as_str()),
+        ("guide_file", "'no-such-guide.md'"),
+        ("guide_heading", "'Estimate'"),
+    ] {
+        // The shared command is only present for the guide cases.
+        std::fs::write(
+            machine.data().join("config.toml"),
+            if key == "command" {
+                String::new()
+            } else {
+                format!("[points.suggest]\ncommand = {command}\n")
+            },
+        )
+        .unwrap();
+        std::fs::write(&local, format!("[points.suggest]\n{key} = {value}\n")).unwrap();
+        let output = machine.on("example", &["points", "suggest"]);
+        assert!(!marker.exists(), "{key} started the estimator");
+        assert_eq!(output.status.code(), Some(1), "{key}: {output:?}");
+        let error = stderr(&output);
+        assert!(error.contains(&format!("points.suggest.{key}")) && error.contains("shared"), "{error}");
+        assert!(!error.contains("no-such-guide.md"), "{error}");
+    }
+}
+
+#[test]
+fn model_cannot_start_with_an_option_prefix() {
+    let (temp, db) = fixture();
+    create(&db, "Task", "Needs an estimate", &[]);
+    // Use an inert custom command so the regression does not depend on an installed model CLI.
+    std::fs::write(
+        temp.path().join("config.toml"),
+        "[points.suggest]\ncommand = ['missing-estimator']\nmodel = '--example'\n",
+    )
+    .unwrap();
+    let output = run(&db, &["points", "suggest"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("points.suggest.model") && error.contains("start with"), "{output:?}");
 }

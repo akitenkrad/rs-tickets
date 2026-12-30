@@ -10,26 +10,26 @@ fn at(db: &std::path::Path, now: &str, args: &[&str]) -> serde_json::Value {
 fn burndown_reconstructs_five_local_end_of_day_snapshots_from_membership_and_transitions() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let a = at(
         &db,
         "2026-11-01T00:00:00.000Z",
-        &["create", "--project", "MYTASK", "--type", "Task", "--summary", "A"],
+        &["create", "--project", "TASK", "--type", "Task", "--summary", "A"],
     );
     let b = at(
         &db,
         "2026-11-01T00:00:00.000Z",
-        &["create", "--project", "MYTASK", "--type", "Task", "--summary", "B"],
+        &["create", "--project", "TASK", "--type", "Task", "--summary", "B"],
     );
     let c = at(
         &db,
         "2026-11-01T00:00:00.000Z",
-        &["create", "--project", "MYTASK", "--type", "Task", "--summary", "C"],
+        &["create", "--project", "TASK", "--type", "Task", "--summary", "C"],
     );
     let sprint = at(
         &db,
         "2026-11-01T00:00:00.000Z",
-        &["sprint", "create", "--project", "MYTASK", "--start", "2026-11-01", "--end", "2026-11-05"],
+        &["sprint", "create", "--project", "TASK", "--start", "2026-11-01", "--end", "2026-11-05"],
     );
     let id = sprint["id"].as_i64().unwrap().to_string();
     at(&db, "2026-11-01T01:00:00.000Z", &["sprint", "add", &id, a["key"].as_str().unwrap()]);

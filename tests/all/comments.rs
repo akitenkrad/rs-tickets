@@ -7,11 +7,11 @@ use crate::support::{NOW, create_project, create_task, json, run, run_with_stdin
 fn comments_are_returned_oldest_first_and_stdin_is_supported() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     create_task(&db, "Discuss");
-    json(&run(&db, &["comment", "MYTASK-1", "--body", "First"]));
-    json(&run_with_stdin(&db, &["comment", "MYTASK-1", "--body-file", "-"], "Second\n"));
-    let shown = json(&run(&db, &["show", "MYTASK-1", "--comments", "--history"]));
+    json(&run(&db, &["comment", "TASK-1", "--body", "First"]));
+    json(&run_with_stdin(&db, &["comment", "TASK-1", "--body-file", "-"], "Second\n"));
+    let shown = json(&run(&db, &["show", "TASK-1", "--comments", "--history"]));
     assert_eq!(
         shown["comments"],
         json!([

@@ -27,7 +27,7 @@ impl Job {
         let worker_database = database.clone();
         let worker_cancellation = Arc::clone(&cancellation);
         thread::spawn(move || {
-            let result = plan.run(&worker_database, &worker_cancellation, lang);
+            let result = plan.run(&worker_database, &worker_cancellation, lang, false);
             let _ = sender.send(result);
         });
         Self {

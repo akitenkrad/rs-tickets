@@ -1,5 +1,7 @@
 //! User-facing English and Japanese messages.
 
+use std::path::Path;
+
 use clap::ValueEnum;
 
 use crate::config::TuiKeyMap;
@@ -2152,6 +2154,20 @@ pub fn sync_verified(lang: Lang, ledger: &str, groups: usize) -> String {
     }
 }
 
+pub(crate) fn sync_tracked_local(lang: Lang, entry: &str) -> String {
+    match lang {
+        Lang::En => format!("The commit tracks {entry} at the repository root. Remove it from the remote ledger before syncing or cloning."),
+        Lang::Ja => format!("コミットがリポジトリの最上位で {entry} を追跡しています．同期や clone の前に，同期元の台帳から取り除いてください．"),
+    }
+}
+
+pub(crate) fn sync_head_tracks_local(lang: Lang, entry: &str) -> String {
+    match lang {
+        Lang::En => format!("Warning: HEAD tracks {entry} at the repository root. This path is reserved for local data."),
+        Lang::Ja => format!("警告．HEAD がリポジトリの最上位で {entry} を追跡しています．このパスは手元のデータ専用です．"),
+    }
+}
+
 pub fn sync_verify_failed(lang: Lang, ledger: &str) -> String {
     match lang {
         Lang::En => format!("The database of ledger {ledger} differs from its operation log (run sync rebuild to replace it):"),
@@ -2524,6 +2540,27 @@ pub(crate) fn tui_parent_points_updated(lang: Lang, count: usize) -> String {
     }
 }
 
+pub(crate) fn point_suggest_shared_setting(lang: Lang, key: &str) -> String {
+    match lang {
+        Lang::En => format!("points.suggest.{key} cannot be set in a ledger's configuration. Set it in the shared config.toml."),
+        Lang::Ja => format!("points.suggest.{key} は台帳の設定では指定できません．共有の config.toml に書いてください．"),
+    }
+}
+
+pub(crate) fn point_suggest_model_option(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "points.suggest.model must not start with '-'",
+        Lang::Ja => "points.suggest.model の先頭に '-' は使えません",
+    }
+}
+
+pub(crate) fn point_suggest_command_array(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "points.suggest.command must be a TOML array of strings starting with the executable",
+        Lang::Ja => "points.suggest.command は，実行ファイルを先頭にした TOML の文字列配列で指定してください",
+    }
+}
+
 pub(crate) fn point_suggest_config(lang: Lang, path: &std::path::Path, key: &str) -> String {
     let file = path.display();
     let key = if key.starts_with("points") {
@@ -2557,6 +2594,13 @@ pub(crate) fn point_suggest_rule(lang: Lang) -> &'static str {
     match lang {
         Lang::En => "Matched a point rule",
         Lang::Ja => "Point の規則に一致",
+    }
+}
+
+pub fn point_suggest_external_blocked(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "External sending is disabled for this ledger",
+        Lang::Ja => "この台帳では外部への送信が禁止されている",
     }
 }
 
@@ -2656,6 +2700,22 @@ pub(crate) fn point_suggest_cancelled(lang: Lang) -> &'static str {
 }
 
 pub(crate) const POINT_SUGGEST_CLI_HELP: &str = "Propose story points and write the estimates you approve. Issue titles, descriptions, and parent and sibling titles are sent externally through the configured estimator command (Claude Code by default) only when you run this command with external estimation enabled. Use --no-estimate for child totals and rules only.\n\n課題の題名・説明，親と兄弟の課題の題名は，このコマンドで見積もりを依頼したときだけ，設定した外部コマンド（既定は Claude Code）を通じて外部へ送られます．";
+
+pub(crate) const CONFIG_CLI_HELP: &str = concat!(
+    "Read or change configuration. Create keys are create.default_start (today | +Nd | none), ",
+    "create.default_due (+Nd | none), and create.templates.<TYPE> (Markdown). ",
+    "transition.set_start_date and points.sum_children are Boolean and default to false. ",
+    "These settings and points.suggest.external, model, and timeout_seconds resolve by ledger, ",
+    "shared configuration, then built-in default. Use --ledger to target local/config.toml. ",
+    "Set points.suggest.command (TOML string array), guide_file, and guide_heading in the shared config.toml. ",
+    "Use config unset --ledger to remove legacy ledger values for those keys.\n\n",
+    "台帳固有の設定は --ledger で指定します．points.suggest.command（TOML の文字列配列），",
+    "guide_file，guide_heading は共有の config.toml に書いてください．",
+    "台帳側の古い値は config unset --ledger で削除できます．"
+);
+
+pub(crate) const SPRINT_UNLINK_FORCE_HELP: &str = "Discard pending creation that blocks unlinking / 作成予定を取り消して組から外す";
+pub(crate) const SPRINT_GROUPS_ALL_HELP: &str = "Include groups whose sprints have all closed / すべてのスプリントが終了した組も表示する";
 
 pub(crate) fn point_suggest_values(current: Option<f64>, points: Option<f64>) -> String {
     let value = |point: Option<f64>| point.map_or_else(|| "–".to_owned(), crate::text::format_points);
@@ -2811,5 +2871,113 @@ pub(crate) fn point_suggestion_labels(lang: Lang) -> PointSuggestionLabels {
             hint: "Space 印  a 全件  e 編集  Enter 書込  Esc 閉じる",
             failed: "失敗",
         },
+    }
+}
+
+pub(crate) enum SprintGroupMessage<'a> {
+    InvalidFile(&'a Path, &'a str),
+    InvalidMembers,
+    DuplicateUid,
+    InvalidPlan,
+    BadReference(&'a str),
+    BadNumber(&'a str),
+    BadStoreProject(&'a str),
+    DistinctStores,
+    ProjectRequired(&'a str),
+    Unavailable,
+    Unregistered(&'a str),
+    SameLedger,
+    BelongsToOtherGroup,
+    NoGroup,
+    PendingCreation,
+    CarryOverGroup,
+    CarryOverRef,
+    PreflightStopped,
+    SprintReferenceRequired,
+    ConflictingSelectors,
+    LocalGoal,
+    OtherSidesUnchanged,
+    Mismatch,
+    Candidate,
+    Group,
+    NoGroups,
+    Already,
+    Applied,
+    Failed,
+    DeleteCount(usize),
+    DeletedCount(usize),
+    CreationPending,
+    ConfirmDelete,
+}
+
+pub(crate) fn sprint_group_message(lang: Lang, message: SprintGroupMessage<'_>) -> String {
+    use SprintGroupMessage::*;
+    match (lang, message) {
+        (Lang::En, InvalidFile(path, reason)) => format!("Invalid {}: {reason}", path.display()),
+        (Lang::Ja, InvalidFile(path, reason)) => format!("{} を読み込めません（{reason}）", path.display()),
+        (Lang::En, InvalidMembers) => "Invalid sprint group members".into(),
+        (Lang::Ja, InvalidMembers) => "組に属するスプリントの記録が不正です".into(),
+        (Lang::En, DuplicateUid) => "A sprint UID appears in multiple groups".into(),
+        (Lang::Ja, DuplicateUid) => "同じスプリントの UID が複数の組にあります".into(),
+        (Lang::En, InvalidPlan) => "Invalid planned sprint creation".into(),
+        (Lang::Ja, InvalidPlan) => "スプリントの作成予定が不正です".into(),
+        (Lang::En, BadNumber(value)) => format!("Invalid sprint number {value}"),
+        (Lang::Ja, BadNumber(value)) => format!("スプリントの番号 {value} が不正です"),
+        (Lang::En, BadReference(value)) => format!("Invalid sprint reference {value}; use <store>:<id>"),
+        (Lang::Ja, BadReference(value)) => format!("スプリントの指定 {value} が不正です．<台帳名>:<番号> で指定してください"),
+        (Lang::En, BadStoreProject(value)) => format!("Invalid ledger and project {value}; use <store>[:<project>]"),
+        (Lang::Ja, BadStoreProject(value)) => format!("台帳とプロジェクトの指定 {value} が不正です．<台帳名>[:<プロジェクト>] で指定してください"),
+        (Lang::En, DistinctStores) => "Specify at least two distinct ledgers".into(),
+        (Lang::Ja, DistinctStores) => "異なる台帳を 2 つ以上指定してください".into(),
+        (Lang::En, ProjectRequired(store)) => format!("Specify the project for {store} as {store}:PROJECT"),
+        (Lang::Ja, ProjectRequired(store)) => format!("{store}:PROJECT の形式で {store} のプロジェクトを指定してください"),
+        (Lang::En, Unavailable) => "Unavailable".into(),
+        (Lang::Ja, Unavailable) => "利用できない".into(),
+        (Lang::En, Unregistered(store)) => format!("Ledger {store} is not registered"),
+        (Lang::Ja, Unregistered(store)) => format!("台帳 {store} は登録されていません"),
+        (Lang::En, SameLedger) => "The names refer to the same ledger".into(),
+        (Lang::Ja, SameLedger) => "指定した名前が同じ台帳を指しています".into(),
+        (Lang::En, BelongsToOtherGroup) => "A sprint already belongs to a different group".into(),
+        (Lang::Ja, BelongsToOtherGroup) => "別の組に属するスプリントがあります".into(),
+        (Lang::En, NoGroup) => "This sprint does not belong to a group".into(),
+        (Lang::Ja, NoGroup) => "このスプリントは組に属していません".into(),
+        (Lang::En, PendingCreation) => "Retry the pending creation, or use sprint unlink <store>:<id> --force to discard it".into(),
+        (Lang::Ja, PendingCreation) => "作成途中の操作をやり直すか，sprint unlink <台帳名>:<番号> --force で作成予定を取り消してください".into(),
+        (Lang::En, CarryOverGroup) => "The carry-over group must have a sprint in every source ledger".into(),
+        (Lang::Ja, CarryOverGroup) => "移し先の組には移し元の全台帳のスプリントが必要です".into(),
+        (Lang::En, CarryOverRef) => "Use new, backlog, or a carry-over sprint in the source ledger's group operation".into(),
+        (Lang::Ja, CarryOverRef) => "移し先には new，backlog，または移し元の台帳のスプリントを指定してください".into(),
+        (Lang::En, PreflightStopped) => "An error in another ledger halted the operation before writing".into(),
+        (Lang::Ja, PreflightStopped) => "別の台帳の検査でエラーが発生したため，書き込みを中止しました".into(),
+        (Lang::En, SprintReferenceRequired) => "Use <store>:<id> for a linked sprint operation".into(),
+        (Lang::Ja, SprintReferenceRequired) => "組の操作では <台帳名>:<番号> で指定してください".into(),
+        (Lang::En, ConflictingSelectors) => "This command selects ledgers by name and cannot be used with --db or --store".into(),
+        (Lang::Ja, ConflictingSelectors) => "この操作では台帳を名前で指定します．--db や --store は併用できません".into(),
+        (Lang::En, LocalGoal) => "Set the goal in each ledger with sprint edit".into(),
+        (Lang::Ja, LocalGoal) => "ゴールは台帳ごとに sprint edit で設定してください".into(),
+        (Lang::En, OtherSidesUnchanged) => "Other sides were not changed".into(),
+        (Lang::Ja, OtherSidesUnchanged) => "ほかの側は変えていない".into(),
+        (Lang::En, Mismatch) => "Sprint fields differ".into(),
+        (Lang::Ja, Mismatch) => "スプリントの項目に食い違いがあります".into(),
+        (Lang::En, Candidate) => "Candidate".into(),
+        (Lang::Ja, Candidate) => "候補".into(),
+        (Lang::En, Group) => "Group".into(),
+        (Lang::Ja, Group) => "組".into(),
+        (Lang::En, NoGroups) => "No sprint groups or candidates".into(),
+        (Lang::Ja, NoGroups) => "組や候補はありません".into(),
+        (Lang::En, Already) => "Already done".into(),
+        (Lang::Ja, Already) => "実施済み".into(),
+        (Lang::En, Applied) => "Applied".into(),
+        (Lang::Ja, Applied) => "実施".into(),
+        (Lang::En, Failed) => "Failed".into(),
+        (Lang::Ja, Failed) => "失敗".into(),
+        (Lang::En, DeleteCount(count)) => format!("{count} issue(s) would return to the backlog"),
+        (Lang::Ja, DeleteCount(count)) => format!("{count} 件の課題がバックログに戻ります"),
+        (Lang::En, DeletedCount(count)) => format!("{count} issue(s) returned to the backlog"),
+        (Lang::Ja, DeletedCount(count)) => format!("{count} 件の課題がバックログに戻りました"),
+        (Lang::En, CreationPending) => "Creation pending".into(),
+        (Lang::Ja, CreationPending) => "作成予定".into(),
+        (Lang::En, ConfirmDelete) => "Use --yes to confirm deletion".into(),
+        (Lang::Ja, ConfirmDelete) => "--yes を付けて削除を確定してください".into(),
     }
 }

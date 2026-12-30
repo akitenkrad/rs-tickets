@@ -88,29 +88,26 @@ fn documented_json_schema_key_lists_match_every_p5_contract() {
         assert!(contracts.contains_key(schema), "missing documented schema {schema}");
     }
 
-    let project = json(&run(&db, &["project", "create", "MYTASK", "--name", "My tasks"]));
+    let project = json(&run(&db, &["project", "create", "TASK", "--name", "My tasks"]));
     let projects = json(&run(&db, &["project", "list"]));
-    let issue = json(&run(&db, &["create", "--project", "MYTASK", "--type", "Task", "--summary", "Contract"]));
+    let issue = json(&run(&db, &["create", "--project", "TASK", "--type", "Task", "--summary", "Contract"]));
     let list = json(&run(&db, &["list"]));
     let tree = json(&run(&db, &["list", "--tree"]));
     let stats = json(&run(&db, &["stats"]));
     let pick = json(&run(&db, &["pick", "Contract"]));
-    let transitions = json(&run(&db, &["transitions", "MYTASK-1"]));
-    let sprint = json(&run(&db, &["sprint", "create", "--project", "MYTASK"]));
-    let sprints = json(&run(&db, &["sprint", "list", "--project", "MYTASK"]));
+    let transitions = json(&run(&db, &["transitions", "TASK-1"]));
+    let sprint = json(&run(&db, &["sprint", "create", "--project", "TASK"]));
+    let sprints = json(&run(&db, &["sprint", "list", "--project", "TASK"]));
     let burndown = json(&run(&db, &["sprint", "burndown", "1"]));
-    let membership = json(&run(&db, &["sprint", "remove", "MYTASK-1"]));
+    let membership = json(&run(&db, &["sprint", "remove", "TASK-1"]));
     let log = json(&run(&db, &["log"]));
     let snapshot = json(&run(
         &db,
         &["snapshot", "--out", directory.path().join("snapshot.json").to_str().unwrap()],
     ));
-    let view = json(&run(
-        &db,
-        &["view", "save", "--project", "MYTASK", "contract", "--jql", "priority = High"],
-    ));
-    let views = json(&run(&db, &["view", "list", "--project", "MYTASK"]));
-    let view_deleted = json(&run(&db, &["view", "delete", "--project", "MYTASK", "contract", "--yes"]));
+    let view = json(&run(&db, &["view", "save", "--project", "TASK", "contract", "--jql", "priority = High"]));
+    let views = json(&run(&db, &["view", "list", "--project", "TASK"]));
+    let view_deleted = json(&run(&db, &["view", "delete", "--project", "TASK", "contract", "--yes"]));
     let export = json(&run(
         &db,
         &["export", "--format", "jsonl", "--out", directory.path().join("export").to_str().unwrap()],
@@ -121,7 +118,7 @@ fn documented_json_schema_key_lists_match_every_p5_contract() {
     let import = serde_json::to_value(ImportReport::default()).unwrap();
     let verify = serde_json::to_value(VerifyReport {
         schema: "rs-tickets.import-verify/v1",
-        project: "MYTASK".to_owned(),
+        project: "TASK".to_owned(),
         jira_total: 1,
         database_total: 1,
         jira_done: 0,

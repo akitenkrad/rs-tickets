@@ -3,23 +3,23 @@ use tempfile::tempdir;
 use rs_tickets::error::AppError;
 use rs_tickets::store::Store;
 
-use super::support::{create_project, create_task, error_json, issue_keys, json, run, run_human, text};
+use super::support::{create_project, create_task, error_json, issue_keys, json, run, run_at, run_human, text};
 
 fn create_named_sprint(db: &std::path::Path, name: &str) -> serde_json::Value {
-    json(&run(db, &["sprint", "create", "--project", "MYTASK", "--name", name]))
+    json(&run(db, &["sprint", "create", "--project", "TASK", "--name", name]))
 }
 
 #[test]
 fn sprint_complete_carries_incomplete_issues_and_keeps_done_issues_in_the_closed_sprint() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let open_a = create_task(&db, "Open A");
     let open_b = create_task(&db, "Open B");
     let done = create_task(&db, "Done");
     json(&run(&db, &["transition", done["key"].as_str().unwrap(), "Done"]));
-    let source = json(&run(&db, &["sprint", "create", "--project", "MYTASK", "--name", "Source"]));
-    let target = json(&run(&db, &["sprint", "create", "--project", "MYTASK", "--name", "Target"]));
+    let source = json(&run(&db, &["sprint", "create", "--project", "TASK", "--name", "Source"]));
+    let target = json(&run(&db, &["sprint", "create", "--project", "TASK", "--name", "Target"]));
     let source_id = source["id"].as_i64().unwrap().to_string();
     let target_id = target["id"].as_i64().unwrap().to_string();
     json(&run(
@@ -67,14 +67,14 @@ fn sprint_complete_carries_incomplete_issues_and_keeps_done_issues_in_the_closed
 fn completing_into_a_new_sprint_reports_the_maximum_date_boundary_without_writing() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let sprint = json(&run(
         &db,
         &[
             "sprint",
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--name",
             "Maximum",
             "--start",
@@ -94,7 +94,7 @@ fn completing_into_a_new_sprint_reports_the_maximum_date_boundary_without_writin
     let shown = json(&run(&db, &["sprint", "show", &id.to_string()]));
     assert_eq!(shown["state"], "active");
     assert_eq!(
-        json(&run(&db, &["sprint", "list", "--project", "MYTASK"]))["sprints"]
+        json(&run(&db, &["sprint", "list", "--project", "TASK"]))["sprints"]
             .as_array()
             .unwrap()
             .len(),
@@ -106,14 +106,14 @@ fn completing_into_a_new_sprint_reports_the_maximum_date_boundary_without_writin
 fn sprint_complete_rolls_back_everything_for_each_invalid_carry_over_target() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
-    let closed = json(&run(&db, &["sprint", "create", "--project", "MYTASK", "--name", "Closed"]));
+    create_project(&db, "TASK");
+    let closed = json(&run(&db, &["sprint", "create", "--project", "TASK", "--name", "Closed"]));
     let closed_id = closed["id"].as_i64().unwrap().to_string();
     json(&run(&db, &["sprint", "start", &closed_id]));
     json(&run(&db, &["sprint", "complete", &closed_id, "--carry-over", "backlog"]));
 
     let issue = create_task(&db, "Must stay");
-    let active = json(&run(&db, &["sprint", "create", "--project", "MYTASK", "--name", "Active"]));
+    let active = json(&run(&db, &["sprint", "create", "--project", "TASK", "--name", "Active"]));
     let active_id = active["id"].as_i64().unwrap().to_string();
     json(&run(&db, &["sprint", "add", &active_id, issue["key"].as_str().unwrap()]));
     json(&run(&db, &["sprint", "start", &active_id]));
@@ -143,7 +143,7 @@ fn sprint_complete_rolls_back_everything_for_each_invalid_carry_over_target() {
 fn deleting_a_future_sprint_returns_open_and_done_issues_and_records_events() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let open = create_task(&db, "Open work");
     let done = create_task(&db, "Finished work");
     json(&run(&db, &["transition", done["key"].as_str().unwrap(), "Done"]));
@@ -159,7 +159,7 @@ fn deleting_a_future_sprint_returns_open_and_done_issues_and_records_events() {
     let deleted = store.delete_sprint(id, "test").unwrap();
     assert_eq!(deleted.schema, "rs-tickets.sprint-deleted/v1");
     assert_eq!(deleted.id, id);
-    assert_eq!(deleted.project, "MYTASK");
+    assert_eq!(deleted.project, "TASK");
     assert_eq!(deleted.name, "Week-48");
     assert_eq!(deleted.state, "future");
     assert_eq!(
@@ -215,7 +215,7 @@ fn deleting_a_future_sprint_returns_open_and_done_issues_and_records_events() {
 fn deleting_an_active_sprint_releases_the_project_active_slot() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let active = create_named_sprint(&db, "Active");
     let future = create_named_sprint(&db, "Future");
     let active_id = active["id"].as_i64().unwrap();
@@ -231,7 +231,7 @@ fn deleting_an_active_sprint_releases_the_project_active_slot() {
 fn deleting_a_closed_sprint_is_rejected_without_any_change() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let done = create_task(&db, "Recorded result");
     json(&run(&db, &["transition", done["key"].as_str().unwrap(), "Done"]));
     let sprint = create_named_sprint(&db, "Closed");
@@ -259,7 +259,7 @@ fn deleting_a_closed_sprint_is_rejected_without_any_change() {
 fn deleting_a_sprint_also_removes_closed_membership_history() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let issue = create_task(&db, "Moved before deletion");
     let sprint = create_named_sprint(&db, "History");
     let id = sprint["id"].as_i64().unwrap();
@@ -278,7 +278,7 @@ fn deleting_a_sprint_also_removes_closed_membership_history() {
 fn deleted_sprint_database_supports_snapshot_export_restore_and_doctor() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let sprint = create_named_sprint(&db, "Disposable");
     let id = sprint["id"].as_i64().unwrap();
     let mut store = Store::open(&db).unwrap();
@@ -304,7 +304,7 @@ fn deleted_sprint_database_supports_snapshot_export_restore_and_doctor() {
 fn sprint_delete_without_yes_reports_count_and_does_not_write() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let issue_a = create_task(&db, "A");
     let issue_b = create_task(&db, "B");
     let sprint = create_named_sprint(&db, "Keep me");
@@ -336,7 +336,7 @@ fn sprint_delete_without_yes_reports_count_and_does_not_write() {
 fn sprint_delete_with_yes_supports_human_and_json_output() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("human.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let sprint = create_named_sprint(&db, "Human");
     let id = sprint["id"].as_i64().unwrap();
     let output = run_human(&db, "en", &["sprint", "delete", &id.to_string(), "--yes"]);
@@ -344,7 +344,7 @@ fn sprint_delete_with_yes_supports_human_and_json_output() {
     assert!(matches!(Store::open(&db).unwrap().sprint(id, false), Err(AppError::NotFound(_))));
 
     let json_db = directory.path().join("json.db");
-    create_project(&json_db, "MYTASK");
+    create_project(&json_db, "TASK");
     let issue = create_task(&json_db, "Returned");
     let sprint = create_named_sprint(&json_db, "JSON");
     let id = sprint["id"].as_i64().unwrap();
@@ -356,7 +356,7 @@ fn sprint_delete_with_yes_supports_human_and_json_output() {
         serde_json::json!({
             "schema": "rs-tickets.sprint-deleted/v1",
             "id": id,
-            "project": "MYTASK",
+            "project": "TASK",
             "name": "JSON",
             "state": "future",
             "returned_to_backlog": [issue["key"].as_str().unwrap()],
@@ -368,7 +368,7 @@ fn sprint_delete_with_yes_supports_human_and_json_output() {
 fn sprint_delete_reports_not_found_for_an_unknown_id() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let error = error_json(&run(&db, &["sprint", "delete", "999", "--yes"]), 1);
     assert_eq!(error["code"], "not_found");
 }
@@ -377,8 +377,8 @@ fn sprint_delete_reports_not_found_for_an_unknown_id() {
 fn sprint_delete_refuses_a_closed_sprint_before_previewing() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
-    let sprint = json(&run(&db, &["sprint", "create", "--project", "MYTASK"]));
+    create_project(&db, "TASK");
+    let sprint = json(&run(&db, &["sprint", "create", "--project", "TASK"]));
     assert!(sprint["name"].as_str().unwrap().starts_with("Sprint-"), "{sprint}");
     let id = sprint["id"].as_i64().unwrap().to_string();
     json(&run(&db, &["sprint", "start", &id]));
@@ -393,4 +393,45 @@ fn sprint_delete_refuses_a_closed_sprint_before_previewing() {
         assert!(!error.contains("--yes"), "{error}");
     }
     assert_eq!(Store::open(&db).unwrap().revision().unwrap(), before);
+}
+
+#[test]
+fn next_sprint_period_uses_today_if_the_next_week_would_have_ended() {
+    use jiff::civil::Date;
+    use rs_tickets::store::sprints::next_sprint_fields;
+
+    for (previous_end, today, name, start, end) in [
+        (Some("2026-12-07"), "2026-12-20", "Sprint-51", "2026-12-20", "2026-12-26"),
+        (Some("2026-12-07"), "2026-12-10", "Sprint-50", "2026-12-08", "2026-12-14"),
+        (None, "2026-12-02", "Sprint-49", "2026-12-02", "2026-12-08"),
+        (Some("2027-01-03"), "2026-12-31", "Sprint-1", "2027-01-04", "2027-01-10"),
+    ] {
+        let previous_end = previous_end.map(|value| value.parse::<Date>().unwrap());
+        let (actual_name, actual_start, actual_end) = next_sprint_fields(previous_end, today.parse().unwrap());
+        assert_eq!(
+            (actual_name.as_str(), actual_start.to_string(), actual_end.to_string()),
+            (name, start.into(), end.into())
+        );
+    }
+}
+
+#[test]
+fn complete_new_in_a_single_ledger_uses_the_checked_dates_and_existing_json_schema() {
+    let directory = tempdir().unwrap();
+    let db = directory.path().join("tickets.db");
+    create_project(&db, "TASK");
+    let created = json(&run_at(
+        &db,
+        "2026-12-02T03:00:00Z",
+        &["sprint", "create", "--project", "TASK", "--start", "2026-12-02", "--end", "2026-12-08"],
+    ));
+    let id = created["id"].as_i64().unwrap().to_string();
+    json(&run_at(&db, "2026-12-02T03:00:00Z", &["sprint", "start", &id]));
+    let complete = json(&run_at(&db, "2026-12-28T03:00:00Z", &["sprint", "complete", &id, "--carry-over", "new"]));
+    assert_eq!(complete["schema"], "rs-tickets.sprint/v1");
+    assert_eq!(complete["state"], "closed");
+    let list = json(&run(&db, &["sprint", "list", "--project", "TASK", "--state", "future"]));
+    assert_eq!(list["sprints"][0]["name"], "Sprint-53");
+    assert_eq!(list["sprints"][0]["start"], "2026-12-28");
+    assert_eq!(list["sprints"][0]["end"], "2027-01-03");
 }

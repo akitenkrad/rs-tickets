@@ -20,6 +20,8 @@ Every command writes exactly one compact JSON object followed by a newline to st
 | `rs-tickets.project-renamed/v1` | `schema`, `old`, `new`, `name`, `issues`, `sprints`, `comments`, `labels`, `links`, `events` | `project rename --yes` |
 | `rs-tickets.sprint/v1` | `schema`, `id`, `project`, `name`, `state`, `start`, `end`, `goal`, `created`, `completed`, `days_left`, `issues?` | sprint create/show/edit/start/complete/add |
 | `rs-tickets.sprints/v1` | `schema`, `sprints` | `sprint list` |
+| `rs-tickets.sprint-groups/v1` | `schema`, `groups`, `candidates` | `sprint groups` |
+| `rs-tickets.sprint-group-result/v1` | `schema`, `results`, `mismatch` | `sprint create --stores`, `link`, `unlink`, `start/edit/complete/delete --linked` |
 | `rs-tickets.burndown/v1` | `schema`, `sprint`, `days` | `sprint burndown` |
 | `rs-tickets.snapshot/v1` | `schema`, `generated_at`, `revision`, `today`, `projects`, `issues`, `sprints`, `links`, `views`, `store`, `default_store` | `snapshot` and automatic snapshot writes |
 | `rs-tickets.view/v1` | `schema`, `project`, `name`, `definition`, `resulting_jql`, `created`, `updated`, `warnings` | `view save`, `view show`, `view rename` |
@@ -143,6 +145,15 @@ Example: `{"schema":"rs-tickets.project/v1","key":"DEMO","name":"Demo","next_seq
 | `burndown/v1` | `days` | object[] | no | `{date,total,done,remaining,added,removed}` integers after `date` |
 
 Example: `{"schema":"rs-tickets.sprints/v1","sprints":[]}`.
+
+### Sprint groups
+
+In `rs-tickets.sprint-groups/v1`, each item in `groups` has `sides`, `mismatch`, and `pending`. `mismatch` means available sides differ in name, dates, or state. `pending` means creation is still planned. Each item in `candidates` is an array of ungrouped open sides from multiple ledgers with identical start and end dates. A side has a `store` name, a `sprint` summary or `null`, and a localized `reason` or `null`. An unavailable side has a reason and a null sprint.
+
+In `rs-tickets.sprint-group-result/v1`, `results` gives one entry per ledger. Each entry has `store`, `sprint` (or `null` when unavailable), `status` (`applied`, `already`, or `failed`), and `reason` (usually `null`). `next` gives the next sprint summary when completing into a new sprint. `issue_count` is present when a delete or its confirmation can count the affected issues. `mismatch` describes the returned sprint summaries. An optional top-level `reason` describes a failure finalizing the local group record after ledger writes. Preflight and partial write failures still report results on stdout and exit with status 1. Argument or registry errors go to stderr. Single-ledger `complete --carry-over new` returns the closed sprint in the existing `rs-tickets.sprint/v1` schema.
+
+A sprint summary contains `id`, `project`, `name`, `start`, `end`, and `state`, plus `provisional_id` when the sprint has a number collision. Dates can be `null`.
+
 
 ### `rs-tickets.snapshot/v1`
 

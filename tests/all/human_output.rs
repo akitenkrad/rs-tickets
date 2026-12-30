@@ -13,13 +13,13 @@ fn compact_table(value: &str) -> String {
 fn populated_issue() -> (TempDir, std::path::PathBuf) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     json(&run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -38,20 +38,20 @@ fn populated_issue() -> (TempDir, std::path::PathBuf) {
             "# Details\nMarkdown body",
         ],
     ));
-    json(&run(&db, &["create", "--project", "MYTASK", "--type", "Task", "--summary", "Dependency"]));
-    json(&run(&db, &["comment", "MYTASK-1", "--body", "First comment"]));
-    json(&run(&db, &["link", "MYTASK-1", "--blocks", "MYTASK-2"]));
-    json(&run(&db, &["transition", "MYTASK-1", "Done"]));
+    json(&run(&db, &["create", "--project", "TASK", "--type", "Task", "--summary", "Dependency"]));
+    json(&run(&db, &["comment", "TASK-1", "--body", "First comment"]));
+    json(&run(&db, &["link", "TASK-1", "--blocks", "TASK-2"]));
+    json(&run(&db, &["transition", "TASK-1", "Done"]));
     (temp, db)
 }
 
 #[test]
 fn human_show_renders_english_details_sections_and_local_times() {
     let (_temp, db) = populated_issue();
-    let output = text(&run_human(&db, "en", &["show", "MYTASK-1", "--comments", "--history"]));
+    let output = text(&run_human(&db, "en", &["show", "TASK-1", "--comments", "--history"]));
 
     for expected in [
-        "MYTASK-1  Import data",
+        "TASK-1  Import data",
         "Type: Task",
         "Status: Done (done)",
         "Priority: High",
@@ -65,7 +65,7 @@ fn human_show_renders_english_details_sections_and_local_times() {
         "Resolved:",
         "Version: 2",
         "Links:",
-        "blocks MYTASK-2",
+        "blocks TASK-2",
         "Description:",
         "# Details\nMarkdown body",
         "Comments:",
@@ -92,10 +92,10 @@ fn human_show_renders_english_details_sections_and_local_times() {
 #[test]
 fn human_show_renders_japanese_labels_and_values() {
     let (_temp, db) = populated_issue();
-    let output = text(&run_human(&db, "ja", &["show", "MYTASK-1", "--comments", "--history"]));
+    let output = text(&run_human(&db, "ja", &["show", "TASK-1", "--comments", "--history"]));
 
     for expected in [
-        "MYTASK-1  Import data",
+        "TASK-1  Import data",
         "種別: Task",
         "ステータス: Done (done)",
         "優先度: High",
@@ -126,10 +126,10 @@ fn human_show_renders_japanese_labels_and_values() {
 fn human_show_uses_dashes_for_empty_values_and_only_requested_sections() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
-    json(&run(&db, &["create", "--project", "MYTASK", "--type", "Task", "--summary", "Minimal"]));
+    create_project(&db, "TASK");
+    json(&run(&db, &["create", "--project", "TASK", "--type", "Task", "--summary", "Minimal"]));
 
-    let output = text(&run_human(&db, "en", &["show", "MYTASK-1"]));
+    let output = text(&run_human(&db, "en", &["show", "TASK-1"]));
     for expected in [
         "Priority: -",
         "Start: -",
@@ -151,45 +151,45 @@ fn human_show_uses_dashes_for_empty_values_and_only_requested_sections() {
 fn human_write_commands_explain_actions_and_no_changes_in_english() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
 
     assert_eq!(
         text(&run_human(
             &db,
             "en",
-            &["create", "--project", "MYTASK", "--type", "Task", "--summary", "Work"]
+            &["create", "--project", "TASK", "--type", "Task", "--summary", "Work"]
         )),
-        "Created MYTASK-1: Work\n"
+        "Created TASK-1: Work\n"
     );
     assert_eq!(
-        text(&run_human(&db, "en", &["edit", "MYTASK-1", "--summary", "Updated"])),
-        "Updated MYTASK-1: Updated\n"
+        text(&run_human(&db, "en", &["edit", "TASK-1", "--summary", "Updated"])),
+        "Updated TASK-1: Updated\n"
     );
-    assert_eq!(text(&run_human(&db, "en", &["edit", "MYTASK-1", "--summary", "Updated"])), "No changes\n");
+    assert_eq!(text(&run_human(&db, "en", &["edit", "TASK-1", "--summary", "Updated"])), "No changes\n");
     assert_eq!(
-        text(&run_human(&db, "en", &["transition", "MYTASK-1", "In Progress"])),
-        "MYTASK-1: To Do → In Progress\n"
+        text(&run_human(&db, "en", &["transition", "TASK-1", "In Progress"])),
+        "TASK-1: To Do → In Progress\n"
     );
     assert_eq!(
-        text(&run_human(&db, "en", &["comment", "MYTASK-1", "--body", "Note"])),
-        "Commented on MYTASK-1\n"
+        text(&run_human(&db, "en", &["comment", "TASK-1", "--body", "Note"])),
+        "Commented on TASK-1\n"
     );
     assert_eq!(
         text(&run_human(
             &db,
             "en",
-            &["create", "--project", "MYTASK", "--type", "Task", "--summary", "Other"]
+            &["create", "--project", "TASK", "--type", "Task", "--summary", "Other"]
         )),
-        "Created MYTASK-2: Other\n"
+        "Created TASK-2: Other\n"
     );
     assert_eq!(
-        text(&run_human(&db, "en", &["link", "MYTASK-1", "--blocks", "MYTASK-2"])),
-        "MYTASK-1 blocks MYTASK-2\n"
+        text(&run_human(&db, "en", &["link", "TASK-1", "--blocks", "TASK-2"])),
+        "TASK-1 blocks TASK-2\n"
     );
-    assert_eq!(text(&run_human(&db, "en", &["link", "MYTASK-1", "--blocks", "MYTASK-2"])), "No changes\n");
+    assert_eq!(text(&run_human(&db, "en", &["link", "TASK-1", "--blocks", "TASK-2"])), "No changes\n");
     assert_eq!(
-        text(&run_human(&db, "en", &["unlink", "MYTASK-1", "--blocks", "MYTASK-2"])),
-        "Removed link: MYTASK-1 blocks MYTASK-2\n"
+        text(&run_human(&db, "en", &["unlink", "TASK-1", "--blocks", "TASK-2"])),
+        "Removed link: TASK-1 blocks TASK-2\n"
     );
 }
 
@@ -197,47 +197,47 @@ fn human_write_commands_explain_actions_and_no_changes_in_english() {
 fn human_write_commands_explain_actions_and_no_changes_in_japanese() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
 
     assert_eq!(
         text(&run_human(
             &db,
             "ja",
-            &["create", "--project", "MYTASK", "--type", "Task", "--summary", "作業"]
+            &["create", "--project", "TASK", "--type", "Task", "--summary", "作業"]
         )),
-        "MYTASK-1 を作成しました: 作業\n"
+        "TASK-1 を作成しました: 作業\n"
     );
     assert_eq!(
-        text(&run_human(&db, "ja", &["edit", "MYTASK-1", "--summary", "更新"])),
-        "MYTASK-1 を更新しました: 更新\n"
+        text(&run_human(&db, "ja", &["edit", "TASK-1", "--summary", "更新"])),
+        "TASK-1 を更新しました: 更新\n"
     );
     assert_eq!(
-        text(&run_human(&db, "ja", &["edit", "MYTASK-1", "--summary", "更新"])),
+        text(&run_human(&db, "ja", &["edit", "TASK-1", "--summary", "更新"])),
         "変更はありません\n"
     );
     assert_eq!(
-        text(&run_human(&db, "ja", &["transition", "MYTASK-1", "In Progress"])),
-        "MYTASK-1: To Do → In Progress\n"
+        text(&run_human(&db, "ja", &["transition", "TASK-1", "In Progress"])),
+        "TASK-1: To Do → In Progress\n"
     );
     assert_eq!(
-        text(&run_human(&db, "ja", &["comment", "MYTASK-1", "--body", "注記"])),
-        "MYTASK-1 にコメントしました\n"
+        text(&run_human(&db, "ja", &["comment", "TASK-1", "--body", "注記"])),
+        "TASK-1 にコメントしました\n"
     );
     assert_eq!(
         text(&run_human(
             &db,
             "ja",
-            &["create", "--project", "MYTASK", "--type", "Task", "--summary", "相手"]
+            &["create", "--project", "TASK", "--type", "Task", "--summary", "相手"]
         )),
-        "MYTASK-2 を作成しました: 相手\n"
+        "TASK-2 を作成しました: 相手\n"
     );
     assert_eq!(
-        text(&run_human(&db, "ja", &["link", "MYTASK-1", "--blocks", "MYTASK-2"])),
-        "MYTASK-1 が MYTASK-2 をブロックしました\n"
+        text(&run_human(&db, "ja", &["link", "TASK-1", "--blocks", "TASK-2"])),
+        "TASK-1 が TASK-2 をブロックしました\n"
     );
     assert_eq!(
-        text(&run_human(&db, "ja", &["unlink", "MYTASK-1", "--blocks", "MYTASK-2"])),
-        "リンクを解除しました: MYTASK-1 が MYTASK-2 をブロック\n"
+        text(&run_human(&db, "ja", &["unlink", "TASK-1", "--blocks", "TASK-2"])),
+        "リンクを解除しました: TASK-1 が TASK-2 をブロック\n"
     );
 }
 
@@ -269,14 +269,14 @@ fn human_project_configuration_commands_are_single_line_in_both_languages() {
     ] {
         let temp = TempDir::new().unwrap();
         let db = temp.path().join("tickets.db");
-        create_project(&db, "MYTASK");
+        create_project(&db, "TASK");
         let commands = [
-            vec!["project", "require", "MYTASK", "--type", "Task", "--field", "due_date", "start_date"],
-            vec!["status", "add", "MYTASK", "Review", "--category", "indeterminate"],
-            vec!["status", "pin", "MYTASK", "Review"],
-            vec!["status", "unpin", "MYTASK", "Review"],
-            vec!["workflow", "allow", "MYTASK", "--from", "To Do", "--to", "Review"],
-            vec!["workflow", "clear", "MYTASK"],
+            vec!["project", "require", "TASK", "--type", "Task", "--field", "due_date", "start_date"],
+            vec!["status", "add", "TASK", "Review", "--category", "indeterminate"],
+            vec!["status", "pin", "TASK", "Review"],
+            vec!["status", "unpin", "TASK", "Review"],
+            vec!["workflow", "allow", "TASK", "--from", "To Do", "--to", "Review"],
+            vec!["workflow", "clear", "TASK"],
         ];
         for (args, needle) in commands.iter().zip(expected) {
             let output = text(&run_human(&db, lang, args));
@@ -287,7 +287,7 @@ fn human_project_configuration_commands_are_single_line_in_both_languages() {
         let unrequire = text(&run_human(
             &db,
             lang,
-            &["project", "unrequire", "MYTASK", "--type", "Task", "--field", "due_date", "start_date"],
+            &["project", "unrequire", "TASK", "--type", "Task", "--field", "due_date", "start_date"],
         ));
         assert_eq!(unrequire.lines().count(), 1);
         assert!(unrequire.contains(if lang == "en" { "No longer required" } else { "必須項目を解除" }));
@@ -298,21 +298,18 @@ fn human_project_configuration_commands_are_single_line_in_both_languages() {
 fn human_project_show_renders_english_and_japanese_tables() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
-    json(&run(&db, &["project", "require", "MYTASK", "--type", "Task", "--field", "due_date"]));
+    create_project(&db, "TASK");
+    json(&run(&db, &["project", "require", "TASK", "--type", "Task", "--field", "due_date"]));
+    json(&run(&db, &["status", "add", "TASK", "Review", "--category", "indeterminate", "--pinned"]));
     json(&run(
         &db,
-        &["status", "add", "MYTASK", "Review", "--category", "indeterminate", "--pinned"],
-    ));
-    json(&run(
-        &db,
-        &["workflow", "allow", "MYTASK", "--from", "To Do", "--to", "Review", "--name", "Review it"],
+        &["workflow", "allow", "TASK", "--from", "To Do", "--to", "Review", "--name", "Review it"],
     ));
 
-    let english = text(&run_human(&db, "en", &["project", "show", "MYTASK"]));
+    let english = text(&run_human(&db, "en", &["project", "show", "TASK"]));
     let english_compact = compact_table(&english);
     for expected in [
-        "MYTASK  MYTASK",
+        "TASK  TASK",
         "Issue types",
         "Name | Hierarchy | Aliases",
         "Task | 0 | タスク",
@@ -325,10 +322,10 @@ fn human_project_show_renders_english_and_japanese_tables() {
     ] {
         assert!(english_compact.contains(expected), "missing {expected:?}:\n{english}");
     }
-    let japanese = text(&run_human(&db, "ja", &["project", "show", "MYTASK"]));
+    let japanese = text(&run_human(&db, "ja", &["project", "show", "TASK"]));
     let japanese_compact = compact_table(&japanese);
     for expected in [
-        "MYTASK  MYTASK",
+        "TASK  TASK",
         "種別",
         "名前 | 階層 | 別名",
         "Task | 0 | タスク",
@@ -347,13 +344,13 @@ fn human_project_show_renders_english_and_japanese_tables() {
 fn human_list_tree_stats_and_pick_use_localized_tables_and_due_marks() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     json(&run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -379,7 +376,7 @@ fn human_list_tree_stats_and_pick_use_localized_tables_and_due_marks() {
     let tree = text(&run_human(&db, "ja", &["list", "--tree"]));
     assert!(tree.contains("(エピックなし)"), "{tree}");
     assert!(tree.contains("完了/全体: 0/1"), "{tree}");
-    assert!(tree.contains("  MYTASK-1"), "{tree}");
+    assert!(tree.contains("  TASK-1"), "{tree}");
 
     let stats = text(&run_human(&db, "ja", &["stats"]));
     assert!(compact_table(&stats).contains("カテゴリ | 件数"), "{stats}");
@@ -387,5 +384,5 @@ fn human_list_tree_stats_and_pick_use_localized_tables_and_due_marks() {
 
     let pick = text(&run_human(&db, "ja", &["pick", "Today"]));
     assert!(compact_table(&pick).contains("キー | 種別 | ステータス | カテゴリ | 件名"), "{pick}");
-    assert!(compact_table(&pick).contains("MYTASK-1 | Task | To Do | new | Today"), "{pick}");
+    assert!(compact_table(&pick).contains("TASK-1 | Task | To Do | new | Today"), "{pick}");
 }

@@ -185,14 +185,14 @@ impl Repo {
         Ok(self.output(args)?.status.success())
     }
 
-    /// `git clone --branch <branch> <url> <dir>` (run from the parent of `dir`).
-    pub fn clone_into(url: &str, branch: &str, dir: &Path) -> AppResult<Result<(), GitFailure>> {
+    /// Fetches a clone without populating its work tree (run from the parent of `dir`).
+    pub fn clone_without_checkout(url: &str, branch: &str, dir: &Path) -> AppResult<Result<(), GitFailure>> {
         let mut command = base_command();
         if let Some(parent) = dir.parent() {
             command.current_dir(parent);
         }
         let target = dir.display().to_string();
-        let args = ["clone", "-q", "--branch", branch, "--", url, target.as_str()];
+        let args = ["clone", "-q", "--no-checkout", "--branch", branch, "--", url, target.as_str()];
         let output = command
             .args(args)
             .output()
@@ -206,6 +206,24 @@ impl Repo {
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             })
         })
+    }
+
+    pub(crate) fn commit_id(&self, revision: &str) -> AppResult<String> {
+        Ok(self
+            .check(&["rev-parse", "--verify", "--end-of-options", &format!("{revision}^{{commit}}")])?
+            .trim()
+            .to_owned())
+    }
+
+    /// `local` is reserved for data owned by this machine, whatever its case or entry type.
+    pub(crate) fn check_ledger_tree(&self, commit: &str) -> AppResult<()> {
+        let tree = self.check_output(&["ls-tree", "--name-only", "-z", commit])?;
+        if let Some(entry) = tree.stdout.split(|byte| *byte == 0).find(|name| name.eq_ignore_ascii_case(b"local")) {
+            return Err(AppError::TrackedLedgerLocal {
+                entry: String::from_utf8_lossy(entry).into_owned(),
+            });
+        }
+        Ok(())
     }
 }
 

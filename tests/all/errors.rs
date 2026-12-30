@@ -7,13 +7,13 @@ use crate::support::{create_project, create_task, error_json, json, run};
 fn exit_codes_zero_one_two_three_and_error_schema_are_stable() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     create_task(&db, "Codes");
-    assert!(run(&db, &["show", "MYTASK-1"]).status.success());
-    let invalid = error_json(&run(&db, &["edit", "MYTASK-1", "--add-label", "bad label"]), 1);
+    assert!(run(&db, &["show", "TASK-1"]).status.success());
+    let invalid = error_json(&run(&db, &["edit", "TASK-1", "--add-label", "bad label"]), 1);
     assert_eq!(invalid["schema"], "rs-tickets.error/v1");
     assert_eq!(invalid["code"], "invalid");
-    let conflict = error_json(&run(&db, &["edit", "MYTASK-1", "--summary", "No", "--if-version", "99"]), 2);
+    let conflict = error_json(&run(&db, &["edit", "TASK-1", "--summary", "No", "--if-version", "99"]), 2);
     assert_eq!(conflict["code"], "conflict");
 
     let future = temp.path().join("future.db");

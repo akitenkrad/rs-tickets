@@ -137,13 +137,13 @@ fn list_four_thousand_issues_with_dashboard_query() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "MYTASK", "perf").unwrap();
+    store.create_project("TASK", "TASK", "perf").unwrap();
     let mut sprint_issue_keys = Vec::new();
     for index in 0..4_000 {
         let issue = store
             .create_issue(
                 CreateIssueInput {
-                    project: "MYTASK".to_owned(),
+                    project: "TASK".to_owned(),
                     issue_type: "Task".to_owned(),
                     summary: format!("Performance issue {index}"),
                     parent: None,
@@ -164,7 +164,7 @@ fn list_four_thousand_issues_with_dashboard_query() {
     let sprint = store
         .create_sprint(
             CreateSprintInput {
-                project: "MYTASK".to_owned(),
+                project: "TASK".to_owned(),
                 name: Some("Performance sprint".to_owned()),
                 start: None,
                 end: None,
@@ -188,7 +188,7 @@ fn list_four_thousand_issues_with_dashboard_query() {
         .args([
             "list",
             "--jql",
-            "project = MYTASK AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC",
+            "project = TASK AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC",
         ])
         .env("RS_TICKETS_NOW", "2026-12-02T03:04:05.678Z")
         .env("TZ", "Asia/Tokyo")
@@ -220,7 +220,7 @@ fn render_wbs_gantt_image_for_a_full_screen() {
         .map(|index| {
             let start = from + i64::try_from(index * 7 % 170).unwrap().days();
             GanttItem {
-                key: format!("MYTASK-{index}"),
+                key: format!("TASK-{index}"),
                 version: 1,
                 start: (index % 4 != 0).then_some(start),
                 due: Some(start + i64::try_from(index % 21).unwrap().days()),

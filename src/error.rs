@@ -12,6 +12,8 @@ pub type AppResult<T> = Result<T, AppError>;
 pub enum AppError {
     #[error("invalid input: {0}")]
     Invalid(String),
+    #[error("{}", i18n::sync_tracked_local(Lang::En, entry))]
+    TrackedLedgerLocal { entry: String },
     #[error("not found: {0}")]
     NotFound(String),
     #[error("missing required fields: {0:?}")]
@@ -54,7 +56,12 @@ pub enum AppError {
 impl AppError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Invalid(_) | Self::InvalidNow(_) | Self::Report(_) | Self::HumanReport { .. } | Self::ImportProblems(_) => "invalid",
+            Self::Invalid(_)
+            | Self::TrackedLedgerLocal { .. }
+            | Self::InvalidNow(_)
+            | Self::Report(_)
+            | Self::HumanReport { .. }
+            | Self::ImportProblems(_) => "invalid",
             Self::NotFound(_) => "not_found",
             Self::MissingFields(_) => "missing_fields",
             Self::Hierarchy(_) => "hierarchy",
@@ -72,6 +79,7 @@ impl AppError {
             Self::Conflict { .. } => 2,
             Self::Internal(_) | Self::DataDirectoryMissing(_) | Self::NewerSchema { .. } | Self::Io(_) | Self::Database(_) | Self::Json(_) => 3,
             Self::Invalid(_)
+            | Self::TrackedLedgerLocal { .. }
             | Self::InvalidNow(_)
             | Self::NotFound(_)
             | Self::MissingFields(_)
@@ -119,6 +127,7 @@ impl AppError {
     fn localized_message(&self, lang: Lang) -> String {
         match self {
             Self::Invalid(detail) => i18n::invalid(lang, detail),
+            Self::TrackedLedgerLocal { entry } => i18n::sync_tracked_local(lang, entry),
             Self::NotFound(detail) => i18n::not_found(lang, detail),
             Self::MissingFields(fields) => i18n::missing_fields(lang, fields),
             Self::Hierarchy(detail) => i18n::hierarchy(lang, detail),

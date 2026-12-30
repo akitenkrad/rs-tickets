@@ -183,17 +183,12 @@ pub enum Command {
     Sync(SyncArgs),
     /// Read or change configuration, including create defaults, transition behavior, and points.
     ///
-    /// create.*, transition.*, points.sum_children, and points.suggest.* resolve each value in this order: this ledger, shared, built-in default.
-    #[command(
-        long_about = "Read or change configuration. Create keys are create.default_start (today | +Nd | none), create.default_due (+Nd | none), and create.templates.<TYPE> (Markdown). transition.set_start_date (true | false, default false) sets Start to today when an issue moves to an in-progress status. points.sum_children (true | false, default false) maintains direct child point totals. The scalar points.suggest.* keys are model, guide_file, guide_heading, and timeout_seconds. Each of these values resolves independently in this order: this ledger, shared, built-in default. Use --ledger on get/set/unset to target this ledger's local/config.toml; without it, set and unset target the shared config.toml."
-    )]
+    #[command(long_about = crate::i18n::CONFIG_CLI_HELP)]
     Config(ConfigArgs),
 }
 
 #[derive(Debug, Args)]
-#[command(
-    long_about = "Read or change configuration. Create keys are create.default_start (today | +Nd | none), create.default_due (+Nd | none), and create.templates.<TYPE> (Markdown). transition.set_start_date (true | false, default false) sets Start to today when an issue moves to an in-progress status. points.sum_children (true | false, default false) maintains direct child point totals. The scalar points.suggest.* keys are model, guide_file, guide_heading, and timeout_seconds. Each of these values resolves independently in this order: this ledger, shared, built-in default. Use --ledger on get/set/unset to target this ledger's local/config.toml; without it, set and unset target the shared config.toml."
-)]
+#[command(long_about = crate::i18n::CONFIG_CLI_HELP)]
 pub struct ConfigArgs {
     #[command(subcommand)]
     pub command: ConfigCommand,
@@ -210,9 +205,7 @@ pub enum ConfigCommand {
     },
     /// Change a setting. create.default_start accepts today, +Nd, or none; default_due accepts +Nd or none;
     /// transition.set_start_date and points.sum_children accept true or false.
-    #[command(
-        long_about = "Set KEY to VALUE. Create keys are create.default_start (today | +Nd | none), create.default_due (+Nd | none), and create.templates.<TYPE> (Markdown). transition.set_start_date (true | false, default false) sets Start to today when an issue moves to an in-progress status. points.sum_children (true | false, default false) maintains direct child point totals. The scalar points.suggest.* keys are model, guide_file, guide_heading, and timeout_seconds. These values resolve per item in this order: this ledger, shared, built-in default. The shared config is written by default; --ledger writes this ledger's local/config.toml."
-    )]
+    #[command(long_about = crate::i18n::CONFIG_CLI_HELP)]
     Set {
         /// Write create.*, transition.*, points.sum_children, or points.suggest.* to this ledger's local/config.toml instead of the shared config.toml.
         #[arg(long)]
@@ -572,8 +565,11 @@ pub enum SprintCommand {
     },
     /// Create a future sprint.
     Create {
-        #[arg(long)]
-        project: String,
+        #[arg(long, required_unless_present = "stores", conflicts_with = "stores")]
+        project: Option<String>,
+        /// Create a group in these comma-separated ledgers, optionally with a project for each.
+        #[arg(long, value_delimiter = ',', value_name = "STORE[:PROJECT]")]
+        stores: Vec<String>,
         #[arg(long)]
         name: Option<String>,
         #[arg(long)]
@@ -586,18 +582,49 @@ pub enum SprintCommand {
     /// Edit a future or active sprint.
     Edit(SprintEditArgs),
     /// Start a future sprint.
-    Start { id: i64 },
+    Start {
+        id: String,
+        /// Apply the command to every side of the group.
+        #[arg(long)]
+        linked: bool,
+    },
     /// Complete an active sprint.
     Complete {
-        id: i64,
+        id: String,
         #[arg(long)]
         carry_over: String,
+        #[arg(long)]
+        linked: bool,
     },
     /// Delete a future or active sprint.
     Delete {
-        id: i64,
+        id: String,
         #[arg(long)]
         yes: bool,
+        #[arg(long)]
+        linked: bool,
+    },
+    /// Link sprints in two ledgers.
+    Link {
+        #[arg(value_name = "STORE:ID")]
+        source: String,
+        #[arg(value_name = "STORE:ID", required_unless_present = "create", conflicts_with = "create")]
+        target: Option<String>,
+        /// Create the target sprint in this ledger, optionally with a project.
+        #[arg(long, value_name = "STORE[:PROJECT]")]
+        create: Option<String>,
+    },
+    /// Remove a sprint from its group.
+    Unlink {
+        #[arg(value_name = "STORE:ID")]
+        sprint: String,
+        #[arg(long, help = crate::i18n::SPRINT_UNLINK_FORCE_HELP)]
+        force: bool,
+    },
+    /// List groups and unlinked sprints with matching dates.
+    Groups {
+        #[arg(long, help = crate::i18n::SPRINT_GROUPS_ALL_HELP)]
+        all: bool,
     },
     /// Add level-zero issues to a sprint.
     Add {
@@ -627,7 +654,9 @@ pub enum SprintCommand {
     group(ArgGroup::new("sprint_end").args(["end", "clear_end"]).multiple(false))
 )]
 pub struct SprintEditArgs {
-    pub id: i64,
+    pub id: String,
+    #[arg(long)]
+    pub linked: bool,
     #[arg(long)]
     pub name: Option<String>,
     #[arg(long)]

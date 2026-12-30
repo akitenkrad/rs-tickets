@@ -17,6 +17,8 @@ use crate::store::ledger;
 #[derive(Clone, Copy)]
 enum Kind {
     Text,
+    Model,
+    Command,
     Bool,
     Count,
     Footer,
@@ -27,8 +29,10 @@ enum Kind {
 }
 
 /// The settings `config` reads and writes: (section, key, kind, only in a ledger, shared file).
-const SUGGEST_SETTINGS: [(&str, Kind); 4] = [
-    ("model", Kind::Text),
+const SUGGEST_SETTINGS: [(&str, Kind); 6] = [
+    ("external", Kind::Bool),
+    ("model", Kind::Model),
+    ("command", Kind::Command),
     ("guide_file", Kind::Text),
     ("guide_heading", Kind::Text),
     ("timeout_seconds", Kind::Count),
@@ -74,40 +78,38 @@ pub fn config(database: &Path, command: &ConfigCommand, json: bool, lang: Lang) 
         ConfigCommand::Unset { key, ledger } => (key, Some(None), *ledger),
     };
     let setting = setting(database, key, ledger_target)?;
-    let target_file = if setting.shared {
-        config::shared_path(database)?
+    if ledger_target && change != Some(None) && setting.nested == Some("suggest") && config::point_suggest_shared_only(setting.name) {
+        return Err(AppError::Invalid(crate::i18n::point_suggest_shared_setting(lang, setting.name)));
+    }
+    let (file, force_null) = if change.is_none() && setting.layered && !ledger_target {
+        effective_layered_file(database, &setting, lang)?
+    } else if setting.shared {
+        (config::shared_path(database)?, false)
     } else {
-        config::path(database)
+        (config::path(database), false)
     };
-    let mut document = read(&target_file)?;
+    let mut document = read(&file)?;
     if let Some(change) = change {
         match change {
             Some(text) => {
-                let item = parse(setting.kind, key, text)?;
-                let table = setting_table_mut(&mut document, &setting, &target_file, true)?.expect("created setting table");
+                let item = parse(setting.kind, key, text, lang)?;
+                let table = setting_table_mut(&mut document, &setting, &file, true)?.expect("created setting table");
                 let name = existing_name(table, setting.name).unwrap_or(setting.name).to_owned();
                 insert_preserving_decor(table, &name, item);
             }
             None => {
-                if let Some(table) = setting_table_mut(&mut document, &setting, &target_file, false)?
+                if let Some(table) = setting_table_mut(&mut document, &setting, &file, false)?
                     && let Some(name) = existing_name(table, setting.name).map(ToOwned::to_owned)
                 {
                     table.remove(&name);
                 }
             }
         }
-        if let Some(parent) = target_file.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        if let Some(parent) = file.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&target_file, document.to_string())?;
+        std::fs::write(&file, document.to_string())?;
     }
-    let (file, document, force_null) = if change.is_none() && setting.layered && !ledger_target {
-        let (file, force_null) = effective_layered_file(database, &setting, lang)?;
-        let document = read(&file)?;
-        (file, document, force_null)
-    } else {
-        (target_file, document, false)
-    };
     let value = (!force_null)
         .then(|| setting_table(&document, &setting, &file))
         .transpose()?
@@ -122,6 +124,7 @@ pub fn config(database: &Path, command: &ConfigCommand, json: bool, lang: Lang) 
         });
     let value = if force_null && setting.section == "points" {
         match (setting.nested, setting.name) {
+            (Some("suggest"), "external") => Value::Bool(true),
             (Some("suggest"), "model") => Value::from(config::POINT_SUGGEST_MODEL),
             (Some("suggest"), "timeout_seconds") => Value::from(config::POINT_SUGGEST_TIMEOUT),
             (None, "sum_children") => Value::Bool(false),
@@ -238,19 +241,19 @@ fn effective_layered_file(database: &Path, setting: &Setting<'_>, lang: Lang) ->
     Ok((file, source == config::CreateValueSource::Default))
 }
 
-fn setting_table<'a>(document: &'a toml_edit::DocumentMut, setting: &Setting<'_>, file: &Path) -> AppResult<Option<&'a toml_edit::Table>> {
+fn setting_table<'a>(document: &'a toml_edit::DocumentMut, setting: &Setting<'_>, file: &Path) -> AppResult<Option<&'a dyn toml_edit::TableLike>> {
     let Some(section) = document.get(setting.section) else {
         return Ok(None);
     };
     let section = section
-        .as_table()
+        .as_table_like()
         .ok_or_else(|| AppError::Invalid(format!("invalid {}: {} must be a table", file.display(), setting.section)))?;
     match setting.nested {
         None => Ok(Some(section)),
         Some(nested) => section
             .get(nested)
             .map(|item| {
-                item.as_table()
+                item.as_table_like()
                     .ok_or_else(|| AppError::Invalid(format!("invalid {}: {}.{nested} must be a table", file.display(), setting.section)))
             })
             .transpose(),
@@ -262,7 +265,7 @@ fn setting_table_mut<'a>(
     setting: &Setting<'_>,
     file: &Path,
     create: bool,
-) -> AppResult<Option<&'a mut toml_edit::Table>> {
+) -> AppResult<Option<&'a mut dyn toml_edit::TableLike>> {
     if !document.contains_key(setting.section) {
         if !create {
             return Ok(None);
@@ -271,7 +274,7 @@ fn setting_table_mut<'a>(
     }
     let section = document
         .get_mut(setting.section)
-        .and_then(toml_edit::Item::as_table_mut)
+        .and_then(toml_edit::Item::as_table_like_mut)
         .ok_or_else(|| AppError::Invalid(format!("invalid {}: {} must be a table", file.display(), setting.section)))?;
     let Some(nested) = setting.nested else {
         return Ok(Some(section));
@@ -284,12 +287,12 @@ fn setting_table_mut<'a>(
     }
     section
         .get_mut(nested)
-        .and_then(toml_edit::Item::as_table_mut)
+        .and_then(toml_edit::Item::as_table_like_mut)
         .map(Some)
         .ok_or_else(|| AppError::Invalid(format!("invalid {}: {}.{nested} must be a table", file.display(), setting.section)))
 }
 
-fn existing_name<'a>(table: &'a toml_edit::Table, name: &str) -> Option<&'a str> {
+fn existing_name<'a>(table: &'a dyn toml_edit::TableLike, name: &str) -> Option<&'a str> {
     table.iter().map(|(name, _)| name).find(|candidate| candidate.eq_ignore_ascii_case(name))
 }
 
@@ -303,10 +306,17 @@ pub(super) fn read(file: &Path) -> AppResult<toml_edit::DocumentMut> {
     }
 }
 
-fn parse(kind: Kind, key: &str, text: &str) -> AppResult<toml_edit::Item> {
+fn parse(kind: Kind, key: &str, text: &str, lang: Lang) -> AppResult<toml_edit::Item> {
     match kind {
-        Kind::Text if text.is_empty() => Err(AppError::Invalid(format!("{key} must not be empty; use `config unset {key}`"))),
-        Kind::Text => Ok(toml_edit::value(text)),
+        Kind::Model if text.starts_with('-') => Err(AppError::Invalid(crate::i18n::point_suggest_model_option(lang).to_owned())),
+        Kind::Text | Kind::Model if text.is_empty() => Err(AppError::Invalid(format!("{key} must not be empty; use `config unset {key}`"))),
+        Kind::Text | Kind::Model => Ok(toml_edit::value(text)),
+        Kind::Command => text
+            .parse::<toml_edit::Value>()
+            .ok()
+            .map(toml_edit::Item::Value)
+            .filter(|item| config::point_suggest_command(item).is_some())
+            .ok_or_else(|| AppError::Invalid(crate::i18n::point_suggest_command_array(lang).to_owned())),
         Kind::Bool => match text {
             "true" => Ok(toml_edit::value(true)),
             "false" => Ok(toml_edit::value(false)),
@@ -334,7 +344,7 @@ fn parse(kind: Kind, key: &str, text: &str) -> AppResult<toml_edit::Item> {
     }
 }
 
-fn insert_preserving_decor(table: &mut toml_edit::Table, name: &str, mut replacement: toml_edit::Item) {
+fn insert_preserving_decor(table: &mut dyn toml_edit::TableLike, name: &str, mut replacement: toml_edit::Item) {
     if let (Some(current), Some(next)) = (table.get(name).and_then(toml_edit::Item::as_value), replacement.as_value_mut()) {
         next.decor_mut().clone_from(current.decor());
     }

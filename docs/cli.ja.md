@@ -466,7 +466,7 @@ rs-tickets sprint show <ID> [--issues]
 rs-tickets sprint create --project <PROJECT> [--name <NAME>] [--start <DATE>] [--end <DATE>] [--goal <TEXT>]
 rs-tickets sprint edit <ID> [--name <NAME>] [--start <DATE> | --clear-start] [--end <DATE> | --clear-end] [--goal <TEXT>]
 rs-tickets sprint start <ID>
-rs-tickets sprint complete <ID> --carry-over <backlog|SPRINT_ID>
+rs-tickets sprint complete <ID> --carry-over <new|backlog|SPRINT_ID>
 rs-tickets sprint delete <ID> [--yes]
 rs-tickets sprint add <ID> <KEY>...
 rs-tickets sprint remove <KEY>...
@@ -480,7 +480,7 @@ rs-tickets sprint burndown <ID>
 - **create** は `future` のスプリントを作ります．既定値は次のとおりです．開始日は今日，またはプロジェクトの予定・進行中のスプリントで最も遅い終了日の翌日のうち遅いほう．終了日は開始日の6日後．名前は `Sprint-<開始日の ISO 週番号>`．
 - **edit** は `future` または `active` のスプリントを変更します．終了したスプリントは編集できません．
 - **start** は `future` のスプリントを `active` にします．プロジェクトに既に `active` のスプリントがあると失敗します．開始日の無いスプリントには今日を設定します．
-- **complete** は `active` のスプリントを終了します．カテゴリ `done` でない課題はスプリントから出ます．`--carry-over backlog` はそれらをバックログに戻し，`--carry-over <ID>` は同じプロジェクトの別の `future` のスプリントへ移します．完了した課題は終了したスプリントに記録されたまま残ります（課題の JSON の `closed_sprints` を参照）．すべて1つのトランザクションで行い，移し先が不正なら何も変更しません．TUI では終了と同時に次のスプリントを作ることもできます（[TUI ガイド](tui.ja.md#スプリント画面)を参照）が，CLI ではできません．
+- **complete** は `active` のスプリントを終了します．カテゴリ `done` でない課題はスプリントから出ます．`--carry-over backlog` はそれらをバックログに戻し，`--carry-over <ID>` は同じプロジェクトの別の `future` のスプリントへ移します．完了した課題は終了したスプリントに記録されたまま残ります（課題の JSON の `closed_sprints` を参照）．すべて1つのトランザクションで行い，移し先が不正なら何も変更しません．`--carry-over new` は次の予定スプリントを同じトランザクションで作り，未完了課題を移します．開始日は前の終了日の翌日です．終了日が無いか，翌日からの 7 日間が今日より前に終わる場合は，今日から 7 日間にします．名前は開始日の ISO 週番号（`Sprint-<週番号>`）です．
 - **delete** は `future` または `active` のスプリントを削除し，その課題をバックログに戻します．終了したスプリントは，`--yes` の有無にかかわらず最初に断ります．それ以外で `--yes` が無ければ，戻る課題の件数を表示して終了コード1で終わります．
 - **add** は，スプリントと同じプロジェクトのレベル0の課題を，`future` または `active` のスプリントに入れます．必要なら別の開いたスプリントから移します．エピックとサブタスクはコード `hierarchy` で拒否します．
 - **remove** はレベル0の課題を，開いたスプリントからバックログへ戻します．
@@ -496,6 +496,32 @@ rs-tickets sprint complete 1 --carry-over 2
 rs-tickets sprint remove DEMO-7
 rs-tickets sprint delete 2 --yes
 ```
+
+### 複数の台帳のスプリントを組にする
+
+番号は台帳内の番号です．組の操作では `<台帳名>:<番号>` で指定します．
+
+```text
+rs-tickets sprint create --stores personal:TASK,work:WORK [--name NAME] [--start DATE] [--end DATE]
+rs-tickets sprint link personal:3 work:8
+rs-tickets sprint link personal:3 --create work:WORK
+rs-tickets sprint unlink personal:3 [--force]
+rs-tickets sprint groups [--all]
+rs-tickets sprint start personal:3 --linked
+rs-tickets sprint edit personal:3 --linked [--name NAME] [--start DATE | --clear-start] [--end DATE | --clear-end]
+rs-tickets sprint complete personal:3 --linked --carry-over <new|backlog|ID>
+rs-tickets sprint delete personal:3 --linked [--yes]
+```
+
+- `create --stores` は各台帳に同じ名前と期間の予定スプリントを作ります．プロジェクトを 1 つだけ持つ台帳は `:PROJECT` を省略できます．開始日を省略すると，各プロジェクトで単独作成した場合の開始日のうち最も遅い日を使います．`--project` は単独作成で使います．
+- `link` は既存の 2 本を組にします．別の組に属するスプリントは指定できません．期間の食い違いは表示し，日付はそのままです．`link --create` は指定した台帳に名前と期間を写し，予定のスプリントを作ります．`unlink` は指定した側を組から外し，スプリント自体は残します．側が 2 つ未満になった組は消します．
+- `groups` は各側の番号・名前・期間・状態と，項目の食い違いを表示します．すべての側が終了した組は `--all` で表示します．台帳の登録が無い，開けない，またはスプリントが消された側は「利用できない」と出ます．別の台帳に同じ開始日と終了日の未終了・未登録のスプリントがあれば候補として表示し，組にするには `link` を実行します．
+- `--linked` は組の各側で実行します．省略すると指定した台帳だけを変更し，スプリントが組に属していれば標準エラーに「ほかの側は変えていない」と出ます．組の開始は進行中と終了済みの側を飛ばし，組の終了は未終了の側を進めます．
+- ゴールは台帳ごとに `sprint edit` で設定します．`--stores` や `edit --linked` と `--goal` は併用できません．組で共有されるスプリントの項目は，明示的に複数台帳を指定した操作での名前と期間です．各台帳の DB・操作ログ・コミットはその台帳のデータだけを扱います．組の記録と作成予定は手元の `stores.toml` と同じ場所にある `sprint-groups.toml` に置きます．
+- `complete --linked --carry-over new` は組の最も遅い終了日をもとに次の期間を一度だけ決め，各台帳に作って組にします．`--carry-over <ID>` は，指定したスプリントの組に移し元の全台帳の側がある場合に使えます．番号だけなら移し元として指定した台帳の番号です．`<台帳名>:<番号>` でも指定できます．課題は元の台帳内で移します．すでに終了した側の課題移動はやり直しません．
+- `delete --linked` は `--yes` が無ければ台帳ごとの課題件数を表示し，終了コード 1 を返します．
+
+変更前に各側を検査します．検査が通った後に書き込みに失敗した場合，成功した側はそのまま残り，失敗した側と理由を表示して終了コード 1 を返します．同じコマンドを再実行すると，済んだ側を飛ばして残りを処理します．作成途中であれば，記録済みの UID・名前・期間を使って再開します．`create --stores` で作成済みの組を再利用するのは，同じ `--start` を明示して同じ内容で実行し，全側のスプリントが残っている場合です．作成途中の組は，同じ操作をやり直すか，`unlink --force` で作成予定を取り消せます．強制解除では，スプリントが無い側や台帳を確認できない側も組から外します．作成済みのスプリントは残ります．`--json` の形式は [JSON ガイド](json.ja.md#スプリントの組) を参照してください．
 
 ## export
 
@@ -662,7 +688,7 @@ rs-tickets sync rebuild
 
 | サブコマンド | 働き |
 |---|---|
-| （なし） | 残った書き込みを commit し，fetch・merge して他のマシンの操作を反映し，このマシンが受け持つ振り直しを行い，push します．push は fetch からやり直して 3 回まで試みます．同じ台帳の別の同期が実行中なら `busy` と報告します．remote が無ければ commit だけを行います． |
+| （なし） | fetch したコミットを検査し，残った書き込みを commit してから merge し，他のマシンの操作を反映し，このマシンが受け持つ振り直しを行い，push します．push は fetch からやり直して 3 回まで試みます．同じ台帳の別の同期が実行中なら `busy` と報告します．remote が無ければ commit だけを行います． |
 | `status` | remote，未 push の commit，最後の成功と失敗，最近の振り直し，既知のレプリカを表示します． |
 | `verify` | 操作ログから一時 DB を作り直し，手元の DB と比べます．違いがあれば終了コード 1． |
 | `rebuild` | 手元の DB を，操作ログから作り直したものに置き換えます．古い DB は `local/backups/` に残します． |
@@ -692,7 +718,7 @@ rs-tickets points suggest [KEY...] [--project PROJECT] [--limit N] [--no-estimat
 
 `suggest` は，現在の Point，案の値，出所，題名，理由を表示します．キーを省略すると，未完了・未アーカイブで Point が空の階層 0 以下の課題が対象です．キーを指定すると Point がある課題も選べます．EPIC や THEME など階層 1 以上は対象外で，キーで指定するとエラーになります．`--project` で対象を絞り，`--limit` で対象件数に上限を設けられます．
 
-階層 0 の親には子の合計を優先し，子に Point が無ければ判断なしとします．次に規則を適用し，残りを最大 15 件ずつ外部コマンドに渡します．`--no-estimate` で子の合計と規則だけを使います．外部コマンドを起動する前に，送る件数を標準エラーに表示します．課題の題名・説明，親と兄弟の課題の題名は，見積もりを依頼したときだけ，設定した外部コマンド（既定は Claude Code）を通じて外部へ送られます．
+階層 0 の親には子の合計を優先し，子に Point が無ければ判断なしとします．次に規則を適用し，残りを最大 15 件ずつ外部コマンドに渡します．`--no-estimate` で子の合計と規則だけを使います．外部コマンドの起動時に，送る件数を標準エラーに表示します．`points.suggest.external = false` の台帳は，CLI と TUI の両方で外部送信を禁止できます．課題の題名・説明，親と兄弟の課題の題名は，見積もりを依頼したときだけ，設定した外部コマンド（既定は Claude Code）を通じて外部へ送られます．
 
 標準入力と標準出力がどちらも端末なら，`1,3-5` のような行番号，案をすべて選ぶ `a`，または何も書かずに進む Enter を入力できます．パイプ・リダイレクトや `--json` では，`--yes` を付けた場合に限り書き込みます．`--yes` が適用するのは Point が空だった課題の案だけです．案を作った後で変わった課題は飛ばし，残りの処理を続けます．見積もりや書き込みに失敗した課題がある場合は，他の結果も表示したうえで終了コードを非 0 にします．
 
@@ -709,7 +735,7 @@ rs-tickets config unset <KEY>
 rs-tickets --store work config set --ledger create.default_due none
 ```
 
-キーは `snapshot.path`，文書に載せた `sync.*`，`tui.footer`，`tui.layout`，`create.default_start`，`create.default_due`，`create.templates.<TYPE>`，`transition.set_start_date`，`points.sum_children`，および `points.suggest` の `model`・`guide_file`・`guide_heading`・`timeout_seconds` です．Start は `today`，`+Nd`，`none`，Due は `+Nd`，`none`，`transition.set_start_date` と `points.sum_children` は `true`，`false` を受け付けます．`sync.*` は台帳にだけあります．起票設定，`transition.*`，Point の設定は項目ごとに この台帳 → 共有 → 組み込み既定 の順で解決します．`--ledger` の無いこれらの `set` と `unset` は共有側のデータディレクトリにある `config.toml` を書き，`get` は有効な設定値と出所ファイルを返します．`--ledger` は台帳の `create.*`・`transition.*`・`points.sum_children` に加え，`points.suggest.*` の上記 4 項目で使え，その台帳の `local/config.toml` を対象にします．単一ファイルやほかのキーでは拒否します．台帳側の空テンプレートは共有テンプレートを打ち消します．[`rs-tickets config`](configuration.ja.md#rs-tickets-config)を参照してください．
+キーは `snapshot.path`，文書に載せた `sync.*`，`tui.footer`，`tui.layout`，`create.default_start`，`create.default_due`，`create.templates.<TYPE>`，`transition.set_start_date`，`points.sum_children`，および `points.suggest` の `external`・`model`・`command`・`guide_file`・`guide_heading`・`timeout_seconds` です．Start は `today`，`+Nd`，`none`，Due は `+Nd`，`none`，`transition.set_start_date`，`points.sum_children`，`points.suggest.external` は `true`，`false` を受け付けます．`sync.*` は台帳にだけあります．台帳で上書きできる起票設定，`transition.*`，Point の設定は項目ごとに この台帳 → 共有 → 組み込み既定 の順で解決します．`--ledger` の無いこれらの `set` と `unset` は共有側のデータディレクトリにある `config.toml` を書き，`get` は有効な設定値と出所ファイルを返します．`--ledger` は台帳の `create.*`・`transition.*`・`points.sum_children` に加え，`points.suggest.external`・`model`・`timeout_seconds` で使えます．`command`・`guide_file`・`guide_heading` は共有の設定に書きます．これらのキーの古い値を台帳から削除するには `config unset --ledger` を使います．台帳側の空テンプレートは共有テンプレートを打ち消します．[`rs-tickets config`](configuration.ja.md#rs-tickets-config)を参照してください．
 
 ```sh
 rs-tickets config set snapshot.path ~/dashboard/rs-tickets.snapshot.json

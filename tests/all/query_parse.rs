@@ -6,13 +6,13 @@ use crate::support::{create_project, error_json, issue_keys, json, run};
 fn query_parser_accepts_boolean_precedence_parentheses_not_in_empty_escapes_and_japanese_bare_words() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     json(&run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -23,7 +23,7 @@ fn query_parser_accepts_boolean_precedence_parentheses_not_in_empty_escapes_and_
     ));
 
     let queries = [
-        "project = MYTASK AND (labels = 日本語 OR priority IS NOT EMPTY)",
+        "project = TASK AND (labels = 日本語 OR priority IS NOT EMPTY)",
         "NOT labels IN (other, missing)",
         "labels NOT IN (other, missing)",
         "priority IS NULL",
@@ -32,7 +32,7 @@ fn query_parser_accepts_boolean_precedence_parentheses_not_in_empty_escapes_and_
     ];
     for query in queries {
         let value = json(&run(&db, &["list", "--jql", query]));
-        assert_eq!(issue_keys(&value), ["MYTASK-1"], "{query}");
+        assert_eq!(issue_keys(&value), ["TASK-1"], "{query}");
     }
 }
 
@@ -42,8 +42,8 @@ fn query_parser_reports_position_found_and_expected_for_each_error_class() {
     let db = temp.path().join("tickets.db");
     let cases = [
         ("mystery = x", 0, "mystery", "supported field"),
-        ("project ~ MYTASK", 8, "~", "=, !=, IN, or NOT IN"),
-        ("(project = MYTASK", 17, "end of input", ")"),
+        ("project ~ TASK", 8, "~", "=, !=, IN, or NOT IN"),
+        ("(project = TASK", 15, "end of input", ")"),
         ("due = tomorrow()", 6, "tomorrow", "supported function"),
     ];
     for (query, position, found, expected) in cases {
@@ -72,9 +72,9 @@ fn query_error_positions_count_unicode_characters_not_utf8_bytes() {
 fn query_values_are_bound_and_cannot_change_the_sql_statement() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
-    json(&run(&db, &["create", "--project", "MYTASK", "--type", "Task", "--summary", "safe"]));
+    create_project(&db, "TASK");
+    json(&run(&db, &["create", "--project", "TASK", "--type", "Task", "--summary", "safe"]));
     let value = json(&run(&db, &["list", "--jql", r#"summary ~ "' OR 1=1 --""#]));
     assert!(issue_keys(&value).is_empty());
-    assert_eq!(json(&run(&db, &["show", "MYTASK-1"]))["summary"], "safe");
+    assert_eq!(json(&run(&db, &["show", "TASK-1"]))["summary"], "safe");
 }

@@ -51,7 +51,7 @@ fn commit_inbox(machine: &Machine, store: &str, files: &[(&str, &[u8])]) {
 fn setup(remote: &Remote, store: &str) -> Machine {
     let machine = Machine::new(remote);
     machine.init(store, Some(remote));
-    machine.ok(store, &["project", "create", "MYTASK", "--name", "MYTASK"]);
+    machine.ok(store, &["project", "create", "TASK", "--name", "TASK"]);
     machine.sync(store);
     machine
 }
@@ -102,7 +102,7 @@ fn human(machine: &Machine, args: &[&str]) -> Output {
 fn imports_tracked_direct_file_archives_and_pushes_only_its_deletion() {
     let remote = Remote::new();
     let machine = setup(&remote, "personal");
-    let body = br#"[{"summary":"From inbox","project":"MYTASK"}]"#;
+    let body = br#"[{"summary":"From inbox","project":"TASK"}]"#;
     commit_inbox(&machine, "personal", &[("one.json", body)]);
 
     let report = inbox_report(&machine.on("personal", &["import", "inbox"]));
@@ -137,7 +137,7 @@ fn background_sync_with_import_inbox_imports_and_pushes_in_one_process() {
     commit_inbox(
         &machine,
         "personal",
-        &[("from-tui.yaml", b"issues:\n  - summary: From TUI inbox\n    project: MYTASK\n")],
+        &[("from-tui.yaml", b"issues:\n  - summary: From TUI inbox\n    project: TASK\n")],
     );
 
     let output = machine.on("personal", &["sync", "--background", "--import-inbox"]);
@@ -184,7 +184,7 @@ fn busy_background_inbox_sync_is_not_recorded_as_a_failure() {
     commit_inbox(
         &machine,
         "personal",
-        &[("later.yaml", b"issues:\n  - summary: Later\n    project: MYTASK\n")],
+        &[("later.yaml", b"issues:\n  - summary: Later\n    project: TASK\n")],
     );
     let lock = git_sync::SyncLock::acquire(&machine.ledger("personal"))
         .unwrap()
@@ -206,16 +206,16 @@ fn invalid_file_stays_while_another_file_is_imported_and_ignored_files_are_repor
         "personal",
         &[
             ("a-invalid.json", br#"[{"summary":"No project"}]"#),
-            ("b-valid.json", br#"[{"summary":"Valid","project":"MYTASK"}]"#),
+            ("b-valid.json", br#"[{"summary":"Valid","project":"TASK"}]"#),
             (".gitkeep", b""),
             ("_README.md", b"ignored"),
             ("notes.txt", b"ignored"),
-            ("nested/deep.json", br#"[{"summary":"Nested","project":"MYTASK"}]"#),
+            ("nested/deep.json", br#"[{"summary":"Nested","project":"TASK"}]"#),
         ],
     );
     fs::write(
         machine.ledger("personal").join("inbox/untracked.json"),
-        br#"[{"summary":"Untracked","project":"MYTASK"}]"#,
+        br#"[{"summary":"Untracked","project":"TASK"}]"#,
     )
     .unwrap();
 
@@ -250,7 +250,7 @@ fn invalid_file_stays_while_another_file_is_imported_and_ignored_files_are_repor
 fn dry_run_fetches_and_validates_without_claim_archive_or_issue() {
     let remote = Remote::new();
     let machine = setup(&remote, "personal");
-    commit_inbox(&machine, "personal", &[("dry.json", br#"[{"summary":"Dry","project":"MYTASK"}]"#)]);
+    commit_inbox(&machine, "personal", &[("dry.json", br#"[{"summary":"Dry","project":"TASK"}]"#)]);
     let before = remote.commits();
 
     let report = inbox_report(&machine.on("personal", &["import", "inbox", "--dry-run"]));
@@ -270,7 +270,7 @@ fn dry_run_fetches_and_validates_without_claim_archive_or_issue() {
 fn dry_run_human_output_says_would_import() {
     let remote = Remote::new();
     let machine = setup(&remote, "personal");
-    commit_inbox(&machine, "personal", &[("dry.json", br#"[{"summary":"Dry","project":"MYTASK"}]"#)]);
+    commit_inbox(&machine, "personal", &[("dry.json", br#"[{"summary":"Dry","project":"TASK"}]"#)]);
 
     let output = human(&machine, &["--store", "personal", "--lang", "en", "import", "inbox", "--dry-run"]);
 
@@ -309,9 +309,9 @@ fn dry_run_keys_across_files_match_the_real_import() {
         &[
             (
                 "a.json",
-                br#"[{"summary":"First","project":"MYTASK"},{"summary":"Second","project":"MYTASK"}]"#,
+                br#"[{"summary":"First","project":"TASK"},{"summary":"Second","project":"TASK"}]"#,
             ),
-            ("b.yaml", b"issues:\n  - summary: Third\n    project: MYTASK\n"),
+            ("b.yaml", b"issues:\n  - summary: Third\n    project: TASK\n"),
         ],
     );
 
@@ -333,7 +333,7 @@ fn dry_run_keys_across_files_match_the_real_import() {
         .map(|issue| issue["key"].as_str().unwrap().to_owned())
         .collect::<Vec<_>>();
 
-    assert_eq!(planned, ["MYTASK-1", "MYTASK-2", "MYTASK-3"]);
+    assert_eq!(planned, ["TASK-1", "TASK-2", "TASK-3"]);
     assert_eq!(planned, created);
 }
 
@@ -341,8 +341,8 @@ fn dry_run_keys_across_files_match_the_real_import() {
 fn staged_only_inbox_contents_are_not_read_and_the_claim_is_left_unmade() {
     let remote = Remote::new();
     let machine = setup(&remote, "personal");
-    let head = br#"[{"summary":"From HEAD","project":"MYTASK"}]"#;
-    let staged = br#"[{"summary":"From index","project":"MYTASK"}]"#;
+    let head = br#"[{"summary":"From HEAD","project":"TASK"}]"#;
+    let staged = br#"[{"summary":"From index","project":"TASK"}]"#;
     commit_inbox(&machine, "personal", &[("staged.json", head)]);
     let path = machine.ledger("personal").join("inbox/staged.json");
     fs::write(&path, staged).unwrap();
@@ -387,14 +387,14 @@ fn store_option_processes_only_the_selected_non_default_ledger() {
     let work_remote = Remote::new();
     let machine = setup(&personal_remote, "personal");
     machine.init("work", Some(&work_remote));
-    machine.ok("work", &["project", "create", "MYTASK", "--name", "MYTASK"]);
+    machine.ok("work", &["project", "create", "TASK", "--name", "TASK"]);
     machine.sync("work");
     commit_inbox(
         &machine,
         "personal",
-        &[("personal.json", br#"[{"summary":"Personal","project":"MYTASK"}]"#)],
+        &[("personal.json", br#"[{"summary":"Personal","project":"TASK"}]"#)],
     );
-    commit_inbox(&machine, "work", &[("work.json", br#"[{"summary":"Work","project":"MYTASK"}]"#)]);
+    commit_inbox(&machine, "work", &[("work.json", br#"[{"summary":"Work","project":"TASK"}]"#)]);
 
     let report = inbox_report(&machine.run(&["--store", "work", "import", "inbox"]));
 
@@ -432,7 +432,7 @@ fn symlink_outside_the_ledger_is_ignored_without_reading_its_target() {
     let machine = setup(&remote, "personal");
     let secret = "MUST_NOT_BECOME_AN_ISSUE_8d7a";
     let outside = machine.home.path().join("outside-secret.json");
-    fs::write(&outside, format!(r#"[{{"summary":"{secret}","project":"MYTASK"}}]"#)).unwrap();
+    fs::write(&outside, format!(r#"[{{"summary":"{secret}","project":"TASK"}}]"#)).unwrap();
     fs::create_dir_all(machine.ledger("personal").join("inbox")).unwrap();
     symlink(&outside, machine.ledger("personal").join("inbox/outside.json")).unwrap();
     git_ok(&machine, "personal", &["add", "--", "inbox/outside.json"]);
@@ -468,12 +468,12 @@ fn symlink_outside_the_ledger_is_ignored_without_reading_its_target() {
 fn stale_second_machine_uses_reset_and_keeps_its_prior_operation_commit() {
     let remote = Remote::new();
     let a = setup(&remote, "personal");
-    commit_inbox(&a, "personal", &[("race.json", br#"[{"summary":"Inbox once","project":"MYTASK"}]"#)]);
+    commit_inbox(&a, "personal", &[("race.json", br#"[{"summary":"Inbox once","project":"TASK"}]"#)]);
     let b = Machine::new(&remote);
     b.clone_from("personal", &remote);
     b.ok(
         "personal",
-        &["create", "--project", "MYTASK", "--type", "Task", "--summary", "B local operation"],
+        &["create", "--project", "TASK", "--type", "Task", "--summary", "B local operation"],
     );
     let own_commit = b.git_text("personal", &["rev-parse", "HEAD"]);
     let imported = inbox_report(&a.on("personal", &["import", "inbox"]));
@@ -512,7 +512,7 @@ fn stale_second_machine_uses_revert_when_a_hook_commits_an_operation_after_claim
 
     let remote = Remote::new();
     let a = setup(&remote, "personal");
-    commit_inbox(&a, "personal", &[("race.json", br#"[{"summary":"Inbox once","project":"MYTASK"}]"#)]);
+    commit_inbox(&a, "personal", &[("race.json", br#"[{"summary":"Inbox once","project":"TASK"}]"#)]);
     let b = Machine::new(&remote);
     b.clone_from("personal", &remote);
     inbox_report(&a.on("personal", &["import", "inbox"]));
@@ -520,7 +520,7 @@ fn stale_second_machine_uses_revert_when_a_hook_commits_an_operation_after_claim
     let hook = b.ledger("personal").join(".git/hooks/pre-push");
     let marker = b.home.path().join("inbox-hook-ran");
     let script = format!(
-        "#!/bin/sh\nif test ! -e '{}'; then\n  touch '{}'\n  '{}' --store personal create --project MYTASK --type Task --summary 'Hook operation' >/dev/null 2>&1 || exit 1\nfi\n",
+        "#!/bin/sh\nif test ! -e '{}'; then\n  touch '{}'\n  '{}' --store personal create --project TASK --type Task --summary 'Hook operation' >/dev/null 2>&1 || exit 1\nfi\n",
         marker.display(),
         marker.display(),
         env!("CARGO_BIN_EXE_rs-tickets")
@@ -549,7 +549,7 @@ fn human_output_sanitizes_control_characters_in_inbox_file_names() {
     let remote = Remote::new();
     let machine = setup(&remote, "personal");
     let name = "control\u{1b}.json";
-    commit_inbox(&machine, "personal", &[(name, br#"[{"summary":"Control","project":"MYTASK"}]"#)]);
+    commit_inbox(&machine, "personal", &[(name, br#"[{"summary":"Control","project":"TASK"}]"#)]);
 
     let output = human(&machine, &["--store", "personal", "--lang", "en", "import", "inbox", "--dry-run"]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -580,7 +580,7 @@ fn failed_after_claim_reports_archive_and_does_not_restore_the_inbox_file() {
     commit_inbox(
         &machine,
         "personal",
-        &[("late-failure.json", br#"[{"summary":"Late failure","project":"MYTASK"}]"#)],
+        &[("late-failure.json", br#"[{"summary":"Late failure","project":"TASK"}]"#)],
     );
     let ready = machine.home.path().join("inbox-hook-ready");
     let resume = machine.home.path().join("inbox-hook-resume");
@@ -608,7 +608,7 @@ fn failed_after_claim_reports_archive_and_does_not_restore_the_inbox_file() {
     assert!(ready.exists(), "pre-push hook did not start");
     let connection = Connection::open(machine.database("personal")).unwrap();
     connection
-        .execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM projects WHERE key='MYTASK';")
+        .execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM projects WHERE key='TASK';")
         .unwrap();
     fs::write(&resume, b"").unwrap();
     let output = child.wait_with_output().unwrap();
@@ -632,7 +632,7 @@ fn non_race_push_failure_undoes_claim_and_leaves_the_file() {
     commit_inbox(
         &machine,
         "personal",
-        &[("push-fails.json", br#"[{"summary":"Not yet","project":"MYTASK"}]"#)],
+        &[("push-fails.json", br#"[{"summary":"Not yet","project":"TASK"}]"#)],
     );
     let hook = machine.ledger("personal").join(".git/hooks/pre-push");
     fs::write(&hook, "#!/bin/sh\necho deliberate push failure >&2\nexit 1\n").unwrap();
@@ -663,7 +663,7 @@ fn initial_fetch_discovers_a_file_pushed_after_this_machine_cloned() {
     let a = setup(&remote, "personal");
     let b = Machine::new(&remote);
     b.clone_from("personal", &remote);
-    commit_inbox(&a, "personal", &[("new.json", br#"[{"summary":"Fetched inbox","project":"MYTASK"}]"#)]);
+    commit_inbox(&a, "personal", &[("new.json", br#"[{"summary":"Fetched inbox","project":"TASK"}]"#)]);
 
     let report = inbox_report(&b.on("personal", &["import", "inbox"]));
 
@@ -676,7 +676,7 @@ fn initial_fetch_discovers_a_file_pushed_after_this_machine_cloned() {
 fn human_output_sanitizes_control_characters_in_the_ledger_name() {
     let remote = Remote::new();
     let machine = setup(&remote, "personal");
-    commit_inbox(&machine, "personal", &[("named.json", br#"[{"summary":"Named","project":"MYTASK"}]"#)]);
+    commit_inbox(&machine, "personal", &[("named.json", br#"[{"summary":"Named","project":"TASK"}]"#)]);
     // ledger.toml is committed to the ledger repository, so anyone who can push can rename it.
     let ledger_toml = machine.ledger("personal").join("ledger.toml");
     let text = fs::read_to_string(&ledger_toml).unwrap();

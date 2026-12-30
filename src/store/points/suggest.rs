@@ -131,6 +131,7 @@ impl Plan {
             candidates
         };
         let rules = local_rules(database);
+        let external = crate::config::point_suggest_external(database, lang)?;
         let mut plan = Self {
             report: Report {
                 schema: "rs-tickets.points-suggest/v1",
@@ -173,9 +174,16 @@ impl Plan {
                 })?;
             let (source, points, reason) = if has_children {
                 let points = total(&child_points(&transaction, &key)?);
-                (Source::Children, points, i18n::point_suggest_children(lang, points.is_some()))
+                let reason = if points.is_none() && !external {
+                    i18n::point_suggest_external_blocked(lang)
+                } else {
+                    i18n::point_suggest_children(lang, points.is_some())
+                };
+                (Source::Children, points, reason)
             } else if let Some(points) = matching_points(&transaction, &rules, &issue_project, &issue_type, &summary, parent.as_deref()) {
                 (Source::Rule, Some(points), i18n::point_suggest_rule(lang))
+            } else if !external {
+                (Source::Estimate, None, i18n::point_suggest_external_blocked(lang))
             } else if estimate {
                 plan.estimates.push((
                     plan.report.suggestions.len(),
@@ -208,11 +216,7 @@ impl Plan {
         self.report.suggestions.len()
     }
 
-    pub(crate) fn estimate_count(&self) -> usize {
-        self.estimates.len()
-    }
-
-    pub(crate) fn run(mut self, database: &Path, cancellation: &Cancellation, lang: Lang) -> AppResult<Report> {
+    pub(crate) fn run(mut self, database: &Path, cancellation: &Cancellation, lang: Lang, announce: bool) -> AppResult<Report> {
         if !self.estimates.is_empty() {
             estimator::estimate(
                 database,
@@ -221,6 +225,7 @@ impl Plan {
                 &mut self.report.suggestions,
                 cancellation,
                 lang,
+                announce,
             )?;
         }
         Ok(self.report)

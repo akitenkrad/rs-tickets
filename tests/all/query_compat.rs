@@ -6,13 +6,13 @@ use crate::support::{create_project, json, run};
 fn dashboard_jql_queries_all_parse_and_execute() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     json(&run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Epic",
             "--summary",
@@ -26,25 +26,25 @@ fn dashboard_jql_queries_all_parse_and_execute() {
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
             "キーワード task",
             "--parent",
-            "MYTASK-1",
+            "TASK-1",
             "--label",
             "blog-idea",
         ],
     ));
     for query in [
-        "project = MYTASK AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC",
-        "project = MYTASK AND statusCategory = Done ORDER BY updated DESC",
-        "project = MYTASK AND labels = blog-event ORDER BY duedate ASC",
-        "project = MYTASK AND labels = blog-idea ORDER BY updated DESC",
-        "key in (MYTASK-1, MYTASK-2)",
-        "project = MYTASK AND statusCategory != Done AND summary ~ \"キーワード\" ORDER BY created DESC",
-        "parent = MYTASK-1",
+        "project = TASK AND statusCategory != Done ORDER BY due ASC, priority DESC, created DESC",
+        "project = TASK AND statusCategory = Done ORDER BY updated DESC",
+        "project = TASK AND labels = blog-event ORDER BY duedate ASC",
+        "project = TASK AND labels = blog-idea ORDER BY updated DESC",
+        "key in (TASK-1, TASK-2)",
+        "project = TASK AND statusCategory != Done AND summary ~ \"キーワード\" ORDER BY created DESC",
+        "parent = TASK-1",
         "sprint in openSprints()",
     ] {
         let value = json(&run(&db, &["list", "--jql", query]));

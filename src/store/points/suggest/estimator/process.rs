@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Read as _, Write as _};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -32,13 +33,17 @@ impl Cancellation {
     }
 }
 
+type CapturedOutput = (Vec<u8>, Vec<u8>);
+
 pub(super) fn run(
+    database: &Path,
     arguments: &[String],
     prompt: String,
     timeout_seconds: u32,
     cancellation: &Cancellation,
     lang: Lang,
-) -> Result<(Vec<u8>, Vec<u8>), String> {
+    on_spawn: &impl Fn(),
+) -> Result<Option<CapturedOutput>, String> {
     let (program, arguments) = arguments.split_first().expect("configured estimator program");
     let directory = tempfile::tempdir().map_err(|error| i18n::point_suggest_process_io(lang, &error))?;
     let mut command = Command::new(program);
@@ -55,7 +60,11 @@ pub(super) fn run(
         if running.cancelled {
             return Err(i18n::point_suggest_cancelled(lang).to_owned());
         }
+        if !crate::config::point_suggest_external(database, lang).map_err(|error| error.render(false, lang))? {
+            return Ok(None);
+        }
         let mut child = command.spawn().map_err(|error| i18n::point_suggest_start_error(lang, program, &error))?;
+        on_spawn();
         let pid = child.id();
         let pipes = (
             pid,
@@ -124,7 +133,7 @@ pub(super) fn run(
     }
     error_output.join().expect("estimator stderr reader").map_err(io_error)?;
     let stdout = output.join().expect("estimator stdout reader").map_err(io_error)?;
-    Ok((stdout, prefix))
+    Ok(Some((stdout, prefix)))
 }
 
 pub(super) fn with_stderr(mut message: String, stderr: &[u8]) -> String {

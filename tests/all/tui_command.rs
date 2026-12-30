@@ -16,11 +16,11 @@ fn fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
     let directory = TempDir::new().unwrap();
     let db = directory.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "Command target".into(),
                 parent: None,
@@ -35,7 +35,7 @@ fn fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
         )
         .unwrap();
     drop(store);
-    let app = App::open_with_editor(&db, Some("project = MYTASK".into()), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap();
+    let app = App::open_with_editor(&db, Some("project = TASK".into()), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap();
     (directory, db, app)
 }
 
@@ -43,12 +43,12 @@ fn planning_fixture(issue_count: usize) -> (TempDir, std::path::PathBuf, App, i6
     let directory = TempDir::new().unwrap();
     let db = directory.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     for index in 0..issue_count {
         store
             .create_issue(
                 CreateIssueInput {
-                    project: "MYTASK".into(),
+                    project: "TASK".into(),
                     issue_type: "Task".into(),
                     summary: format!("Planning {index}"),
                     parent: None,
@@ -66,7 +66,7 @@ fn planning_fixture(issue_count: usize) -> (TempDir, std::path::PathBuf, App, i6
     let sprint = store
         .create_sprint(
             CreateSprintInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 name: Some("Command sprint".into()),
                 start: Some("2026-12-01".into()),
                 end: Some("2026-12-07".into()),
@@ -80,7 +80,7 @@ fn planning_fixture(issue_count: usize) -> (TempDir, std::path::PathBuf, App, i6
     drop(store);
     let mut app = App::open_with_editor(
         &db,
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         Lang::En,
         Box::new(NoopEditor),
@@ -151,7 +151,7 @@ fn completion_covers_commands_and_context_values() {
         priorities: vec!["High".into(), "Low".into()],
         ledgers: vec!["personal".into(), "work".into()],
         sprint_numbers: vec!["12".into(), "13".into()],
-        issue_keys: vec!["MYTASK-1".into(), "MYTASK-2".into()],
+        issue_keys: vec!["TASK-1".into(), "TASK-2".into()],
         settings: vec!["editor".into(), "default-start".into(), "default-due".into()],
         ..CompletionValues::default()
     };
@@ -164,7 +164,7 @@ fn completion_covers_commands_and_context_values() {
     assert_eq!(complete("store per", &values)[0].value, "store personal");
     assert!(complete("store ", &values).iter().any(|candidate| candidate.value == "store all"));
     assert_eq!(complete("inb", &values)[0].value, "inbox");
-    assert_eq!(complete("goto MYTASK-2", &values)[0].value, "goto MYTASK-2");
+    assert_eq!(complete("goto TASK-2", &values)[0].value, "goto TASK-2");
     assert_eq!(complete("sprint add 1", &values)[0].value, "sprint add 12");
     assert_eq!(complete("set default-s", &values)[0].value, "set default-start");
     assert_eq!(complete("set default-d", &values)[0].value, "set default-due");
@@ -198,15 +198,15 @@ fn argumentless_command_opens_the_existing_dialog_and_arguments_execute_immediat
 
     type_command(&mut app, "transition");
     app.handle_key(Key::Enter).unwrap();
-    assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().status, "In Progress");
+    assert_eq!(Store::open(&db).unwrap().issue("TASK-1", false, false).unwrap().status, "In Progress");
 
     type_command(&mut app, "due 2026-12-24");
     assert_eq!(
-        Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().due.as_deref(),
+        Store::open(&db).unwrap().issue("TASK-1", false, false).unwrap().due.as_deref(),
         Some("2026-12-24")
     );
     type_command(&mut app, "transition Done");
-    assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().status, "Done");
+    assert_eq!(Store::open(&db).unwrap().issue("TASK-1", false, false).unwrap().status, "Done");
 }
 
 #[test]
@@ -221,11 +221,11 @@ fn command_history_is_session_local_and_removed_write_keys_do_nothing() {
     assert_eq!(app.command_text(), Some(""));
     app.handle_key(Key::Esc).unwrap();
 
-    let version = Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().version;
+    let version = Store::open(&db).unwrap().issue("TASK-1", false, false).unwrap().version;
     for key in ['d', 'n', 'm', 'p', 'e', 'c', 'N', 'E', 'S', 'C', 'D', '>', '<', 'V', 'L', 'A', 'F'] {
         app.handle_key(Key::Char(key)).unwrap();
     }
-    assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().version, version);
+    assert_eq!(Store::open(&db).unwrap().issue("TASK-1", false, false).unwrap().version, version);
     assert_eq!(app.command_text(), None);
 
     app.handle_key(Key::Char('2')).unwrap();
@@ -342,7 +342,7 @@ fn immediate_priority_points_sprint_backlog_and_goto_use_existing_store_writes()
     type_command(&mut app, "points 5");
     type_command(&mut app, &format!("sprint add {sprint}"));
 
-    let issue = Store::open(&db).unwrap().issue("MYTASK-1", false, true).unwrap();
+    let issue = Store::open(&db).unwrap().issue("TASK-1", false, true).unwrap();
     assert_eq!(issue.priority.as_deref(), Some("High"));
     assert_eq!(issue.story_points, Some(5.0));
     assert_eq!(issue.sprint.as_ref().map(|sprint| sprint.id), Some(sprint));
@@ -350,11 +350,11 @@ fn immediate_priority_points_sprint_backlog_and_goto_use_existing_store_writes()
 
     app.handle_key(Key::Right).unwrap();
     type_command(&mut app, "backlog");
-    assert!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().sprint.is_none());
+    assert!(Store::open(&db).unwrap().issue("TASK-1", false, false).unwrap().sprint.is_none());
 
-    type_command(&mut app, "goto MYTASK-1");
+    type_command(&mut app, "goto TASK-1");
     assert!(app.is_detail());
-    assert_eq!(app.selected_key(), Some("MYTASK-1"));
+    assert_eq!(app.selected_key(), Some("TASK-1"));
 }
 
 #[test]
@@ -366,8 +366,8 @@ fn planning_marks_apply_an_immediate_command_to_every_marked_issue() {
     type_command(&mut app, "due 2026-12-31");
 
     let store = Store::open(&db).unwrap();
-    assert_eq!(store.issue("MYTASK-1", false, false).unwrap().due.as_deref(), Some("2026-12-31"));
-    assert_eq!(store.issue("MYTASK-2", false, false).unwrap().due.as_deref(), Some("2026-12-31"));
+    assert_eq!(store.issue("TASK-1", false, false).unwrap().due.as_deref(), Some("2026-12-31"));
+    assert_eq!(store.issue("TASK-2", false, false).unwrap().due.as_deref(), Some("2026-12-31"));
 }
 
 #[test]

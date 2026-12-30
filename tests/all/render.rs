@@ -114,13 +114,13 @@ fn render_wbs_writes_requested_width_atomically() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
     let output = directory.path().join("wbs.png");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     json(&run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -142,7 +142,7 @@ fn render_wbs_writes_requested_width_atomically() {
             "--out",
             output.to_str().unwrap(),
             "--jql",
-            "project = MYTASK",
+            "project = TASK",
             "--from",
             "2026-11-15",
             "--to",
@@ -167,16 +167,16 @@ fn render_burndown_writes_a_png_with_requested_width() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
     let output = directory.path().join("burndown.png");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let task = json(&run_at(
         &db,
         "2026-11-30T03:00:00.000Z",
-        &["create", "--project", "MYTASK", "--type", "Task", "--summary", "架空の課題"],
+        &["create", "--project", "TASK", "--type", "Task", "--summary", "架空の課題"],
     ));
     let sprint = json(&run_at(
         &db,
         "2026-11-30T03:00:00.000Z",
-        &["sprint", "create", "--project", "MYTASK", "--start", "2026-11-30", "--end", "2026-12-06"],
+        &["sprint", "create", "--project", "TASK", "--start", "2026-11-30", "--end", "2026-12-06"],
     ));
     let id = sprint["id"].as_i64().unwrap().to_string();
     json(&run_at(
@@ -203,7 +203,7 @@ fn render_uses_an_optional_test_font_when_available() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
     let output = directory.path().join("font.png");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     configure_font(&db, &font);
     let result = run_human(
         &db,
@@ -214,7 +214,7 @@ fn render_uses_an_optional_test_font_when_available() {
             "--out",
             output.to_str().unwrap(),
             "--jql",
-            "project = MYTASK",
+            "project = TASK",
             "--width",
             "320",
         ],
@@ -229,7 +229,7 @@ fn configured_font_failure_is_localized_and_names_the_path() {
     let db = directory.path().join("tickets.db");
     let output = directory.path().join("font-error.png");
     let missing = directory.path().join("missing-font.ttf");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     configure_font(&db, &missing);
 
     let result = run_human(
@@ -241,7 +241,7 @@ fn configured_font_failure_is_localized_and_names_the_path() {
             "--out",
             output.to_str().unwrap(),
             "--jql",
-            "project = MYTASK",
+            "project = TASK",
             "--width",
             "320",
         ],

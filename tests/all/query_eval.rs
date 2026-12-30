@@ -5,23 +5,20 @@ use crate::support::{create_project, error_json, issue_keys, json, run};
 fn populated() -> (TempDir, std::path::PathBuf) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
-    json(&run(
-        &db,
-        &["create", "--project", "MYTASK", "--type", "Epic", "--summary", "検索エピック"],
-    ));
+    create_project(&db, "TASK");
+    json(&run(&db, &["create", "--project", "TASK", "--type", "Epic", "--summary", "検索エピック"]));
     json(&run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
             "Keyword Alpha",
             "--parent",
-            "MYTASK-1",
+            "TASK-1",
             "--priority",
             "High",
             "--start",
@@ -41,22 +38,22 @@ fn populated() -> (TempDir, std::path::PathBuf) {
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Subtask",
             "--summary",
             "Child",
             "--parent",
-            "MYTASK-2",
+            "TASK-2",
             "--due",
             "2026-12-09",
             "--label",
             "beta",
         ],
     ));
-    json(&run(&db, &["create", "--project", "MYTASK", "--type", "Task", "--summary", "Unlabelled"]));
-    json(&run(&db, &["comment", "MYTASK-4", "--body", "Needle in comment"]));
-    json(&run(&db, &["transition", "MYTASK-3", "Done"]));
+    json(&run(&db, &["create", "--project", "TASK", "--type", "Task", "--summary", "Unlabelled"]));
+    json(&run(&db, &["comment", "TASK-4", "--body", "Needle in comment"]));
+    json(&run(&db, &["transition", "TASK-3", "Done"]));
     (temp, db)
 }
 
@@ -64,24 +61,24 @@ fn populated() -> (TempDir, std::path::PathBuf) {
 fn query_evaluates_scalar_alias_category_hierarchy_parent_and_date_fields() {
     let (_temp, db) = populated();
     let cases: [(&str, &[&str]); 18] = [
-        ("project = mytask", &["MYTASK-1", "MYTASK-2", "MYTASK-3", "MYTASK-4"]),
-        ("issuekey = MYTASK-2", &["MYTASK-2"]),
-        ("id >= MYTASK-3", &["MYTASK-3", "MYTASK-4"]),
-        ("key < MYTASK-2", &["MYTASK-1"]),
-        ("issuetype = タスク", &["MYTASK-2", "MYTASK-4"]),
-        ("type in (epic, sub-task)", &["MYTASK-1", "MYTASK-3"]),
-        ("issuetype.hierarchyLevel = -1", &["MYTASK-3"]),
-        ("hierarchy > 0", &["MYTASK-1"]),
-        ("status = done", &["MYTASK-3"]),
-        ("statusCategory = Done", &["MYTASK-3"]),
-        ("category != done", &["MYTASK-1", "MYTASK-2", "MYTASK-4"]),
-        ("priority = high", &["MYTASK-2"]),
-        ("priority IS EMPTY", &["MYTASK-1", "MYTASK-3", "MYTASK-4"]),
-        ("parent = MYTASK-1", &["MYTASK-2"]),
-        ("parent IN (MYTASK-2)", &["MYTASK-3"]),
-        ("startdate < 2026-12-01", &["MYTASK-2"]),
-        ("duedate <= 0d", &["MYTASK-2"]),
-        ("due = startOfDay()", &["MYTASK-2"]),
+        ("project = task", &["TASK-1", "TASK-2", "TASK-3", "TASK-4"]),
+        ("issuekey = TASK-2", &["TASK-2"]),
+        ("id >= TASK-3", &["TASK-3", "TASK-4"]),
+        ("key < TASK-2", &["TASK-1"]),
+        ("issuetype = タスク", &["TASK-2", "TASK-4"]),
+        ("type in (epic, sub-task)", &["TASK-1", "TASK-3"]),
+        ("issuetype.hierarchyLevel = -1", &["TASK-3"]),
+        ("hierarchy > 0", &["TASK-1"]),
+        ("status = done", &["TASK-3"]),
+        ("statusCategory = Done", &["TASK-3"]),
+        ("category != done", &["TASK-1", "TASK-2", "TASK-4"]),
+        ("priority = high", &["TASK-2"]),
+        ("priority IS EMPTY", &["TASK-1", "TASK-3", "TASK-4"]),
+        ("parent = TASK-1", &["TASK-2"]),
+        ("parent IN (TASK-2)", &["TASK-3"]),
+        ("startdate < 2026-12-01", &["TASK-2"]),
+        ("duedate <= 0d", &["TASK-2"]),
+        ("due = startOfDay()", &["TASK-2"]),
     ];
     for (query, expected) in cases {
         let value = json(&run(&db, &["list", "--jql", query]));
@@ -90,19 +87,19 @@ fn query_evaluates_scalar_alias_category_hierarchy_parent_and_date_fields() {
     let created = json(&run(&db, &["list", "--jql", "created >= 2026-12-02 AND updated <= endOfDay()"]));
     assert_eq!(issue_keys(&created).len(), 4);
     let resolved = json(&run(&db, &["list", "--jql", "resolutiondate IS NOT EMPTY AND resolved <= now()"]));
-    assert_eq!(issue_keys(&resolved), ["MYTASK-3"]);
+    assert_eq!(issue_keys(&resolved), ["TASK-3"]);
 }
 
 #[test]
 fn labels_equal_in_and_negative_operators_use_set_membership() {
     let (_temp, db) = populated();
     let cases: [(&str, &[&str]); 6] = [
-        ("labels = alpha", &["MYTASK-2"]),
-        ("label != alpha", &["MYTASK-1", "MYTASK-3", "MYTASK-4"]),
-        ("labels in (alpha, beta)", &["MYTASK-2", "MYTASK-3"]),
-        ("labels not in (alpha, beta)", &["MYTASK-1", "MYTASK-4"]),
-        ("labels is empty", &["MYTASK-1", "MYTASK-4"]),
-        ("labels is not null", &["MYTASK-2", "MYTASK-3"]),
+        ("labels = alpha", &["TASK-2"]),
+        ("label != alpha", &["TASK-1", "TASK-3", "TASK-4"]),
+        ("labels in (alpha, beta)", &["TASK-2", "TASK-3"]),
+        ("labels not in (alpha, beta)", &["TASK-1", "TASK-4"]),
+        ("labels is empty", &["TASK-1", "TASK-4"]),
+        ("labels is not null", &["TASK-2", "TASK-3"]),
     ];
     for (query, expected) in cases {
         assert_eq!(issue_keys(&json(&run(&db, &["list", "--jql", query]))), expected, "{query}");
@@ -112,16 +109,13 @@ fn labels_equal_in_and_negative_operators_use_set_membership() {
 #[test]
 fn text_search_covers_summary_description_and_comments_case_insensitively() {
     let (_temp, db) = populated();
-    assert_eq!(issue_keys(&json(&run(&db, &["list", "--jql", "summary ~ keyword"]))), ["MYTASK-2"]);
-    assert_eq!(issue_keys(&json(&run(&db, &["list", "--jql", "description ~ needle"]))), ["MYTASK-2"]);
-    assert_eq!(issue_keys(&json(&run(&db, &["list", "--jql", "comment ~ NEEDLE"]))), ["MYTASK-4"]);
-    assert_eq!(
-        issue_keys(&json(&run(&db, &["list", "--jql", "text ~ needle"]))),
-        ["MYTASK-2", "MYTASK-4"]
-    );
+    assert_eq!(issue_keys(&json(&run(&db, &["list", "--jql", "summary ~ keyword"]))), ["TASK-2"]);
+    assert_eq!(issue_keys(&json(&run(&db, &["list", "--jql", "description ~ needle"]))), ["TASK-2"]);
+    assert_eq!(issue_keys(&json(&run(&db, &["list", "--jql", "comment ~ NEEDLE"]))), ["TASK-4"]);
+    assert_eq!(issue_keys(&json(&run(&db, &["list", "--jql", "text ~ needle"]))), ["TASK-2", "TASK-4"]);
     assert_eq!(
         issue_keys(&json(&run(&db, &["list", "--jql", "summary !~ keyword"]))),
-        ["MYTASK-1", "MYTASK-3", "MYTASK-4"]
+        ["TASK-1", "TASK-3", "TASK-4"]
     );
 }
 
@@ -164,7 +158,7 @@ fn archived_issues_are_excluded_unless_explicitly_requested() {
     let (_temp, db) = populated();
     let connection = rusqlite::Connection::open(&db).unwrap();
     connection
-        .execute("UPDATE issues SET archived_at = '2026-12-02T03:04:05.678Z' WHERE key = 'MYTASK-4'", [])
+        .execute("UPDATE issues SET archived_at = '2026-12-02T03:04:05.678Z' WHERE key = 'TASK-4'", [])
         .unwrap();
     drop(connection);
     assert_eq!(json(&run(&db, &["list"]))["total"], 3);

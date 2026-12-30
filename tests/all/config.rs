@@ -532,3 +532,47 @@ fn config_cli_reads_and_writes_the_transition_start_date_in_both_layers() {
     let help = String::from_utf8(support::run(&db, &["config", "--help"]).stdout).unwrap();
     assert!(help.contains(key), "{help}");
 }
+
+#[test]
+fn ledger_only_unset_can_remove_old_shared_point_suggest_keys() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = ledger_database(directory.path(), "work");
+    let local = db.with_file_name("config.toml");
+    for (key, raw, value) in [
+        ("command", "['example']", "['example']"),
+        ("guide_file", "'example.md'", "example.md"),
+        ("guide_heading", "'Example'", "Example"),
+    ] {
+        let full_key = format!("points.suggest.{key}");
+        let contents = format!("[points.suggest]\n{key} = {raw}\n");
+        fs::write(&local, &contents).unwrap();
+        let set = support::run(&db, &["config", "set", "--ledger", &full_key, value]);
+        assert_eq!(set.status.code(), Some(1), "{set:?}");
+        let error = String::from_utf8_lossy(&set.stderr);
+        assert!(error.contains(&full_key) && error.contains("shared"), "{set:?}");
+        assert_eq!(fs::read_to_string(&local).unwrap(), contents);
+        let get = support::run(&db, &["config", "get", &full_key]);
+        assert_eq!(get.status.code(), Some(1), "{get:?}");
+        assert!(String::from_utf8_lossy(&get.stderr).contains("shared"), "{get:?}");
+        assert_eq!(
+            support::json(&support::run(&db, &["config", "unset", "--ledger", &full_key]))["value"],
+            serde_json::Value::Null
+        );
+    }
+    let key = "points.suggest.command";
+    fs::write(&local, "[points]\nsuggest = { command = ['old'], external = false }\n").unwrap();
+    support::json(&support::run(&db, &["config", "unset", "--ledger", key]));
+    assert_eq!(
+        support::json(&support::run(&db, &["config", "get", "points.suggest.external"]))["value"],
+        false
+    );
+    let command = "['example', '--json']";
+    let set = support::json(&support::run(&db, &["config", "set", key, command]));
+    assert_eq!(set["value"], command);
+    assert_eq!(Path::new(set["file"].as_str().unwrap()), directory.path().join("config.toml"));
+    assert_eq!(support::json(&support::run(&db, &["config", "get", key]))["value"], command);
+
+    let set = support::run(&db, &["config", "set", "--ledger", "points.suggest.model", "--", "-example"]);
+    assert_eq!(set.status.code(), Some(1), "{set:?}");
+    assert!(String::from_utf8_lossy(&set.stderr).contains("start with"), "{set:?}");
+}

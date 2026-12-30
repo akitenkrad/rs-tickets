@@ -1054,27 +1054,49 @@ pub(crate) struct PointSuggestSettings {
     pub timeout_seconds: u32,
 }
 
+pub(crate) fn point_suggest_shared_only(key: &str) -> bool {
+    ["command", "guide_file", "guide_heading"]
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(key))
+}
+
+pub(crate) fn point_suggest_command(item: &Item) -> Option<Vec<String>> {
+    item.as_array()
+        .and_then(|array| array.iter().map(|value| value.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>())
+        .filter(|command| command.first().is_some_and(|name| !name.is_empty()))
+}
+
+pub(crate) struct PointSuggestDocument {
+    path: PathBuf,
+    shared: bool,
+    document: DocumentMut,
+}
+
 /// Read only the files that can configure point suggestions, from highest to lowest precedence.
-pub(crate) fn point_suggest_documents(database: &Path) -> AppResult<Vec<(PathBuf, DocumentMut)>> {
+pub(crate) fn point_suggest_documents(database: &Path) -> AppResult<Vec<PointSuggestDocument>> {
     files(database)?
         .into_iter()
-        .map(|(path, _)| {
+        .map(|(path, sections)| {
             let document = match std::fs::read_to_string(&path) {
                 Ok(text) => parse(&path, &text)?,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => DocumentMut::new(),
                 Err(error) => return Err(AppError::Invalid(format!("{}: {error}", path.display()))),
             };
-            Ok((path, document))
+            Ok(PointSuggestDocument {
+                path,
+                shared: sections.shared,
+                document,
+            })
         })
         .collect()
 }
 
 pub(crate) fn point_suggest_item<'a>(
-    documents: &'a [(PathBuf, DocumentMut)],
+    documents: &'a [PointSuggestDocument],
     key: &str,
     lang: crate::i18n::Lang,
 ) -> AppResult<Option<(&'a Path, &'a Item)>> {
-    for (path, document) in documents {
+    for PointSuggestDocument { path, shared, document } in documents {
         let Some(points) = document.get("points") else { continue };
         let points = points
             .as_table_like()
@@ -1084,15 +1106,55 @@ pub(crate) fn point_suggest_item<'a>(
             .as_table_like()
             .ok_or_else(|| AppError::Invalid(crate::i18n::point_suggest_config(lang, path, "points.suggest")))?;
         if let Some((_, item)) = suggest.iter().find(|(name, _)| name.eq_ignore_ascii_case(key)) {
+            if !shared && point_suggest_shared_only(key) {
+                return Err(AppError::Invalid(crate::i18n::point_suggest_shared_setting(lang, key)));
+            }
             return Ok(Some((path, item)));
         }
     }
     Ok(None)
 }
 
+fn external_allowed(documents: &[PointSuggestDocument], lang: crate::i18n::Lang) -> AppResult<bool> {
+    for local in documents.iter().filter(|document| !document.shared) {
+        if let Some(suggest) = local
+            .document
+            .get("points")
+            .and_then(Item::as_table_like)
+            .and_then(|points| points.get("suggest"))
+            .and_then(Item::as_table_like)
+            && let Some((key, _)) = suggest.iter().find(|(key, _)| point_suggest_shared_only(key))
+        {
+            return Err(AppError::Invalid(crate::i18n::point_suggest_shared_setting(lang, key)));
+        }
+    }
+    if point_suggest_item(documents, "model", lang)
+        .is_ok_and(|model| model.and_then(|(_, item)| item.as_str()).is_some_and(|model| model.starts_with('-')))
+    {
+        return Err(AppError::Invalid(crate::i18n::point_suggest_model_option(lang).to_owned()));
+    }
+    Ok(match point_suggest_item(documents, "external", lang) {
+        Ok(None) => true,
+        Ok(Some((_, item))) => item.as_bool() == Some(true),
+        Err(_) => false,
+    })
+}
+
+pub(crate) fn point_suggest_external(database: &Path, lang: crate::i18n::Lang) -> AppResult<bool> {
+    match point_suggest_documents(database) {
+        Ok(documents) => external_allowed(&documents, lang),
+        Err(_) => Ok(false),
+    }
+}
+
 impl PointSuggestSettings {
-    pub(crate) fn load(database: &Path, lang: crate::i18n::Lang) -> AppResult<Self> {
-        let documents = point_suggest_documents(database)?;
+    pub(crate) fn load(database: &Path, lang: crate::i18n::Lang) -> AppResult<Option<Self>> {
+        let Ok(documents) = point_suggest_documents(database) else {
+            return Ok(None);
+        };
+        if !external_allowed(&documents, lang)? {
+            return Ok(None);
+        }
         let get = |key| point_suggest_item(&documents, key, lang);
         let invalid = |path: &Path, key| AppError::Invalid(crate::i18n::point_suggest_config(lang, path, key));
         let text = |key| {
@@ -1106,12 +1168,7 @@ impl PointSuggestSettings {
                 .transpose()
         };
         let command = get("command")?
-            .map(|(path, item)| {
-                item.as_array()
-                    .and_then(|array| array.iter().map(|value| value.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>())
-                    .filter(|command| command.first().is_some_and(|name| !name.is_empty()))
-                    .ok_or_else(|| invalid(path, "command"))
-            })
+            .map(|(path, item)| point_suggest_command(item).ok_or_else(|| invalid(path, "command")))
             .transpose()?;
         let model = if command.is_some() {
             POINT_SUGGEST_MODEL.to_owned()
@@ -1145,13 +1202,13 @@ impl PointSuggestSettings {
             })
             .transpose()?
             .unwrap_or(POINT_SUGGEST_TIMEOUT);
-        Ok(Self {
+        Ok(Some(Self {
             command,
             model,
             scale,
             timeout_seconds,
             guide_file: text("guide_file")?,
             guide_heading: text("guide_heading")?,
-        })
+        }))
     }
 }

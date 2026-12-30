@@ -466,7 +466,7 @@ rs-tickets sprint show <ID> [--issues]
 rs-tickets sprint create --project <PROJECT> [--name <NAME>] [--start <DATE>] [--end <DATE>] [--goal <TEXT>]
 rs-tickets sprint edit <ID> [--name <NAME>] [--start <DATE> | --clear-start] [--end <DATE> | --clear-end] [--goal <TEXT>]
 rs-tickets sprint start <ID>
-rs-tickets sprint complete <ID> --carry-over <backlog|SPRINT_ID>
+rs-tickets sprint complete <ID> --carry-over <new|backlog|SPRINT_ID>
 rs-tickets sprint delete <ID> [--yes]
 rs-tickets sprint add <ID> <KEY>...
 rs-tickets sprint remove <KEY>...
@@ -480,7 +480,7 @@ A sprint is `future`, `active`, or `closed`. A project has at most one active sp
 - **create** creates a `future` sprint. Defaults: the start is today, or the day after the latest end date of the project's future and active sprints if that is later; the end is six days after the start; the name is `Sprint-<ISO week of the start>`.
 - **edit** changes a `future` or `active` sprint. Closed sprints cannot be edited.
 - **start** makes a `future` sprint `active`. It fails while the project already has an active sprint. A sprint without a start date gets today.
-- **complete** closes the `active` sprint. Issues that are not in category `done` leave it: `--carry-over backlog` returns them to the backlog, and `--carry-over <ID>` moves them to another `future` sprint of the same project. Finished issues stay recorded in the closed sprint (see `closed_sprints` in issue JSON). Everything happens in one transaction; an invalid target changes nothing. The TUI can additionally create the next sprint during completion (see the [TUI guide](tui.md#sprint-screen)); the CLI cannot.
+- **complete** closes the `active` sprint. Issues that are not in category `done` leave it: `--carry-over backlog` returns them to the backlog, and `--carry-over <ID>` moves them to another `future` sprint of the same project. Finished issues stay recorded in the closed sprint (see `closed_sprints` in issue JSON). Everything happens in one transaction; an invalid target changes nothing. `--carry-over new` creates the next future sprint in the same transaction and moves unfinished issues into it. Its seven days begin the day after the previous end. If there is no end or those seven days would already have ended, it starts today. Its name uses the ISO week of its start.
 - **delete** removes a `future` or `active` sprint and returns its issues to the backlog. A closed sprint is refused first, with or without `--yes`. Otherwise, without `--yes` it only reports how many issues would return and exits with status 1.
 - **add** puts level-0 issues of the sprint's project into a `future` or `active` sprint, moving them out of another open sprint if needed. Epics and subtasks are rejected with the `hierarchy` code.
 - **remove** returns level-0 issues from their open sprint to the backlog.
@@ -496,6 +496,32 @@ rs-tickets sprint complete 1 --carry-over 2
 rs-tickets sprint remove DEMO-7
 rs-tickets sprint delete 2 --yes
 ```
+
+### Sprint groups across ledgers
+
+Use `<store>:<id>` to identify a sprint in a group operation. Each ledger has its own numbers.
+
+```text
+rs-tickets sprint create --stores personal:TASK,work:WORK [--name NAME] [--start DATE] [--end DATE]
+rs-tickets sprint link personal:3 work:8
+rs-tickets sprint link personal:3 --create work:WORK
+rs-tickets sprint unlink personal:3 [--force]
+rs-tickets sprint groups [--all]
+rs-tickets sprint start personal:3 --linked
+rs-tickets sprint edit personal:3 --linked [--name NAME] [--start DATE | --clear-start] [--end DATE | --clear-end]
+rs-tickets sprint complete personal:3 --linked --carry-over <new|backlog|ID>
+rs-tickets sprint delete personal:3 --linked [--yes]
+```
+
+- `create --stores` creates a future sprint with the same name and dates in each ledger. Omit `:PROJECT` for a ledger with exactly one project. When you omit the start date, the command uses the latest default start among the selected projects. Use `--project` for single-ledger creation.
+- `link` groups two existing sprints. A sprint in a different group is an error. Different dates appear in the output and stay as entered. `link --create` copies the source name and dates into a future sprint in the named ledger. `unlink` removes the specified side from the group and keeps its sprint. A group with fewer than two sides is removed.
+- `groups` shows each side's number, name, dates, and state, with discrepancies. Use `--all` to include groups whose sides have all closed. An unregistered or unreadable ledger or a deleted sprint appears as unavailable. Ungrouped open sprints with the same start and end in different ledgers appear as candidates. Use `link` to group them.
+- `--linked` applies the command to every side. Without it, the command writes only to the selected ledger and prints a notice on stderr if the sprint belongs to a group. Linked start skips active and closed sides. Linked completion advances sides that are still open.
+- Set each goal separately with `sprint edit`. `--goal` is incompatible with `--stores` and `edit --linked`. Explicit multi-ledger commands can share the sprint name and dates. Each ledger's database, operation log, and commits contain its own data. Group membership and planned creates live in local `sprint-groups.toml` beside `stores.toml`.
+- `complete --linked --carry-over new` calculates the next week once using the latest source end date, creates it in each ledger, and groups the new sprints. For an existing carry-over sprint, the destination group must have a side in every source ledger. A bare number refers to the ledger named in the source argument. A qualified `<store>:<id>` also works. Issues move within their own ledger. A side already closed keeps its previous issue movements.
+- Without `--yes`, `delete --linked` reports the issue count for each ledger and exits with status 1.
+
+All sides are checked before any sprint changes. If a write then fails, successful sides stay applied and the command reports the failing sides and exits with status 1. Retry the same command to apply the remaining sides. A pending creation reuses the recorded UIDs, name, and dates. After `create --stores` succeeds, it reuses the group only if the request included the same explicit `--start` and every sprint still exists. Retry the pending operation, or pass `--force` to `unlink` to discard the creation plan and drop sides whose sprints are missing or unavailable. Existing sprints are kept. See the [JSON guide](json.md#sprint-groups) for the result schemas.
 
 ## export
 
@@ -662,7 +688,7 @@ rs-tickets sync rebuild
 
 | Subcommand | What it does |
 |---|---|
-| (none) | Commits leftover writes, fetches, merges, applies other machines' operations, renumbers what this machine has to, and pushes, retrying from the fetch up to three pushes. Reports `busy` when another sync of the ledger is running. Without a remote it only commits. |
+| (none) | Fetches and checks the incoming commit, commits leftover writes, merges, applies other machines' operations, renumbers what this machine has to, and pushes, retrying from the fetch up to three pushes. Reports `busy` when another sync of the ledger is running. Without a remote it only commits. |
 | `status` | Shows the remote, unpushed commits, the last success and failure, recent renumberings, and the known replicas. |
 | `verify` | Rebuilds a temporary database from the operation log and compares it with the local one. Exit status 1 when they differ. |
 | `rebuild` | Replaces the local database with one rebuilt from the operation log, keeping the old one in `local/backups/`. |
@@ -692,7 +718,7 @@ rs-tickets points suggest [KEY...] [--project PROJECT] [--limit N] [--no-estimat
 
 `suggest` lists the current Point, proposed value, source, title, and reason. With no keys, it selects unfinished, unarchived issues at hierarchy 0 or below that have no Point. Explicit keys can include issues with existing points. Hierarchy 1 and above, including EPIC and THEME, are excluded and cause an error when requested explicitly. `--project` filters the selection, and `--limit` caps the number of issues considered.
 
-Child totals take precedence over point rules. A hierarchy-0 parent whose children have no points gets an undecided result. Other issues go to the configured estimator in batches of up to 15. Use `--no-estimate` to limit suggestions to child totals and rules. The CLI announces the number sent to the estimator on stderr before launching it. Running external estimation sends issue titles, descriptions, and parent and sibling titles through the configured external command (Claude Code by default). This happens only on request.
+Child totals take precedence over point rules. A hierarchy-0 parent whose children have no points gets an undecided result. Other issues go to the configured estimator in batches of up to 15. Use `--no-estimate` to limit suggestions to child totals and rules. The CLI announces the number of issues on stderr when launching the estimator. Set `points.suggest.external = false` to disable external estimation for the ledger in the CLI and TUI. Running external estimation sends issue titles, descriptions, and parent and sibling titles through the configured external command (Claude Code by default). This happens only on request.
 
 With stdin and stdout both attached to terminals, enter row numbers such as `1,3-5`, `a` for all proposals, or Enter to leave the values as they are. Piped input, redirected output, and `--json` produce a read-only preview unless you pass `--yes`. The `--yes` flag applies proposed values only to issues that had no points. When an issue changes during review or estimation, the write is skipped and processing continues. Failed batches and writes give a nonzero exit status while preserving the other results.
 
@@ -709,7 +735,7 @@ rs-tickets config unset <KEY>
 rs-tickets --store work config set --ledger create.default_due none
 ```
 
-The keys are `snapshot.path`, the documented `sync.*` keys, `tui.footer`, `tui.layout`, `create.default_start`, `create.default_due`, `create.templates.<TYPE>`, `transition.set_start_date`, `points.sum_children`, and `points.suggest.model`, `guide_file`, `guide_heading`, and `timeout_seconds` under `points.suggest`. Start accepts `today`, `+Nd`, or `none`; Due accepts `+Nd` or `none`; `transition.set_start_date` and `points.sum_children` accept `true` or `false`. The `sync.*` keys exist only in a ledger. Create, transition, and point values resolve independently in the order this ledger → shared → built-in default. Without `--ledger`, their `set` and `unset` write the shared data-directory `config.toml`, while `get` reports the effective configured value and its source file. `--ledger` is valid for `create.*`, `transition.*`, `points.sum_children`, and the scalar `points.suggest.*` keys on a ledger and targets that ledger's `local/config.toml`; it is rejected for a single-file database and other keys. An empty local template masks its shared template. See [`rs-tickets config`](configuration.md#rs-tickets-config).
+The keys are `snapshot.path`, the documented `sync.*` keys, `tui.footer`, `tui.layout`, `create.default_start`, `create.default_due`, `create.templates.<TYPE>`, `transition.set_start_date`, `points.sum_children`, and `external`, `model`, `command`, `guide_file`, `guide_heading`, and `timeout_seconds` under `points.suggest`. Start accepts `today`, `+Nd`, or `none`; Due accepts `+Nd` or `none`; `transition.set_start_date`, `points.sum_children`, and `points.suggest.external` accept `true` or `false`. The `sync.*` keys exist only in a ledger. Layered create, transition, and point values resolve independently in the order this ledger → shared → built-in default. Without `--ledger`, their `set` and `unset` write the shared data-directory `config.toml`, while `get` reports the effective configured value and its source file. `--ledger` is valid for `create.*`, `transition.*`, `points.sum_children`, and `points.suggest.external`, `model`, and `timeout_seconds` on a ledger. Set `command`, `guide_file`, and `guide_heading` in the shared configuration. Use `config unset --ledger` to delete old ledger values for those keys. An empty local template masks its shared template. See [`rs-tickets config`](configuration.md#rs-tickets-config).
 
 ```sh
 rs-tickets config set snapshot.path ~/dashboard/rs-tickets.snapshot.json

@@ -95,7 +95,7 @@ In a [ledger](sync.md), settings that belong to the ledger on this machine and s
 | File | Shared through git | Holds |
 |---|:---:|---|
 | `<data directory>/config.toml` | no | `[tui]`, shared `[create]`, `[transition]`, `points.sum_children` and `[points.suggest]`, `[render]`, `[obsidian]` |
-| `<ledger>/local/config.toml` | no | `[snapshot]`, `[backup]`, `[sync]`, `[points]`, and optional `[create]` and `[transition]` overrides for this ledger |
+| `<ledger>/local/config.toml` | no | `[snapshot]`, `[backup]`, `[sync]`, `[points]`, and optional `[create]` and `[transition]` overrides for this ledger. See [Point suggestions](#point-suggestions) for the shared-only keys |
 | `<data directory>/stores.toml` | no | the registered ledgers and the default (see [Managing ledgers](sync.md#managing-ledgers)) |
 | `<ledger>/ledger.toml` | yes | the ledger's id, name, and format version; written by `store init` |
 
@@ -137,10 +137,13 @@ rs-tickets config set --ledger <LAYERED-KEY> <VALUE>
 | `create.templates.<TYPE>` | Markdown text, including an empty string | shared by default; the ledger's `local/config.toml` with `--ledger` |
 | `transition.set_start_date` | `true` or `false` | shared by default, or the ledger's `local/config.toml` with `--ledger` |
 | `points.sum_children` | `true` or `false` | shared by default, or the ledger's `local/config.toml` with `--ledger` |
-| `points.suggest.model`, `guide_file`, `guide_heading` | model name, Markdown path, heading prefix | shared by default, or ledger with `--ledger` |
+| `points.suggest.external` | Boolean (default `true`) | shared by default, or ledger with `--ledger` |
+| `points.suggest.model` | model name, with no leading `-` | shared by default, or ledger with `--ledger` |
+| `points.suggest.command` | TOML array of program and arguments | shared only |
+| `points.suggest.guide_file`, `points.suggest.guide_heading` | Markdown path and heading prefix | shared only |
 | `points.suggest.timeout_seconds` | non-negative integer | shared by default, or ledger with `--ledger` |
 
-Every command prints the key, its value, and the file, for example `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`. For `create.*` and `transition.*`, `get` without `--ledger` returns the effective configured value and the file that supplied it; when neither layer contains the key, it remains `(not set)` (`null` in JSON, `rs-tickets.config/v1`) even though a built-in default applies. `set` and `unset` without `--ledger` change the shared layer. `--ledger` is valid for `create.*`, `transition.*`, `points.sum_children`, and the scalar `points.suggest.*` keys on a ledger and targets its `local/config.toml`; it is an error for a single file or another key. Thus `config unset --ledger create.default_due` reveals the shared value, while `config set --ledger create.templates.TASK ""` deliberately masks a shared template. Other keys, such as `tui.editor`, `tui.keys.*`, or `backup.mirrors`, are edited in the file itself; individual `tui.keys.*` overrides are not supported by this command. A `sync.*` key on a single file is an error. The ledger is chosen as for any other command, so `rs-tickets --store work config set sync.auto false` changes the ledger `work`.
+Every command prints the key, its value, and the file, for example `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`. For `create.*` and `transition.*`, `get` without `--ledger` returns the effective configured value and the file that supplied it; when neither layer contains the key, it remains `(not set)` (`null` in JSON, `rs-tickets.config/v1`) even though a built-in default applies. `set` and `unset` without `--ledger` change the shared layer. `--ledger` is valid for `create.*`, `transition.*`, `points.sum_children`, and `points.suggest.external`, `model`, and `timeout_seconds` on a ledger. These target its `local/config.toml`. Use `config unset --ledger` to remove legacy values for the shared-only keys. Thus `config unset --ledger create.default_due` reveals the shared value, while `config set --ledger create.templates.TASK ""` deliberately masks a shared template. Other keys, such as `tui.editor`, `tui.keys.*`, or `backup.mirrors`, are edited in the file itself; individual `tui.keys.*` overrides are not supported by this command. A `sync.*` key on a single file is an error. The ledger is chosen as for any other command, so `rs-tickets --store work config set sync.auto false` changes the ledger `work`.
 
 ### tui
 
@@ -204,10 +207,15 @@ When enabled, creating or reparenting a child or editing its Point can update a 
 
 ### Point suggestions
 
-`[points.suggest]` resolves each field from the ledger, then the shared file, then the built-in default. **Issue titles and descriptions, parent and sibling titles, and child titles are sent through the configured external command (Claude Code by default), which can send them to an external service.** This happens only when explicitly running `points suggest` or `:points suggest` and only for issues that need an external estimate. The prompt includes the guide and open siblings' example points as context. Comments are excluded. Use CLI `--no-estimate` to use child totals and local rules alone.
+`model`, `scale`, `timeout_seconds`, and `external` resolve from the ledger, then the shared file, then the built-in default. The model name cannot start with `-`. Set `command`, `guide_file`, and `guide_heading` in the data directory's shared `config.toml`. A value for any of those three keys in a ledger's `local/config.toml` stops point suggestions with an error. Move the intended values to the shared file and remove the old entries with `config unset --ledger`.
+
+**Issue titles and descriptions, parent and sibling titles, and child titles are sent through the configured external command (Claude Code by default), which can send them to an external service.** This happens only when explicitly running `points suggest` or `:points suggest` and only for issues that need an external estimate. The prompt includes the guide and open siblings' example points as context. Comments are excluded. Use CLI `--no-estimate` to use child totals and local rules alone.
+
+To disable external sending for a ledger, use `rs-tickets --store work config set --ledger points.suggest.external false`. The CLI and TUI still use child totals and rules and show remaining issues as `undecided`. The estimator does not start, and the CLI skips the sending notice. A non-Boolean effective value or an unreadable configuration file also disables sending.
 
 ```toml
 [points.suggest]
+external = true
 model = "sonnet"
 guide_file = "~/estimation.md"
 guide_heading = "Point estimates"
@@ -220,7 +228,7 @@ timeout_seconds = 180
 - `guide_file` is Markdown. A leading `~` expands to the user's home directory. Without a file, the built-in guide uses relative estimates and treats 8 as about six hours. `guide_heading` optionally selects the first heading that starts with the given text, through the next heading of the same or higher level. Headings inside code blocks are ignored. Unreadable guides and missing headings produce errors.
 - `scale` lists allowed finite, non-negative estimates. A response outside the scale is undecided. `timeout_seconds` caps each call. Batches contain at most 15 issues, with up to three calls in parallel.
 
-Use `config get/set/unset` for `points.suggest.model`, `points.suggest.guide_file`, `points.suggest.guide_heading`, and `points.suggest.timeout_seconds`. The default model and timeout appear in `config get`. Unset guide fields appear as `null` in JSON. Edit `command` and `scale` in TOML.
+Use `config get/set/unset` for the keys in the [table above](#rs-tickets-config). The defaults for external sending, model, and timeout appear in `config get`. Unset guide fields appear as `null` in JSON. Edit `scale` in TOML.
 
 ### Editor
 

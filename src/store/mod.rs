@@ -24,6 +24,7 @@ pub mod query;
 pub mod recur;
 pub mod rekey;
 pub mod selection;
+pub mod sprint_groups;
 pub mod sprints;
 mod sync_applier;
 mod sync_canonical;

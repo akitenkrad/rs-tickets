@@ -7,7 +7,7 @@ fn due_state_covers_none_overdue_today_seven_day_and_eight_day_boundaries() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let now = "2026-08-25T12:30:00+09:00";
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     for (summary, due) in [
         ("none", None),
         ("yesterday", Some("2026-08-24")),
@@ -15,7 +15,7 @@ fn due_state_covers_none_overdue_today_seven_day_and_eight_day_boundaries() {
         ("seven", Some("2026-09-01")),
         ("eight", Some("2026-09-02")),
     ] {
-        let mut args = vec!["create", "--project", "MYTASK", "--type", "Task", "--summary", summary];
+        let mut args = vec!["create", "--project", "TASK", "--type", "Task", "--summary", summary];
         if let Some(due) = due {
             args.extend(["--due", due]);
         }
@@ -38,14 +38,14 @@ fn due_state_uses_local_calendar_date_when_utc_is_still_previous_day() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let now = "2026-08-25T00:30:00+09:00";
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     json(&run_at(
         &db,
         now,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -54,7 +54,7 @@ fn due_state_uses_local_calendar_date_when_utc_is_still_previous_day() {
             "2026-08-25",
         ],
     ));
-    json(&run_at(&db, now, &["transition", "MYTASK-1", "Done"]));
+    json(&run_at(&db, now, &["transition", "TASK-1", "Done"]));
     let issue = &json(&run_at(&db, now, &["list"]))["issues"][0];
     assert_eq!(issue["due_state"], "today");
     assert_eq!(issue["category"], "done");

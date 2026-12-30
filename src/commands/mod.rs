@@ -3,10 +3,12 @@
 mod ledgers;
 mod points;
 mod settings;
+mod sprint_groups;
 
 pub use ledgers::{all_stores, store_default, store_list, store_remove, store_which, take_ledger_names, wants_all_stores};
 pub use points::suggest_points;
 pub use settings::config;
+pub use sprint_groups::{execute_group, wants_sprint_group};
 
 use std::io::{self, Read as _};
 use std::path::Path;
@@ -24,12 +26,17 @@ use crate::output;
 use crate::store::Store;
 use crate::store::issues::{CreateIssueInput, DuplicateIssueInput, EditIssueInput};
 use crate::store::recur::{AddRecurInput, EditRecurInput};
-use crate::store::sprints::{CreateSprintInput, EditSprintInput};
+use crate::store::sprints::CreateSprintInput;
 use crate::store::views::{ViewDeleteOutput, ViewList, ViewListItem, ViewOutput};
 use crate::views::{ViewDefinition, ViewSort, view_jql};
 
 pub fn execute(store: &mut Store, command: Command, actor: &str, json: bool, lang: Lang) -> AppResult<String> {
+    let linked =
+        sprint_groups::local_mutation_id(&command).is_some_and(|id| crate::store::sprint_groups::has_group(store, id, lang).unwrap_or(false));
     let mut result = dispatch(store, command, actor, json, lang);
+    if linked && result.is_ok() {
+        output::human_stderr(&i18n::sprint_group_message(lang, i18n::SprintGroupMessage::OtherSidesUnchanged));
+    }
     let notices = store.take_point_notices();
     if !json && !notices.is_empty() {
         let text = match &mut result {
@@ -721,8 +728,9 @@ fn dispatch(store: &mut Store, command: Command, actor: &str, json: bool, lang: 
                 start,
                 end,
                 goal,
+                ..
             } => {
-                let project = store.resolve_project_key(&project)?;
+                let project = store.resolve_project_key(&project.expect("single-ledger create requires --project"))?;
                 let sprint = store.create_sprint(
                     CreateSprintInput {
                         project,
@@ -740,25 +748,16 @@ fn dispatch(store: &mut Store, command: Command, actor: &str, json: bool, lang: 
                 }
             }
             SprintCommand::Edit(arguments) => {
-                let start = if arguments.clear_start { Some(None) } else { arguments.start.map(Some) };
-                let end = if arguments.clear_end { Some(None) } else { arguments.end.map(Some) };
-                let sprint = store.edit_sprint(
-                    arguments.id,
-                    EditSprintInput {
-                        name: arguments.name,
-                        start,
-                        end,
-                        goal: arguments.goal,
-                    },
-                    actor,
-                )?;
+                let id = sprint_groups::single_number(&arguments.id, lang)?;
+                let sprint = store.edit_sprint(id, sprint_groups::edit_input(arguments), actor)?;
                 if json {
                     output::json_line(&sprint)
                 } else {
                     Ok(i18n::sprint_updated(lang, sprint.sprint.id, &sprint.sprint.name))
                 }
             }
-            SprintCommand::Start { id } => {
+            SprintCommand::Start { id, .. } => {
+                let id = sprint_groups::single_number(&id, lang)?;
                 let sprint = store.start_sprint(id, actor)?;
                 if json {
                     output::json_line(&sprint)
@@ -766,7 +765,8 @@ fn dispatch(store: &mut Store, command: Command, actor: &str, json: bool, lang: 
                     Ok(i18n::sprint_started(lang, sprint.sprint.id, &sprint.sprint.name))
                 }
             }
-            SprintCommand::Complete { id, carry_over } => {
+            SprintCommand::Complete { id, carry_over, .. } => {
+                let id = sprint_groups::single_number(&id, lang)?;
                 let sprint = store.complete_sprint(id, &carry_over, actor)?;
                 if json {
                     output::json_line(&sprint)
@@ -774,7 +774,8 @@ fn dispatch(store: &mut Store, command: Command, actor: &str, json: bool, lang: 
                     Ok(i18n::sprint_completed(lang, sprint.sprint.id, &sprint.sprint.name))
                 }
             }
-            SprintCommand::Delete { id, yes } => {
+            SprintCommand::Delete { id, yes, .. } => {
+                let id = sprint_groups::single_number(&id, lang)?;
                 // Refuse a closed sprint before previewing, so the preview never suggests that `--yes` would work.
                 if store.sprint(id, false)?.sprint.state == "closed" {
                     return Err(AppError::Workflow("closed sprints cannot be deleted".to_owned()));
@@ -789,6 +790,9 @@ fn dispatch(store: &mut Store, command: Command, actor: &str, json: bool, lang: 
                 } else {
                     Ok(i18n::sprint_deleted(lang, deleted.id, &deleted.name, deleted.returned_to_backlog.len()))
                 }
+            }
+            SprintCommand::Link { .. } | SprintCommand::Unlink { .. } | SprintCommand::Groups { .. } => {
+                Err(AppError::Internal("sprint group command needs a ledger registry".to_owned()))
             }
             SprintCommand::Add { id, keys } => {
                 let keys = keys.iter().map(|key| store.resolve_issue_key(key)).collect::<AppResult<Vec<_>>>()?;
@@ -1189,6 +1193,20 @@ pub fn sync_status_report(report: &crate::store::git_sync::StatusReport, json: b
     Ok(lines.join("\n"))
 }
 
+/// Checks the Git tree before `sync verify` opens the database under `local`.
+pub fn warn_verified_head(database: &Path, lang: Lang) -> AppResult<()> {
+    let root = crate::store::ledger::root_of_database(database).ok_or_else(|| not_a_ledger("sync verify"))?;
+    let repo = crate::git::Repo::new(&root);
+    if crate::git::available() && repo.is_repository() && repo.succeeds(&["rev-parse", "-q", "--verify", "HEAD"])? {
+        let head = repo.commit_id("HEAD")?;
+        match repo.check_ledger_tree(&head) {
+            Err(AppError::TrackedLedgerLocal { entry }) => output::human_stderr(&i18n::sync_head_tracks_local(lang, &entry)),
+            result => result?,
+        }
+    }
+    Ok(())
+}
+
 /// `sync verify`. Returns the output and whether the databases agree.
 pub fn sync_verify(store: &Store, json: bool, lang: Lang) -> AppResult<(String, bool)> {
     let root = ledger_root(store)?;
@@ -1237,7 +1255,8 @@ pub fn import_formats(format: Option<&str>, json: bool, lang: Lang) -> AppResult
 pub fn creates_numbered_entity(command: &Command) -> bool {
     matches!(command, Command::Create(_) | Command::Duplicate(_))
         || matches!(command, Command::Import(arguments) if matches!(arguments.command, ImportCommand::File(_) | ImportCommand::Inbox(_)))
-        || matches!(command, Command::Sprint(arguments) if matches!(arguments.command, SprintCommand::Create { .. }))
+        || matches!(command, Command::Sprint(arguments) if matches!(&arguments.command, SprintCommand::Create { .. })
+            || matches!(&arguments.command, SprintCommand::Complete { carry_over, .. } if carry_over == "new"))
 }
 
 pub fn writes_database(command: &Command) -> bool {

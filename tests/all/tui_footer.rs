@@ -24,12 +24,12 @@ fn create_database(issue_count: usize) -> (TempDir, PathBuf) {
     let db = directory.path().join("tickets.db");
     let today = rs_tickets::clock::today().unwrap();
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     for index in 0..issue_count {
         store
             .create_issue(
                 CreateIssueInput {
-                    project: "MYTASK".into(),
+                    project: "TASK".into(),
                     issue_type: "Task".into(),
                     summary: format!("Task {index:02}"),
                     parent: None,
@@ -51,7 +51,7 @@ fn create_database(issue_count: usize) -> (TempDir, PathBuf) {
 fn open(db: &Path, lang: Lang) -> App {
     App::open_with_editor(
         db,
-        Some("project = MYTASK ORDER BY key ASC".into()),
+        Some("project = TASK ORDER BY key ASC".into()),
         GraphicsPreference::Off,
         lang,
         Box::new(NoopEditor),
@@ -350,11 +350,11 @@ fn tui_footer_calendar_lanes_follow_full_compact_and_hidden_content_heights() {
     app.handle_key(Key::Char('5')).unwrap();
     app.handle_key(Key::Char('m')).unwrap();
 
-    let full = render(&app, 110, 30).matches("MYTASK-").count();
+    let full = render(&app, 110, 30).matches("TASK-").count();
     set_footer(&mut app, 1);
-    let compact = render(&app, 110, 30).matches("MYTASK-").count();
+    let compact = render(&app, 110, 30).matches("TASK-").count();
     set_footer(&mut app, 2);
-    let hidden = render(&app, 110, 30).matches("MYTASK-").count();
+    let hidden = render(&app, 110, 30).matches("TASK-").count();
     assert_eq!((full, compact, hidden), (22, 25, 26));
 }
 

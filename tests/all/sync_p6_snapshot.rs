@@ -100,7 +100,7 @@ fn a_single_file_snapshot_has_a_null_store_and_default_store() {
         format!("[snapshot]\npath = {}\n", toml_string(&snapshot.display().to_string())),
     )
     .unwrap();
-    ok(&run(&db, &["project", "create", "MYTASK", "--name", "My tasks"]));
+    ok(&run(&db, &["project", "create", "TASK", "--name", "My tasks"]));
     let value = read_snapshot(&snapshot);
     let object = value.as_object().unwrap();
     assert!(object.contains_key("store") && object["store"].is_null(), "{value}");

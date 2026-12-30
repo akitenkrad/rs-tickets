@@ -8,11 +8,11 @@ fn project_create_installs_default_types_aliases_and_statuses() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
 
-    json(&run(&db, &["project", "create", "MYTASK", "--name", "My tasks"]));
-    let project = json(&run(&db, &["project", "show", "MYTASK"]));
+    json(&run(&db, &["project", "create", "TASK", "--name", "My tasks"]));
+    let project = json(&run(&db, &["project", "show", "TASK"]));
 
     assert_eq!(project["schema"], "rs-tickets.project/v1");
-    assert_eq!(project["key"], "MYTASK");
+    assert_eq!(project["key"], "TASK");
     assert_eq!(project["name"], "My tasks");
     assert_eq!(project["next_seq"], 1);
     assert_eq!(
@@ -38,11 +38,11 @@ fn project_create_installs_default_types_aliases_and_statuses() {
 fn project_create_rejects_duplicates_and_invalid_keys() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    json(&run(&db, &["project", "create", "MYTASK", "--name", "Tasks"]));
+    json(&run(&db, &["project", "create", "TASK", "--name", "Tasks"]));
 
     for args in [
-        vec!["project", "create", "MYTASK", "--name", "Again"],
-        vec!["project", "create", "mytask", "--name", "Lower"],
+        vec!["project", "create", "TASK", "--name", "Again"],
+        vec!["project", "create", "task", "--name", "Lower"],
         vec!["project", "create", "BAD-KEY", "--name", "Punctuation"],
     ] {
         assert_eq!(error_json(&run(&db, &args), 1)["code"], "invalid");
@@ -53,13 +53,13 @@ fn project_create_rejects_duplicates_and_invalid_keys() {
 fn project_configuration_commands_cover_require_status_pin_workflow_and_list() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    json(&run(&db, &["project", "create", "MYTASK", "--name", "Tasks"]));
+    json(&run(&db, &["project", "create", "TASK", "--name", "Tasks"]));
     json(&run(
         &db,
         &[
             "project",
             "require",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--field",
@@ -73,7 +73,7 @@ fn project_configuration_commands_cover_require_status_pin_workflow_and_list() {
         &[
             "status",
             "add",
-            "MYTASK",
+            "TASK",
             "Review",
             "--category",
             "indeterminate",
@@ -82,24 +82,14 @@ fn project_configuration_commands_cover_require_status_pin_workflow_and_list() {
             "7",
         ],
     ));
-    json(&run(&db, &["status", "unpin", "MYTASK", "Review"]));
-    json(&run(&db, &["status", "pin", "MYTASK", "Review"]));
+    json(&run(&db, &["status", "unpin", "TASK", "Review"]));
+    json(&run(&db, &["status", "pin", "TASK", "Review"]));
     json(&run(
         &db,
-        &[
-            "workflow",
-            "allow",
-            "MYTASK",
-            "--from",
-            "To Do",
-            "--to",
-            "Review",
-            "--name",
-            "Start review",
-        ],
+        &["workflow", "allow", "TASK", "--from", "To Do", "--to", "Review", "--name", "Start review"],
     ));
 
-    let project = json(&run(&db, &["project", "show", "MYTASK"]));
+    let project = json(&run(&db, &["project", "show", "TASK"]));
     assert!(
         project["required_fields"]
             .as_array()
@@ -115,13 +105,13 @@ fn project_configuration_commands_cover_require_status_pin_workflow_and_list() {
     assert_eq!(project["transitions"], json!([{"from":"To Do","to":"Review","name":"Start review"}]));
 
     let projects = json(&run(&db, &["project", "list"]));
-    assert_eq!(projects["projects"], json!([{"key":"MYTASK","name":"Tasks","next_seq":1}]));
+    assert_eq!(projects["projects"], json!([{"key":"TASK","name":"Tasks","next_seq":1}]));
     json(&run(
         &db,
         &[
             "project",
             "unrequire",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--field",
@@ -130,8 +120,8 @@ fn project_configuration_commands_cover_require_status_pin_workflow_and_list() {
             "start_date",
         ],
     ));
-    json(&run(&db, &["workflow", "clear", "MYTASK"]));
-    let cleared = json(&run(&db, &["project", "show", "MYTASK"]));
+    json(&run(&db, &["workflow", "clear", "TASK"]));
+    let cleared = json(&run(&db, &["project", "show", "TASK"]));
     assert_eq!(cleared["required_fields"], json!([]));
     assert_eq!(cleared["transitions"], json!([]));
 }
@@ -140,14 +130,14 @@ fn project_configuration_commands_cover_require_status_pin_workflow_and_list() {
 fn project_fields_accept_multiple_values_and_repeated_flags() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    json(&run(&db, &["project", "create", "MYTASK", "--name", "Tasks"]));
+    json(&run(&db, &["project", "create", "TASK", "--name", "Tasks"]));
 
     let required = json(&run(
         &db,
         &[
             "project",
             "require",
-            "MYTASK",
+            "TASK",
             "--type",
             "タスク",
             "--field",
@@ -172,7 +162,7 @@ fn project_fields_accept_multiple_values_and_repeated_flags() {
         &[
             "project",
             "unrequire",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--field",

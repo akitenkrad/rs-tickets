@@ -326,7 +326,9 @@ fn claim_path(repo: &Repo, path: &str) -> AppResult<String> {
 fn undo_claim(repo: &Repo, claim: &str) -> AppResult<()> {
     let head = repo.check(&["rev-parse", "HEAD"])?;
     if head.trim() == claim {
-        repo.check(&["reset", "-q", "--keep", "HEAD~1"])?;
+        let parent = repo.commit_id(&format!("{claim}^"))?;
+        repo.check_ledger_tree(&parent)?;
+        repo.check(&["reset", "-q", "--keep", &parent])?;
     } else {
         repo.check(&["revert", "--no-edit", claim])?;
     }

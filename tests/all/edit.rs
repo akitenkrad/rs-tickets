@@ -7,8 +7,8 @@ use crate::support::{NOW, create_project, create_task, error_json, json, run, ru
 fn edit_changes_each_field_labels_description_and_records_history() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
-    let epic = json(&run(&db, &["create", "--project", "MYTASK", "--type", "Epic", "--summary", "Epic"]));
+    create_project(&db, "TASK");
+    let epic = json(&run(&db, &["create", "--project", "TASK", "--type", "Epic", "--summary", "Epic"]));
     let task = create_task(&db, "Original");
     let edited = json(&run_with_stdin(
         &db,
@@ -42,7 +42,7 @@ fn edit_changes_each_field_labels_description_and_records_history() {
     ));
     assert_eq!(edited["summary"], "Edited");
     assert_eq!(edited["type"], "Bug");
-    assert_eq!(edited["parent"], "MYTASK-1");
+    assert_eq!(edited["parent"], "TASK-1");
     assert_eq!(edited["priority"], "High");
     assert_eq!(edited["start"], "2026-12-01");
     assert_eq!(edited["due"], "2026-12-31");
@@ -50,7 +50,7 @@ fn edit_changes_each_field_labels_description_and_records_history() {
     assert_eq!(edited["description"], "New description");
     assert_eq!(edited["labels"], json!(["alpha", "zeta"]));
     assert_eq!(edited["version"], 2);
-    let shown = json(&run(&db, &["show", "MYTASK-2", "--history"]));
+    let shown = json(&run(&db, &["show", "TASK-2", "--history"]));
     let fields = shown["history"]
         .as_array()
         .unwrap()
@@ -84,14 +84,14 @@ fn edit_changes_each_field_labels_description_and_records_history() {
 fn no_op_edit_preserves_version_updated_time_and_history() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let issue = create_task(&db, "Same");
-    let before = json(&run(&db, &["show", "MYTASK-1", "--history"]));
+    let before = json(&run(&db, &["show", "TASK-1", "--history"]));
     let after = json(&run(
         &db,
         &[
             "edit",
-            "MYTASK-1",
+            "TASK-1",
             "--summary",
             "Same",
             "--type",
@@ -107,7 +107,7 @@ fn no_op_edit_preserves_version_updated_time_and_history() {
         &db,
         &[
             "edit",
-            "MYTASK-1",
+            "TASK-1",
             "--summary",
             "Same",
             "--type",
@@ -133,14 +133,14 @@ fn no_op_edit_preserves_version_updated_time_and_history() {
 fn optimistic_lock_accepts_match_and_rejects_mismatch_without_mutation() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     create_task(&db, "Versioned");
-    let changed = json(&run(&db, &["edit", "MYTASK-1", "--summary", "Version 2", "--if-version", "1"]));
+    let changed = json(&run(&db, &["edit", "TASK-1", "--summary", "Version 2", "--if-version", "1"]));
     assert_eq!(changed["version"], 2);
-    let error = error_json(&run(&db, &["edit", "MYTASK-1", "--summary", "Must not persist", "--if-version", "1"]), 2);
+    let error = error_json(&run(&db, &["edit", "TASK-1", "--summary", "Must not persist", "--if-version", "1"]), 2);
     assert_eq!(error["code"], "conflict");
-    assert_eq!(error["details"], json!({"key":"MYTASK-1","expected":1,"actual":2}));
-    let shown = json(&run(&db, &["show", "MYTASK-1"]));
+    assert_eq!(error["details"], json!({"key":"TASK-1","expected":1,"actual":2}));
+    let shown = json(&run(&db, &["show", "TASK-1"]));
     assert_eq!(shown["summary"], "Version 2");
     assert_eq!(shown["version"], 2);
 }
@@ -149,14 +149,14 @@ fn optimistic_lock_accepts_match_and_rejects_mismatch_without_mutation() {
 fn edit_clears_parent_priority_dates_and_story_points() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
-    let epic = json(&run(&db, &["create", "--project", "MYTASK", "--type", "Epic", "--summary", "Epic"]));
+    create_project(&db, "TASK");
+    let epic = json(&run(&db, &["create", "--project", "TASK", "--type", "Epic", "--summary", "Epic"]));
     json(&run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -177,7 +177,7 @@ fn edit_clears_parent_priority_dates_and_story_points() {
         &db,
         &[
             "edit",
-            "MYTASK-2",
+            "TASK-2",
             "--no-parent",
             "--clear-priority",
             "--clear-start",

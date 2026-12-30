@@ -3,7 +3,7 @@ use tempfile::TempDir;
 use crate::support::{create_project, json, run, run_at};
 
 fn create(db: &std::path::Path, issue_type: &str, summary: &str, parent: Option<&str>, due: Option<&str>) {
-    let mut args = vec!["create", "--project", "MYTASK", "--type", issue_type, "--summary", summary];
+    let mut args = vec!["create", "--project", "TASK", "--type", issue_type, "--summary", summary];
     if let Some(parent) = parent {
         args.extend(["--parent", parent]);
     }
@@ -17,23 +17,23 @@ fn create(db: &std::path::Path, issue_type: &str, summary: &str, parent: Option<
 fn tree_builds_epic_task_subtask_and_puts_no_epic_group_last() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     create(&db, "Task", "orphan", None, None);
     create(&db, "Epic", "epic", None, None);
-    create(&db, "Task", "task", Some("MYTASK-2"), None);
-    create(&db, "Subtask", "sub", Some("MYTASK-3"), None);
+    create(&db, "Task", "task", Some("TASK-2"), None);
+    create(&db, "Subtask", "sub", Some("TASK-3"), None);
     create(&db, "Epic", "empty epic", None, None);
 
     let tree = json(&run(&db, &["list", "--tree"]));
     assert_eq!(tree["schema"], "rs-tickets.tree/v1");
     assert_eq!(tree["groups"].as_array().unwrap().len(), 3);
-    assert_eq!(tree["groups"][0]["epic"]["key"], "MYTASK-2");
-    assert_eq!(tree["groups"][0]["tasks"][0]["issue"]["key"], "MYTASK-3");
-    assert_eq!(tree["groups"][0]["tasks"][0]["subtasks"][0]["key"], "MYTASK-4");
-    assert_eq!(tree["groups"][1]["epic"]["key"], "MYTASK-5");
+    assert_eq!(tree["groups"][0]["epic"]["key"], "TASK-2");
+    assert_eq!(tree["groups"][0]["tasks"][0]["issue"]["key"], "TASK-3");
+    assert_eq!(tree["groups"][0]["tasks"][0]["subtasks"][0]["key"], "TASK-4");
+    assert_eq!(tree["groups"][1]["epic"]["key"], "TASK-5");
     assert!(tree["groups"][1]["tasks"].as_array().unwrap().is_empty());
     assert!(tree["groups"][2]["epic"].is_null());
-    assert_eq!(tree["groups"][2]["tasks"][0]["issue"]["key"], "MYTASK-1");
+    assert_eq!(tree["groups"][2]["tasks"][0]["issue"]["key"], "TASK-1");
     assert_eq!(
         tree["groups"][2]["tasks"][0]["subtask_progress"],
         serde_json::json!({"done":0,"total":0,"pct":0})
@@ -44,16 +44,16 @@ fn tree_builds_epic_task_subtask_and_puts_no_epic_group_last() {
 fn tree_fetches_missing_parents_as_extra_and_excludes_them_from_every_count() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     create(&db, "Epic", "epic", None, None);
-    create(&db, "Task", "parent", Some("MYTASK-1"), None);
-    create(&db, "Subtask", "match", Some("MYTASK-2"), None);
+    create(&db, "Task", "parent", Some("TASK-1"), None);
+    create(&db, "Subtask", "match", Some("TASK-2"), None);
 
-    let tree = json(&run(&db, &["list", "--tree", "--jql", "key = MYTASK-3"]));
+    let tree = json(&run(&db, &["list", "--tree", "--jql", "key = TASK-3"]));
     let group = &tree["groups"][0];
-    assert_eq!(group["epic"]["key"], "MYTASK-1");
+    assert_eq!(group["epic"]["key"], "TASK-1");
     assert_eq!(group["extra"], true);
-    assert_eq!(group["tasks"][0]["issue"]["key"], "MYTASK-2");
+    assert_eq!(group["tasks"][0]["issue"]["key"], "TASK-2");
     assert_eq!(group["tasks"][0]["extra"], true);
     assert_eq!(group["stats"]["total"], 1);
     assert_eq!(group["stats"]["task_count"], 0);
@@ -66,17 +66,17 @@ fn tree_stats_match_due_done_nearest_counts_updated_and_ignore_completed_due() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let now = "2026-08-25T12:00:00+09:00";
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     for (issue_type, summary, parent, due) in [
         ("Epic", "epic", None, None),
-        ("Task", "done overdue", Some("MYTASK-1"), Some("2026-01-01")),
-        ("Task", "overdue", Some("MYTASK-1"), Some("2026-08-24")),
-        ("Task", "today", Some("MYTASK-1"), Some("2026-08-25")),
-        ("Task", "soon", Some("MYTASK-1"), Some("2026-08-28")),
-        ("Task", "later", Some("MYTASK-1"), Some("2026-12-01")),
-        ("Subtask", "sub done", Some("MYTASK-6"), None),
+        ("Task", "done overdue", Some("TASK-1"), Some("2026-01-01")),
+        ("Task", "overdue", Some("TASK-1"), Some("2026-08-24")),
+        ("Task", "today", Some("TASK-1"), Some("2026-08-25")),
+        ("Task", "soon", Some("TASK-1"), Some("2026-08-28")),
+        ("Task", "later", Some("TASK-1"), Some("2026-12-01")),
+        ("Subtask", "sub done", Some("TASK-6"), None),
     ] {
-        let mut args = vec!["create", "--project", "MYTASK", "--type", issue_type, "--summary", summary];
+        let mut args = vec!["create", "--project", "TASK", "--type", issue_type, "--summary", summary];
         if let Some(parent) = parent {
             args.extend(["--parent", parent]);
         }
@@ -85,8 +85,8 @@ fn tree_stats_match_due_done_nearest_counts_updated_and_ignore_completed_due() {
         }
         json(&run_at(&db, now, &args));
     }
-    json(&run_at(&db, now, &["transition", "MYTASK-2", "Done"]));
-    json(&run_at(&db, now, &["transition", "MYTASK-7", "Done"]));
+    json(&run_at(&db, now, &["transition", "TASK-2", "Done"]));
+    json(&run_at(&db, now, &["transition", "TASK-7", "Done"]));
 
     let tree = json(&run_at(&db, now, &["list", "--tree"]));
     let stats = &tree["groups"][0]["stats"];
@@ -106,13 +106,13 @@ fn tree_stats_match_due_done_nearest_counts_updated_and_ignore_completed_due() {
 fn subtask_progress_rounds_percentage_and_empty_tree_is_safe() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     create(&db, "Task", "parent", None, None);
     for summary in ["one", "two", "three"] {
-        create(&db, "Subtask", summary, Some("MYTASK-1"), None);
+        create(&db, "Subtask", summary, Some("TASK-1"), None);
     }
-    json(&run(&db, &["transition", "MYTASK-2", "Done"]));
-    json(&run(&db, &["transition", "MYTASK-3", "Done"]));
+    json(&run(&db, &["transition", "TASK-2", "Done"]));
+    json(&run(&db, &["transition", "TASK-3", "Done"]));
     let tree = json(&run(&db, &["list", "--tree"]));
     assert_eq!(
         tree["groups"][0]["tasks"][0]["subtask_progress"],
@@ -127,13 +127,13 @@ fn subtask_progress_rounds_percentage_and_empty_tree_is_safe() {
 fn tree_updated_uses_the_latest_non_extra_descendant() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     for (now, issue_type, summary, parent) in [
         ("2026-08-25T01:00:00Z", "Epic", "epic", None),
-        ("2026-08-25T02:00:00Z", "Task", "older", Some("MYTASK-1")),
-        ("2026-08-25T03:00:00Z", "Task", "latest", Some("MYTASK-1")),
+        ("2026-08-25T02:00:00Z", "Task", "older", Some("TASK-1")),
+        ("2026-08-25T03:00:00Z", "Task", "latest", Some("TASK-1")),
     ] {
-        let mut args = vec!["create", "--project", "MYTASK", "--type", issue_type, "--summary", summary];
+        let mut args = vec!["create", "--project", "TASK", "--type", issue_type, "--summary", summary];
         if let Some(parent) = parent {
             args.extend(["--parent", parent]);
         }

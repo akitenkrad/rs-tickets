@@ -26,11 +26,11 @@ fn app_with_script_in_language(script_body: &str, lang: Lang) -> (TempDir, std::
     )
     .unwrap();
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "Action target".into(),
                 parent: None,
@@ -71,7 +71,7 @@ fn app_with_script_in_language(script_body: &str, lang: Lang) -> (TempDir, std::
         }
     }
     drop(environment_lock);
-    let app = App::open_with_editor(&db, Some("project = MYTASK".into()), GraphicsPreference::Off, lang, Box::new(editor)).unwrap();
+    let app = App::open_with_editor(&db, Some("project = TASK".into()), GraphicsPreference::Off, lang, Box::new(editor)).unwrap();
     (temp, db, app)
 }
 
@@ -98,7 +98,7 @@ fn status_dates_and_creation_write_as_tui_and_update_snapshot() {
 
     assert!(db.parent().unwrap().join("snapshot.json").exists());
     let store = Store::open(&db).unwrap();
-    let issue = store.issue("MYTASK-1", false, true).unwrap();
+    let issue = store.issue("TASK-1", false, true).unwrap();
     assert_eq!(issue.status, "In Progress");
     assert_eq!(issue.start.as_deref(), Some("2026-12-01"));
     assert_eq!(issue.due.as_deref(), Some("2026-12-05"));
@@ -110,7 +110,7 @@ fn status_dates_and_creation_write_as_tui_and_update_snapshot() {
             .filter(|event| event.kind != "created")
             .all(|event| event.actor == "tui")
     );
-    let created = store.issue("MYTASK-2", false, true).unwrap();
+    let created = store.issue("TASK-2", false, true).unwrap();
     assert_eq!(created.summary, "Created in TUI");
     assert_eq!(created.history.unwrap()[0].actor, "tui");
 }
@@ -133,7 +133,7 @@ fn date_dialog_rejects_start_after_due_without_writing() {
     type_text(&mut app, "2026-12-01");
     app.handle_key(Key::Enter).unwrap();
     assert!(app.status_message().unwrap().contains("start date"));
-    let issue = Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap();
+    let issue = Store::open(&db).unwrap().issue("TASK-1", false, false).unwrap();
     assert_eq!(issue.version, 1);
 }
 
@@ -158,7 +158,7 @@ fn description_and_comment_use_editor_arguments_remove_temp_files_and_record_tui
     app.handle_key(Key::Esc).unwrap();
     super::support::tui_command(&mut app, "edit");
     super::support::tui_command(&mut app, "comment");
-    let issue = Store::open(&db).unwrap().issue("MYTASK-1", true, true).unwrap();
+    let issue = Store::open(&db).unwrap().issue("TASK-1", true, true).unwrap();
     assert_eq!(issue.description, "from editor");
     assert_eq!(issue.comments.unwrap()[0].body, "from editor");
     assert!(
@@ -181,7 +181,7 @@ fn unchanged_editor_content_does_not_write() {
     let (_temp, db, mut app) = app_with_script("exit 0");
     app.handle_key(Key::Enter).unwrap();
     super::support::tui_command(&mut app, "edit");
-    assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().version, 1);
+    assert_eq!(Store::open(&db).unwrap().issue("TASK-1", false, false).unwrap().version, 1);
 }
 
 #[test]
@@ -191,7 +191,7 @@ fn optimistic_conflict_reports_reload_message_and_refreshes_issue() {
     let mut outside = Store::open(&db).unwrap();
     outside
         .edit_issue(
-            "MYTASK-1",
+            "TASK-1",
             EditIssueInput {
                 summary: Some("Outside change".into()),
                 if_version: Some(1),
@@ -210,12 +210,12 @@ fn dated_app(config: &str, dues: &[Option<&str>], lang: Lang) -> (TempDir, std::
     let db = temp.path().join("tickets.db");
     fs::write(temp.path().join("config.toml"), config).unwrap();
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     for due in dues {
         store
             .create_issue(
                 CreateIssueInput {
-                    project: "MYTASK".into(),
+                    project: "TASK".into(),
                     issue_type: "Task".into(),
                     summary: "Dated".into(),
                     parent: None,
@@ -230,7 +230,7 @@ fn dated_app(config: &str, dues: &[Option<&str>], lang: Lang) -> (TempDir, std::
             )
             .unwrap();
     }
-    let query = "project = MYTASK ORDER BY key ASC".to_owned();
+    let query = "project = TASK ORDER BY key ASC".to_owned();
     let app = App::open_with_editor(
         &db,
         Some(query),
@@ -253,7 +253,7 @@ fn both_tui_transitions_set_the_start_date_when_configured() {
             if command == "transition" {
                 app.handle_key(Key::Enter).unwrap();
             }
-            let issue = Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap();
+            let issue = Store::open(&db).unwrap().issue("TASK-1", false, false).unwrap();
             assert_eq!(issue.status, "In Progress");
             assert_eq!(issue.version, 2);
             let expected = (!config.is_empty()).then(|| rs_tickets::clock::today().unwrap().to_string());
@@ -269,8 +269,8 @@ fn tui_transitions_warn_about_every_issue_past_its_due_date() {
     support::tui_command(&mut app, "transition");
     app.handle_key(Key::Enter).unwrap();
     let message = app.status_message().unwrap();
-    assert!(message.contains("MYTASK-1 (期限 2020-01-01) の開始日は変えませんでした"), "{message}");
-    assert_eq!(Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().start, None);
+    assert!(message.contains("TASK-1 (期限 2020-01-01) の開始日は変えませんでした"), "{message}");
+    assert_eq!(Store::open(&db).unwrap().issue("TASK-1", false, false).unwrap().start, None);
 
     let (_temp, db, mut app) = dated_app(SET_START, &[Some("2020-01-01"), Some("2099-01-01"), Some("2020-01-02")], Lang::En);
     app.handle_key(Key::Char('3')).unwrap();
@@ -282,7 +282,7 @@ fn tui_transitions_warn_about_every_issue_past_its_due_date() {
     Store::open(&db)
         .unwrap()
         .edit_issue(
-            "MYTASK-2",
+            "TASK-2",
             EditIssueInput {
                 summary: Some("Elsewhere".into()),
                 ..EditIssueInput::default()
@@ -292,11 +292,11 @@ fn tui_transitions_warn_about_every_issue_past_its_due_date() {
         .unwrap();
     support::tui_command(&mut app, "transition In Progress");
     let message = app.status_message().unwrap().to_owned();
-    assert!(message.contains("MYTASK-1 (due 2020-01-01), MYTASK-3 (due 2020-01-02)"), "{message}");
+    assert!(message.contains("TASK-1 (due 2020-01-01), TASK-3 (due 2020-01-02)"), "{message}");
     let store = Store::open(&db).unwrap();
-    for key in ["MYTASK-1", "MYTASK-3"] {
+    for key in ["TASK-1", "TASK-3"] {
         let issue = store.issue(key, false, false).unwrap();
         assert_eq!((issue.status.as_str(), issue.start), ("In Progress", None));
     }
-    assert_eq!(store.issue("MYTASK-2", false, false).unwrap().status, "To Do");
+    assert_eq!(store.issue("TASK-2", false, false).unwrap().status, "To Do");
 }

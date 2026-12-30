@@ -23,7 +23,7 @@ Nothing changes until you create a ledger. The single file keeps working as befo
 
 ## What a ledger is
 
-A ledger is a directory that is also a git working tree. Every write appends a line to an **operation log** that belongs to the machine that wrote it; the SQLite database is built from the logs of every machine and is only a local copy. Because each machine writes only its own log files, a `git pull` of a ledger never conflicts.
+A ledger is a directory that is also a git working tree. Every write appends a line to an **operation log** that belongs to the machine that wrote it; the SQLite database is built from the logs of every machine and is only a local copy. Each machine writes its own log files. Use `rs-tickets sync` to fetch, validate, and merge another machine's writes.
 
 Ledgers live under `stores/` in the data directory (`$HOME/.local/share/rs-tickets/` on Linux and macOS, `%APPDATA%\rs-tickets\` on Windows):
 
@@ -76,7 +76,7 @@ git -C ~/.local/share/rs-tickets/stores/work remote add origin git@github.com:me
 rs-tickets --store work sync
 ```
 
-**`store clone`** clones an existing ledger from its remote into `<data directory>/stores/<NAME>`, builds `local/tickets.db` from all of its logs, and registers it. It requires git. If anything fails, what was made is removed.
+**`store clone`** clones an existing ledger from its remote into `<data directory>/stores/<NAME>`, builds `local/tickets.db` from all of its logs, and registers it. It requires git. Before checkout, it checks that the commit does not track the reserved `local` path. If anything fails, what was made is removed and the ledger is left unregistered.
 
 ## Managing ledgers
 
@@ -189,14 +189,16 @@ rs-tickets sync verify
 rs-tickets sync rebuild
 ```
 
-`sync` runs in the foreground: it commits writes left uncommitted, fetches, merges, applies the new operations of other machines, renumbers what this machine has to (see [below](#renumbered-keys-and-sprints)), and pushes. When another machine pushed first, it starts again from the fetch, up to three pushes. It prints how many operation groups it imported and how many commits it pushed. Without a remote it only commits.
+`sync` runs in the foreground. It fetches and checks the incoming commit, commits any outstanding local writes, merges, applies the new operations of other machines, renumbers what this machine has to (see [below](#renumbered-keys-and-sprints)), and pushes. When another machine pushed first, it starts again from the fetch, up to three pushes. It prints how many operation groups it imported and how many commits it pushed. Without a remote it only commits.
+
+The top-level `local` path is reserved for this machine. Sync rejects a remote commit that tracks `local` in any letter case, including a directory, file, symlink, or submodule. It stops before merging or pushing. Remove the entry from the remote branch tip before retrying. This check also applies to background sync, the merge before a create, and inbox import.
 
 Only one sync runs per ledger at a time (an OS file lock on `local/sync.lock`). A sync that finds the lock taken asks the running one to go round once more and reports `busy`. If the sync imported or renumbered anything, the ledger's snapshot is written again.
 
 | Command | What it does |
 |---|---|
 | `sync status` | Shows the remote, the commits not yet on the remote, the last success and failure, recent renumberings, and every known replica with its host and last clock value. |
-| `sync verify` | Rebuilds a temporary database from the logs and compares it with the local one. Exits with status 1 when they differ and lists the differences. |
+| `sync verify` | Rebuilds a temporary database from the logs and compares it with the local one. Exits with status 1 when they differ and lists the differences. Warns on stderr if the ledger's current `HEAD` already tracks the reserved `local` path. |
 | `sync rebuild` | Replaces the local database with one rebuilt from the logs, keeping the old one in `local/backups/pre-rebuild-<time>.db`. It carries over what exists only on this machine: Jira raw data, history from before the genesis, and the replica id. Use it when the database is damaged. |
 
 All four need a ledger; with `--db` or `RS_TICKETS_DB` they fail.

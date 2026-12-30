@@ -45,6 +45,7 @@ mod required;
 mod snapshot;
 mod sprint_complete;
 mod sprint_create;
+mod sprint_groups;
 mod sprint_lifecycle;
 mod sprint_membership;
 mod sprint_query;

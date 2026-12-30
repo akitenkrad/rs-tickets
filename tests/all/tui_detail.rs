@@ -16,11 +16,11 @@ fn detailed_app(lang: Lang) -> (TempDir, App) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     let issue = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "Detailed issue".into(),
                 parent: None,
@@ -36,7 +36,7 @@ fn detailed_app(lang: Lang) -> (TempDir, App) {
         .unwrap();
     store.add_comment(&issue.key, "A comment", "commenter").unwrap();
     store.transition_issue(&issue.key, "In Progress", Some(issue.version), "worker").unwrap();
-    let mut app = App::open_with_editor(&db, Some("project = MYTASK".into()), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap();
+    let mut app = App::open_with_editor(&db, Some("project = TASK".into()), GraphicsPreference::Off, lang, Box::new(NoopEditor)).unwrap();
     app.handle_key(Key::Enter).unwrap();
     (temp, app)
 }
@@ -125,11 +125,11 @@ fn detail_formats_utc_timestamps_in_asia_tokyo() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     let issue = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "Timestamp issue".into(),
                 parent: None,
@@ -162,7 +162,7 @@ fn detail_formats_utc_timestamps_in_asia_tokyo() {
     unsafe { std::env::set_var("TZ", "Asia/Tokyo") };
     let mut app = App::open_with_editor(
         &db,
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         Lang::Ja,
         Box::new(NoopEditor),
@@ -191,12 +191,12 @@ fn detail_shows_parent_summary_truncated_to_the_available_width() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     let parent_summary = "A parent summary that is much too long for the narrow detail panel";
     let parent = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Epic".into(),
                 summary: parent_summary.into(),
                 parent: None,
@@ -213,7 +213,7 @@ fn detail_shows_parent_summary_truncated_to_the_available_width() {
     let child = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "Child".into(),
                 parent: Some(parent.key),
@@ -242,7 +242,7 @@ fn detail_shows_parent_summary_truncated_to_the_available_width() {
 
     let screen = render(&app, 42, 30);
     let parent_line = screen.lines().find(|line| line.contains("Parent:")).expect("parent detail line");
-    assert!(parent_line.contains("Parent: MYTASK-1 ·"), "{parent_line}");
+    assert!(parent_line.contains("Parent: TASK-1 ·"), "{parent_line}");
     assert!(parent_line.contains('…'), "{parent_line}");
     assert!(!parent_line.contains(parent_summary), "{parent_line}");
 }

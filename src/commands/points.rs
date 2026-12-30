@@ -219,10 +219,7 @@ fn review(database: &Path, arguments: &SuggestPointsArgs, json: bool, lang: Lang
         !arguments.no_estimate,
         lang,
     )?;
-    if plan.estimate_count() > 0 {
-        output::human_stderr(&i18n::point_suggest_sending(lang, plan.estimate_count()));
-    }
-    let mut report = plan.run(database, &Cancellation::default(), lang)?;
+    let mut report = plan.run(database, &Cancellation::default(), lang, true)?;
     let interactive = !arguments.yes && !json && io::stdin().is_terminal() && io::stdout().is_terminal();
     let selected = if arguments.yes {
         report

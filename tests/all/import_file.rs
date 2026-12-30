@@ -9,15 +9,15 @@ fn json_array_dry_run_reports_planned_issue() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("issues.json");
-    create_project(&db, "MYTASK");
-    std::fs::write(&input, r#"[{"summary":"Imported","project":"MYTASK"}]"#).unwrap();
+    create_project(&db, "TASK");
+    std::fs::write(&input, r#"[{"summary":"Imported","project":"TASK"}]"#).unwrap();
 
     let report = json(&run(&db, &["import", "file", input.to_str().unwrap(), "--dry-run"]));
     assert_eq!(report["schema"], "rs-tickets.import-file/v1");
     assert_eq!(report["source"], input.to_str().unwrap());
     assert_eq!(report["format"], "json");
     assert_eq!(report["dry_run"], true);
-    assert_eq!(report["created"][0]["key"], "MYTASK-1");
+    assert_eq!(report["created"][0]["key"], "TASK-1");
     assert_eq!(report["created"][0]["summary"], "Imported");
     assert_eq!(report["created"][0]["type"], "Task");
     assert!(report["created"][0]["parent"].is_null());
@@ -31,37 +31,37 @@ fn json_object_and_jsonl_create_the_same_issues() {
     let jsonl_db = temp.path().join("jsonl.db");
     let object = temp.path().join("issues.json");
     let jsonl = temp.path().join("issues.jsonl");
-    create_project(&object_db, "MYTASK");
-    create_project(&jsonl_db, "MYTASK");
+    create_project(&object_db, "TASK");
+    create_project(&jsonl_db, "TASK");
     std::fs::write(
         &object,
-        r#"{"defaults":{"project":"MYTASK","labels":["paper"]},"issues":[{"summary":"One"},{"summary":"Two","labels":[]}]}"#,
+        r#"{"defaults":{"project":"TASK","labels":["paper"]},"issues":[{"summary":"One"},{"summary":"Two","labels":[]}]}"#,
     )
     .unwrap();
     std::fs::write(
         &jsonl,
-        "\n{\"summary\":\"One\",\"project\":\"MYTASK\",\"labels\":[\"paper\"]}\n\n{\"summary\":\"Two\",\"project\":\"MYTASK\",\"labels\":[]}\n",
+        "\n{\"summary\":\"One\",\"project\":\"TASK\",\"labels\":[\"paper\"]}\n\n{\"summary\":\"Two\",\"project\":\"TASK\",\"labels\":[]}\n",
     )
     .unwrap();
 
     let object_report = json(&run(&object_db, &["import", "file", object.to_str().unwrap()]));
     let jsonl_report = json(&run(&jsonl_db, &["import", "file", jsonl.to_str().unwrap()]));
     assert_eq!(object_report["created"], jsonl_report["created"]);
-    assert_eq!(json(&run(&object_db, &["show", "MYTASK-1"]))["labels"], serde_json::json!(["paper"]));
-    assert_eq!(json(&run(&object_db, &["show", "MYTASK-2"]))["labels"], serde_json::json!([]));
+    assert_eq!(json(&run(&object_db, &["show", "TASK-1"]))["labels"], serde_json::json!(["paper"]));
+    assert_eq!(json(&run(&object_db, &["show", "TASK-2"]))["labels"], serde_json::json!([]));
 }
 
 #[test]
 fn standard_input_requires_supported_explicit_format() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
-    let input = r#"{"summary":"From stdin","project":"MYTASK"}"#;
+    create_project(&db, "TASK");
+    let input = r#"{"summary":"From stdin","project":"TASK"}"#;
 
     let report = json(&run_with_stdin(&db, &["import", "file", "-", "--format", "jsonl", "--dry-run"], input));
     assert_eq!(report["source"], "-");
     assert_eq!(report["format"], "jsonl");
-    assert_eq!(report["created"][0]["key"], "MYTASK-1");
+    assert_eq!(report["created"][0]["key"], "TASK-1");
 
     let missing = error_json(&run_with_stdin(&db, &["import", "file", "-", "--dry-run"], input), 1);
     assert_eq!(missing["code"], "invalid");
@@ -70,7 +70,7 @@ fn standard_input_requires_supported_explicit_format() {
     let csv_report = json(&run_with_stdin(
         &db,
         &["import", "file", "-", "--format", "csv", "--dry-run"],
-        "summary,project\nFrom CSV stdin,MYTASK\n",
+        "summary,project\nFrom CSV stdin,TASK\n",
     ));
     assert_eq!(csv_report["format"], "csv");
     assert_eq!(csv_report["created"][0]["summary"], "From CSV stdin");
@@ -84,8 +84,8 @@ fn standard_input_requires_supported_explicit_format() {
 fn jsonl_problems_use_one_based_source_line_numbers() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
-    let input = "\n{\"summary\":\"Good\",\"project\":\"MYTASK\"}\n{\"summary\":3,\"project\":\"MYTASK\",\"labal\":[]}\n";
+    create_project(&db, "TASK");
+    let input = "\n{\"summary\":\"Good\",\"project\":\"TASK\"}\n{\"summary\":3,\"project\":\"TASK\",\"labal\":[]}\n";
 
     let error = error_json(&run_with_stdin(&db, &["import", "file", "-", "--format", "jsonl"], input), 1);
     assert_eq!(error["code"], "invalid");
@@ -97,7 +97,7 @@ fn jsonl_problems_use_one_based_source_line_numbers() {
             .iter()
             .all(|problem| problem["position"] == 3)
     );
-    assert!(run(&db, &["show", "MYTASK-1"]).status.code() == Some(1));
+    assert!(run(&db, &["show", "TASK-1"]).status.code() == Some(1));
 }
 
 #[test]
@@ -106,33 +106,30 @@ fn record_file_and_command_defaults_have_the_documented_precedence_for_all_nine_
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("defaults.json");
     let command_input = temp.path().join("command.json");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     create_project(&db, "OTHER");
     create_project(&db, "THIRD");
     let command_parent = json(&run(
         &db,
-        &["create", "--project", "MYTASK", "--type", "Epic", "--summary", "Command parent"],
+        &["create", "--project", "TASK", "--type", "Epic", "--summary", "Command parent"],
     ));
-    let file_parent = json(&run(
-        &db,
-        &["create", "--project", "MYTASK", "--type", "Epic", "--summary", "File parent"],
-    ));
+    let file_parent = json(&run(&db, &["create", "--project", "TASK", "--type", "Epic", "--summary", "File parent"]));
     let record_parent = json(&run(
         &db,
-        &["create", "--project", "MYTASK", "--type", "Epic", "--summary", "Record parent"],
+        &["create", "--project", "TASK", "--type", "Epic", "--summary", "Record parent"],
     ));
     std::fs::write(
         &input,
         format!(
             r#"{{
   "defaults": {{
-    "project": "MYTASK", "parent": "{}", "type": "Task",
+    "project": "TASK", "parent": "{}", "type": "Task",
     "due": "2026-12-20", "start": "2026-12-10", "priority": "High",
     "points": 5, "description": "file description", "labels": ["file"]
   }},
   "issues": [
     {{
-      "summary": "Record values", "project": "MYTASK", "parent": "{}", "type": "Bug",
+      "summary": "Record values", "project": "TASK", "parent": "{}", "type": "Bug",
       "due": "2026-12-19", "start": "2026-12-09", "priority": "Highest",
       "points": 3, "description": "record description", "labels": ["record"]
     }},
@@ -171,7 +168,7 @@ fn record_file_and_command_defaults_have_the_documented_precedence_for_all_nine_
     let file = json(&run(&db, &["show", report["created"][1]["key"].as_str().unwrap()]));
     assert_issue_values(
         &record,
-        "MYTASK",
+        "TASK",
         record_parent["key"].as_str().unwrap(),
         "Bug",
         "2026-12-19",
@@ -183,7 +180,7 @@ fn record_file_and_command_defaults_have_the_documented_precedence_for_all_nine_
     );
     assert_issue_values(
         &file,
-        "MYTASK",
+        "TASK",
         file_parent["key"].as_str().unwrap(),
         "Task",
         "2026-12-20",
@@ -200,7 +197,7 @@ fn record_file_and_command_defaults_have_the_documented_precedence_for_all_nine_
         "file",
         command_input.to_str().unwrap(),
         "--project",
-        "MYTASK",
+        "TASK",
         "--parent",
         command_parent["key"].as_str().unwrap(),
         "--default-type",
@@ -222,7 +219,7 @@ fn record_file_and_command_defaults_have_the_documented_precedence_for_all_nine_
     let command = json(&run(&db, &["show", command_report["created"][0]["key"].as_str().unwrap()]));
     assert_issue_values(
         &command,
-        "MYTASK",
+        "TASK",
         command_parent["key"].as_str().unwrap(),
         "Bug",
         "2026-12-31",
@@ -236,7 +233,7 @@ fn record_file_and_command_defaults_have_the_documented_precedence_for_all_nine_
     let projects = temp.path().join("projects.json");
     std::fs::write(
         &projects,
-        r#"{"defaults":{"project":"MYTASK"},"issues":[{"summary":"Record project","project":"THIRD"},{"summary":"File project"}]}"#,
+        r#"{"defaults":{"project":"TASK"},"issues":[{"summary":"Record project","project":"THIRD"},{"summary":"File project"}]}"#,
     )
     .unwrap();
     let projects_report = json(&run(
@@ -244,7 +241,7 @@ fn record_file_and_command_defaults_have_the_documented_precedence_for_all_nine_
         &["import", "file", projects.to_str().unwrap(), "--project", "OTHER", "--dry-run"],
     ));
     assert_eq!(projects_report["created"][0]["key"], "THIRD-1");
-    assert!(projects_report["created"][1]["key"].as_str().unwrap().starts_with("MYTASK-"));
+    assert!(projects_report["created"][1]["key"].as_str().unwrap().starts_with("TASK-"));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -280,13 +277,13 @@ fn required_fields_and_invalid_default_dates_are_reported_without_writes() {
     let db = temp.path().join("tickets.db");
     let missing = temp.path().join("missing.json");
     let dates = temp.path().join("dates.json");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     json(&run(
         &db,
         &[
             "project",
             "require",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--field",
@@ -301,7 +298,7 @@ fn required_fields_and_invalid_default_dates_are_reported_without_writes() {
             "description",
         ],
     ));
-    std::fs::write(&missing, r#"[{"summary":"Incomplete","project":"MYTASK"}]"#).unwrap();
+    std::fs::write(&missing, r#"[{"summary":"Incomplete","project":"TASK"}]"#).unwrap();
     let missing_error = error_json(&run(&db, &["import", "file", missing.to_str().unwrap()]), 1);
     let fields = missing_error["details"]["problems"]
         .as_array()
@@ -313,7 +310,7 @@ fn required_fields_and_invalid_default_dates_are_reported_without_writes() {
 
     std::fs::write(
         &dates,
-        r#"{"defaults":{"project":"MYTASK","start":"2026-12-31","due":"2026-12-01","priority":"High","points":1,"description":"x"},"issues":[{"summary":"Bad dates"}]}"#,
+        r#"{"defaults":{"project":"TASK","start":"2026-12-31","due":"2026-12-01","priority":"High","points":1,"description":"x"},"issues":[{"summary":"Bad dates"}]}"#,
     )
     .unwrap();
     let date_error = error_json(&run(&db, &["import", "file", dates.to_str().unwrap()]), 1);
@@ -325,10 +322,7 @@ fn required_fields_and_invalid_default_dates_are_reported_without_writes() {
             .any(|problem| problem["field"] == "start")
     );
     assert_eq!(
-        json(&run(&db, &["list", "--jql", "project = MYTASK"]))["issues"]
-            .as_array()
-            .unwrap()
-            .len(),
+        json(&run(&db, &["list", "--jql", "project = TASK"]))["issues"].as_array().unwrap().len(),
         0
     );
 }
@@ -338,13 +332,13 @@ fn validation_aggregates_unknown_fields_references_hierarchy_and_priority_and_is
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("invalid.json");
-    create_project(&db, "MYTASK");
-    let existing_epic = json(&run(&db, &["create", "--project", "MYTASK", "--type", "Epic", "--summary", "Existing"]));
+    create_project(&db, "TASK");
+    let existing_epic = json(&run(&db, &["create", "--project", "TASK", "--type", "Epic", "--summary", "Existing"]));
     std::fs::write(
         &input,
         format!(
             r#"{{
-  "defaults": {{"project":"MYTASK","unknown_default":true}},
+  "defaults": {{"project":"TASK","unknown_default":true}},
   "issues": [
     {{"summary":"Epic", "type":"Epic", "ref":"epic"}},
     {{"summary":"Both", "parent":"{}", "parent_ref":"epic"}},
@@ -373,10 +367,7 @@ fn validation_aggregates_unknown_fields_references_hierarchy_and_priority_and_is
     assert!(problems.iter().filter(|problem| problem["field"] == "ref").count() >= 2);
     assert!(problems.iter().filter(|problem| problem["field"] == "parent_ref").count() >= 4);
     assert_eq!(
-        json(&run(&db, &["list", "--jql", "project = MYTASK"]))["issues"]
-            .as_array()
-            .unwrap()
-            .len(),
+        json(&run(&db, &["list", "--jql", "project = TASK"]))["issues"].as_array().unwrap().len(),
         1
     );
 }
@@ -386,27 +377,24 @@ fn a_problem_only_in_the_last_record_keeps_the_entire_file_unwritten() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("atomic.json");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     std::fs::write(
         &input,
-        r#"[{"summary":"First","project":"MYTASK"},{"summary":"Second","project":"MYTASK"},{"summary":"Last","project":"MYTASK","priority":"No such priority"}]"#,
+        r#"[{"summary":"First","project":"TASK"},{"summary":"Second","project":"TASK"},{"summary":"Last","project":"TASK","priority":"No such priority"}]"#,
     )
     .unwrap();
 
     let error = error_json(&run(&db, &["import", "file", input.to_str().unwrap()]), 1);
     assert_eq!(error["details"]["problems"][0]["position"], 2);
     assert_eq!(
-        json(&run(&db, &["list", "--jql", "project = MYTASK"]))["issues"]
-            .as_array()
-            .unwrap()
-            .len(),
+        json(&run(&db, &["list", "--jql", "project = TASK"]))["issues"].as_array().unwrap().len(),
         0
     );
     let created = json(&run(
         &db,
-        &["create", "--project", "MYTASK", "--type", "Task", "--summary", "After rejection"],
+        &["create", "--project", "TASK", "--type", "Task", "--summary", "After rejection"],
     ));
-    assert_eq!(created["key"], "MYTASK-1");
+    assert_eq!(created["key"], "TASK-1");
 }
 
 #[test]
@@ -414,8 +402,8 @@ fn dry_run_keys_match_one_atomic_operation_group() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("planned.json");
-    create_project(&db, "MYTASK");
-    std::fs::write(&input, r#"[{"summary":"One","project":"MYTASK"},{"summary":"Two","project":"MYTASK"}]"#).unwrap();
+    create_project(&db, "TASK");
+    std::fs::write(&input, r#"[{"summary":"One","project":"TASK"},{"summary":"Two","project":"TASK"}]"#).unwrap();
 
     let dry = json(&run(&db, &["import", "file", input.to_str().unwrap(), "--dry-run"]));
     let actual = json(&run(&db, &["import", "file", input.to_str().unwrap()]));
@@ -437,32 +425,32 @@ fn file_parent_uid_and_stable_topological_order_survive_sync_rebuild() {
     let machine = Machine::new(&remote);
     let input = machine.home.path().join("family.json");
     machine.init("personal", None);
-    machine.ok("personal", &["project", "create", "MYTASK", "--name", "MYTASK"]);
+    machine.ok("personal", &["project", "create", "TASK", "--name", "TASK"]);
     std::fs::write(
         &input,
         r#"[
-  {"summary":"Child first","project":"MYTASK","ref":"child","parent_ref":"parent"},
-  {"summary":"Independent","project":"MYTASK"},
-  {"summary":"Parent later","project":"MYTASK","type":"Task","ref":"parent"}
+  {"summary":"Child first","project":"TASK","ref":"child","parent_ref":"parent"},
+  {"summary":"Independent","project":"TASK"},
+  {"summary":"Parent later","project":"TASK","type":"Task","ref":"parent"}
 ]"#,
     )
     .unwrap();
 
     let report = machine.ok("personal", &["import", "file", input.to_str().unwrap()]);
     assert_eq!(report["created"][0]["summary"], "Independent");
-    assert_eq!(report["created"][0]["key"], "MYTASK-1");
+    assert_eq!(report["created"][0]["key"], "TASK-1");
     assert_eq!(report["created"][1]["summary"], "Parent later");
-    assert_eq!(report["created"][1]["key"], "MYTASK-2");
+    assert_eq!(report["created"][1]["key"], "TASK-2");
     assert_eq!(report["created"][2]["summary"], "Child first");
-    assert_eq!(report["created"][2]["key"], "MYTASK-3");
+    assert_eq!(report["created"][2]["key"], "TASK-3");
     assert_eq!(report["created"][2]["type"], "Subtask");
-    assert_eq!(report["created"][2]["parent"], "MYTASK-2");
-    let before = machine.ok("personal", &["show", "MYTASK-3"]);
-    assert_eq!(before["parent"], "MYTASK-2");
+    assert_eq!(report["created"][2]["parent"], "TASK-2");
+    let before = machine.ok("personal", &["show", "TASK-3"]);
+    assert_eq!(before["parent"], "TASK-2");
 
     machine.ok("personal", &["sync", "rebuild"]);
-    let rebuilt = machine.ok("personal", &["show", "MYTASK-3"]);
-    assert_eq!(rebuilt["parent"], "MYTASK-2");
+    let rebuilt = machine.ok("personal", &["show", "TASK-3"]);
+    assert_eq!(rebuilt["parent"], "TASK-2");
     assert_eq!(rebuilt["type"], "Subtask");
     machine.assert_verified("personal");
 }
@@ -472,11 +460,11 @@ fn task_or_bug_file_parent_forces_subtask_before_type_defaults() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("types.json");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     std::fs::write(
         &input,
         r#"{
-  "defaults":{"project":"MYTASK","type":"Epic"},
+  "defaults":{"project":"TASK","type":"Epic"},
   "issues":[
     {"summary":"Task parent","type":"タスク","ref":"task"},
     {"summary":"Bug parent","type":"バグ","ref":"bug"},
@@ -508,11 +496,11 @@ fn human_output_lists_each_key_and_the_count() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("human.json");
-    create_project(&db, "MYTASK");
-    std::fs::write(&input, r#"[{"summary":"One","project":"MYTASK"},{"summary":"Two","project":"MYTASK"}]"#).unwrap();
+    create_project(&db, "TASK");
+    std::fs::write(&input, r#"[{"summary":"One","project":"TASK"},{"summary":"Two","project":"TASK"}]"#).unwrap();
 
     let output = text(&run_human(&db, "ja", &["import", "file", input.to_str().unwrap(), "--dry-run"]));
-    assert_eq!(output, "MYTASK-1\nMYTASK-2\n2 件の課題を作成する予定です\n");
+    assert_eq!(output, "TASK-1\nTASK-2\n2 件の課題を作成する予定です\n");
 }
 
 #[test]
@@ -521,7 +509,7 @@ fn parser_boundaries_reject_null_types_and_non_finite_defaults_atomically() {
     let db = temp.path().join("tickets.db");
     let empty = temp.path().join("empty.json");
     let invalid = temp.path().join("invalid-types.json");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     std::fs::write(&empty, "[]").unwrap();
     let empty_report = json(&run(&db, &["import", "file", empty.to_str().unwrap()]));
     assert_eq!(empty_report["created"], serde_json::json!([]));
@@ -529,8 +517,8 @@ fn parser_boundaries_reject_null_types_and_non_finite_defaults_atomically() {
     std::fs::write(
         &invalid,
         r#"[
-  {"summary":null,"project":"MYTASK"},
-  {"summary":"Bad labels","project":"MYTASK","labels":["good",3]}
+  {"summary":null,"project":"TASK"},
+  {"summary":"Bad labels","project":"TASK","labels":["good",3]}
 ]"#,
     )
     .unwrap();
@@ -547,7 +535,7 @@ fn parser_boundaries_reject_null_types_and_non_finite_defaults_atomically() {
                 "file",
                 invalid.to_str().unwrap(),
                 "--project",
-                "MYTASK",
+                "TASK",
                 "--default-points",
                 "NaN",
             ],
@@ -562,10 +550,7 @@ fn parser_boundaries_reject_null_types_and_non_finite_defaults_atomically() {
             .any(|problem| problem["field"] == "points")
     );
     assert_eq!(
-        json(&run(&db, &["list", "--jql", "project = MYTASK"]))["issues"]
-            .as_array()
-            .unwrap()
-            .len(),
+        json(&run(&db, &["list", "--jql", "project = TASK"]))["issues"].as_array().unwrap().len(),
         0
     );
 }
@@ -599,10 +584,10 @@ fn priority_problem_is_reported_even_when_type_is_invalid() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("project-errors.json");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     std::fs::write(
         &input,
-        r#"[{"summary":"Bad configuration","project":"MYTASK","type":"Unknown","priority":"Impossible"}]"#,
+        r#"[{"summary":"Bad configuration","project":"TASK","type":"Unknown","priority":"Impossible"}]"#,
     )
     .unwrap();
 
@@ -621,8 +606,8 @@ fn human_import_errors_list_every_csv_line_problem_in_english_and_japanese() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("bad.csv");
-    create_project(&db, "MYTASK");
-    std::fs::write(&input, "summary,project,points,typo\nGood,MYTASK,1,x\nBad,MYTASK,many,x\n").unwrap();
+    create_project(&db, "TASK");
+    std::fs::write(&input, "summary,project,points,typo\nGood,TASK,1,x\nBad,TASK,many,x\n").unwrap();
 
     for (lang, summary, line_one, line_three) in [
         (
@@ -653,16 +638,16 @@ fn human_import_errors_render_toml_indexes_as_one_based_issue_numbers() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("bad.toml");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     std::fs::write(
         &input,
         r#"[[issue]]
 summary = 123
-project = "MYTASK"
+project = "TASK"
 
 [[issue]]
 summary = "Bad points"
-project = "MYTASK"
+project = "TASK"
 points = "many"
 "#,
     )
@@ -697,7 +682,7 @@ fn human_import_errors_keep_named_input_and_defaults_positions() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("named.toml");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     std::fs::write(
         &input,
         r#"unexpected = true
@@ -707,7 +692,7 @@ ref = "not allowed"
 
 [[issue]]
 summary = "Valid record"
-project = "MYTASK"
+project = "TASK"
 "#,
     )
     .unwrap();
@@ -737,10 +722,10 @@ fn human_import_errors_sanitize_control_characters_but_json_preserves_values() {
     let db = temp.path().join("tickets.db");
     let csv = temp.path().join("control.csv");
     let json_input = temp.path().join("control.json");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
 
     let hostile_field = "bad\u{1b}[31m\u{85}field";
-    std::fs::write(&csv, format!("summary,project,{hostile_field}\nBad,MYTASK,value\n")).unwrap();
+    std::fs::write(&csv, format!("summary,project,{hostile_field}\nBad,TASK,value\n")).unwrap();
     let human = human_error(&run_human(&db, "en", &["import", "file", csv.to_str().unwrap()]));
     assert!(!human.as_bytes().contains(&0x1b));
     assert!(!human.contains('\u{85}'));
@@ -756,8 +741,8 @@ fn human_import_errors_sanitize_control_characters_but_json_preserves_values() {
     std::fs::write(
         &json_input,
         serde_json::json!([
-            {"summary": "One", "project": "MYTASK", "ref": hostile_ref},
-            {"summary": "Two", "project": "MYTASK", "ref": hostile_ref}
+            {"summary": "One", "project": "TASK", "ref": hostile_ref},
+            {"summary": "Two", "project": "TASK", "ref": hostile_ref}
         ])
         .to_string(),
     )
@@ -801,7 +786,7 @@ fn five_file_formats_create_the_same_issue_set() {
     let inputs = [
         (
             "json",
-            r#"{"defaults":{"project":"MYTASK"},"issues":[{"summary":"Parent","type":"Epic","ref":"root","start":"2026-12-10","due":"2026-12-31","points":8,"labels":["paper","figure"],"description":"Line one\nLine two"},{"summary":"Child","type":"Task","parent_ref":"root","start":"2026-12-11","due":"2026-12-20","points":3,"labels":["draft"],"description":"Child text"}]}"#,
+            r#"{"defaults":{"project":"TASK"},"issues":[{"summary":"Parent","type":"Epic","ref":"root","start":"2026-12-10","due":"2026-12-31","points":8,"labels":["paper","figure"],"description":"Line one\nLine two"},{"summary":"Child","type":"Task","parent_ref":"root","start":"2026-12-11","due":"2026-12-20","points":3,"labels":["draft"],"description":"Child text"}]}"#,
         ),
         (
             "jsonl",
@@ -815,7 +800,7 @@ fn five_file_formats_create_the_same_issue_set() {
         (
             "toml",
             r#"[defaults]
-project = "MYTASK"
+project = "TASK"
 
 [[issue]]
 summary = "Parent"
@@ -841,7 +826,7 @@ description = "Child text"
         (
             "yaml",
             r#"defaults:
-  project: MYTASK
+  project: TASK
 issues:
   - summary: Parent
     type: Epic
@@ -869,9 +854,9 @@ issues:
     for (index, (extension, contents)) in inputs.iter().enumerate() {
         let db = temp.path().join(format!("format-{index}.db"));
         let input = temp.path().join(format!("issues.{extension}"));
-        create_project(&db, "MYTASK");
+        create_project(&db, "TASK");
         std::fs::write(&input, contents).unwrap();
-        let report = json(&run(&db, &["import", "file", input.to_str().unwrap(), "--project", "MYTASK"]));
+        let report = json(&run(&db, &["import", "file", input.to_str().unwrap(), "--project", "TASK"]));
         let actual = imported_issue_projection(&db, &report);
         if let Some(expected) = &expected {
             assert_eq!(&actual, expected, "format {extension}");
@@ -909,7 +894,7 @@ fn csv_handles_bom_defaults_labels_and_physical_record_lines() {
     let db = temp.path().join("tickets.db");
     let valid = temp.path().join("valid.CSV");
     let invalid = temp.path().join("invalid.csv");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     std::fs::write(
         &valid,
         "\u{feff}summary,type,due,labels,description\nCSV task,,2026-12-20,\" paper ; ;figure \" ,\"first\nsecond\"\n",
@@ -917,7 +902,7 @@ fn csv_handles_bom_defaults_labels_and_physical_record_lines() {
     .unwrap();
     let report = json(&run(
         &db,
-        &["import", "file", valid.to_str().unwrap(), "--project", "MYTASK", "--default-type", "Bug"],
+        &["import", "file", valid.to_str().unwrap(), "--project", "TASK", "--default-type", "Bug"],
     ));
     let issue = json(&run(&db, &["show", report["created"][0]["key"].as_str().unwrap()]));
     assert_eq!(issue["type"], "Bug");
@@ -926,7 +911,7 @@ fn csv_handles_bom_defaults_labels_and_physical_record_lines() {
 
     std::fs::write(
         &invalid,
-        "summary,project,points\n\"multi\nline\",MYTASK,1\nBad points,MYTASK,many\nToo,few\n",
+        "summary,project,points\n\"multi\nline\",TASK,1\nBad points,TASK,many\nToo,few\n",
     )
     .unwrap();
     let error = error_json(&run(&db, &["import", "file", invalid.to_str().unwrap()]), 1);
@@ -941,10 +926,10 @@ fn csv_rejects_unknown_and_duplicate_headers_at_line_one_without_writes() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("headers.csv");
-    create_project(&db, "MYTASK");
-    std::fs::write(&input, "summary, summary,defaults\nOne,Two,MYTASK\n").unwrap();
+    create_project(&db, "TASK");
+    std::fs::write(&input, "summary, summary,defaults\nOne,Two,TASK\n").unwrap();
 
-    let error = error_json(&run(&db, &["import", "file", input.to_str().unwrap(), "--project", "MYTASK"]), 1);
+    let error = error_json(&run(&db, &["import", "file", input.to_str().unwrap(), "--project", "TASK"]), 1);
     let problems = error["details"]["problems"].as_array().unwrap();
     assert!(
         problems.iter().any(|problem| {
@@ -961,11 +946,11 @@ fn toml_accepts_dates_and_rejects_datetimes_and_unknown_root_keys_atomically() {
     let db = temp.path().join("tickets.db");
     let valid = temp.path().join("valid.toml");
     let invalid = temp.path().join("invalid.toml");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     std::fs::write(
         &valid,
         r#"[defaults]
-project = "MYTASK"
+project = "TASK"
 start = 2026-12-15
 
 [[issue]]
@@ -991,12 +976,12 @@ due = "2026-12-20"
 
 [[issue]]
 summary = "Timestamp"
-project = "MYTASK"
+project = "TASK"
 due = 2026-12-31T10:00:00
 
 [[issue]]
 summary = 2026-12-01
-project = "MYTASK"
+project = "TASK"
 labels = [2026-12-02]
 "#,
     )
@@ -1019,22 +1004,22 @@ fn toml_start_and_due_reject_every_time_bearing_value_with_date_guidance() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("times.toml");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     std::fs::write(
         &input,
         r#"[[issue]]
 summary = "Local date-time"
-project = "MYTASK"
+project = "TASK"
 due = 2026-12-31T10:00:00
 
 [[issue]]
 summary = "Local time"
-project = "MYTASK"
+project = "TASK"
 start = 10:00:00
 
 [[issue]]
 summary = "Offset date-time"
-project = "MYTASK"
+project = "TASK"
 due = 2026-12-31T10:00:00+09:00
 "#,
     )
@@ -1057,13 +1042,13 @@ due = 2026-12-31T10:00:00+09:00
 fn yaml_accepts_array_and_object_forms_and_rejects_bad_roots_documents_and_types() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let array = temp.path().join("array.yaml");
     let object = temp.path().join("object.yml");
-    std::fs::write(&array, "- summary: Array form\n  project: MYTASK\n  due: 2026-12-31\n").unwrap();
+    std::fs::write(&array, "- summary: Array form\n  project: TASK\n  due: 2026-12-31\n").unwrap();
     std::fs::write(
         &object,
-        "defaults:\n  project: MYTASK\n  labels: [yaml]\nissues:\n  - summary: Object form\n",
+        "defaults:\n  project: TASK\n  labels: [yaml]\nissues:\n  - summary: Object form\n",
     )
     .unwrap();
     json(&run(&db, &["import", "file", array.to_str().unwrap()]));
@@ -1072,13 +1057,13 @@ fn yaml_accepts_array_and_object_forms_and_rejects_bad_roots_documents_and_types
     assert_eq!(object_issue["labels"], serde_json::json!(["yaml"]));
 
     let invalid_cases = [
-        ("unknown.yaml", "defaults: {project: MYTASK}\nissues: []\nextra: true\n", "extra"),
+        ("unknown.yaml", "defaults: {project: TASK}\nissues: []\nextra: true\n", "extra"),
         (
             "multiple.yaml",
-            "- {summary: One, project: MYTASK}\n---\n- {summary: Two, project: MYTASK}\n",
+            "- {summary: One, project: TASK}\n---\n- {summary: Two, project: TASK}\n",
             "",
         ),
-        ("type.yaml", "- {summary: 123, project: MYTASK}\n", "summary"),
+        ("type.yaml", "- {summary: 123, project: TASK}\n", "summary"),
     ];
     for (name, contents, field) in invalid_cases {
         let input = temp.path().join(name);
@@ -1099,16 +1084,16 @@ fn yaml_accepts_array_and_object_forms_and_rejects_bad_roots_documents_and_types
 fn new_formats_are_selected_by_alias_case_insensitive_extension_and_stdin() {
     let temp = TempDir::new().unwrap();
     let formats = [
-        ("upper.CSV", "summary,project\nCSV,MYTASK\n", None),
-        ("upper.TOML", "[[issue]]\nsummary='TOML'\nproject='MYTASK'\n", None),
-        ("upper.YAML", "- {summary: YAML, project: MYTASK}\n", None),
-        ("upper.YML", "- {summary: YML extension, project: MYTASK}\n", None),
-        ("alias.data", "- {summary: YML, project: MYTASK}\n", Some("yml")),
+        ("upper.CSV", "summary,project\nCSV,TASK\n", None),
+        ("upper.TOML", "[[issue]]\nsummary='TOML'\nproject='TASK'\n", None),
+        ("upper.YAML", "- {summary: YAML, project: TASK}\n", None),
+        ("upper.YML", "- {summary: YML extension, project: TASK}\n", None),
+        ("alias.data", "- {summary: YML, project: TASK}\n", Some("yml")),
     ];
     for (index, (name, contents, requested)) in formats.iter().enumerate() {
         let db = temp.path().join(format!("selection-{index}.db"));
         let input = temp.path().join(name);
-        create_project(&db, "MYTASK");
+        create_project(&db, "TASK");
         std::fs::write(&input, contents).unwrap();
         let mut args = vec!["import", "file", input.to_str().unwrap(), "--dry-run"];
         if let Some(requested) = requested {
@@ -1125,12 +1110,12 @@ fn new_formats_are_selected_by_alias_case_insensitive_extension_and_stdin() {
     }
 
     for (format, contents) in [
-        ("toml", "[[issue]]\nsummary='stdin TOML'\nproject='MYTASK'\n"),
-        ("yaml", "- {summary: stdin YAML, project: MYTASK}\n"),
-        ("yml", "- {summary: stdin YML, project: MYTASK}\n"),
+        ("toml", "[[issue]]\nsummary='stdin TOML'\nproject='TASK'\n"),
+        ("yaml", "- {summary: stdin YAML, project: TASK}\n"),
+        ("yml", "- {summary: stdin YML, project: TASK}\n"),
     ] {
         let db = temp.path().join(format!("stdin-{format}.db"));
-        create_project(&db, "MYTASK");
+        create_project(&db, "TASK");
         let report = json(&run_with_stdin(&db, &["import", "file", "-", "--format", format, "--dry-run"], contents));
         assert_eq!(report["format"], if format == "yml" { "yaml" } else { format });
     }
@@ -1141,8 +1126,8 @@ fn invalid_utf8_is_an_input_problem_and_writes_nothing() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let input = temp.path().join("invalid.yaml");
-    create_project(&db, "MYTASK");
-    std::fs::write(&input, b"- summary: \xff\n  project: MYTASK\n").unwrap();
+    create_project(&db, "TASK");
+    std::fs::write(&input, b"- summary: \xff\n  project: TASK\n").unwrap();
 
     let error = error_json(&run(&db, &["import", "file", input.to_str().unwrap()]), 1);
     assert!(
@@ -1156,5 +1141,5 @@ fn invalid_utf8_is_an_input_problem_and_writes_nothing() {
 }
 
 fn imported_count(db: &std::path::Path) -> usize {
-    json(&run(db, &["list", "--jql", "project = MYTASK"]))["issues"].as_array().unwrap().len()
+    json(&run(db, &["list", "--jql", "project = TASK"]))["issues"].as_array().unwrap().len()
 }

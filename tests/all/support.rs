@@ -98,7 +98,7 @@ pub fn create_project(db: &Path, key: &str) {
 }
 
 pub fn create_task(db: &Path, summary: &str) -> serde_json::Value {
-    json(&run(db, &["create", "--project", "MYTASK", "--type", "Task", "--summary", summary]))
+    json(&run(db, &["create", "--project", "TASK", "--type", "Task", "--summary", summary]))
 }
 
 fn command(db: &Path, args: &[&str]) -> Command {

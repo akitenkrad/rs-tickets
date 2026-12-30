@@ -27,21 +27,21 @@ fn tree_issues(value: &serde_json::Value) -> Vec<&serde_json::Value> {
 fn sprint_queries_use_real_open_future_closed_and_empty_memberships() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let active_issue = create_task(&db, "Active");
     let empty_issue = create_task(&db, "Empty");
     let future_issue = create_task(&db, "Future");
     let closed_issue = create_task(&db, "Closed");
     json(&run(&db, &["transition", closed_issue["key"].as_str().unwrap(), "Done"]));
 
-    let closed = json(&run(&db, &["sprint", "create", "--project", "MYTASK", "--name", "Closed Sprint"]));
+    let closed = json(&run(&db, &["sprint", "create", "--project", "TASK", "--name", "Closed Sprint"]));
     let closed_id = closed["id"].as_i64().unwrap().to_string();
     json(&run(&db, &["sprint", "add", &closed_id, closed_issue["key"].as_str().unwrap()]));
     json(&run(&db, &["sprint", "start", &closed_id]));
     json(&run(&db, &["sprint", "complete", &closed_id, "--carry-over", "backlog"]));
 
-    let active = json(&run(&db, &["sprint", "create", "--project", "MYTASK", "--name", "Active Sprint"]));
-    let future = json(&run(&db, &["sprint", "create", "--project", "MYTASK", "--name", "Future Sprint"]));
+    let active = json(&run(&db, &["sprint", "create", "--project", "TASK", "--name", "Active Sprint"]));
+    let future = json(&run(&db, &["sprint", "create", "--project", "TASK", "--name", "Future Sprint"]));
     let active_id = active["id"].as_i64().unwrap().to_string();
     let future_id = future["id"].as_i64().unwrap().to_string();
     json(&run(&db, &["sprint", "add", &active_id, active_issue["key"].as_str().unwrap()]));
@@ -71,14 +71,14 @@ fn sprint_queries_use_real_open_future_closed_and_empty_memberships() {
 fn issue_array_outputs_match_show_sprint_values() {
     let directory = tempdir().unwrap();
     let db = directory.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     let open = create_task(&db, "Sprint output open");
     let subtask = json(&run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Subtask",
             "--summary",
@@ -90,13 +90,13 @@ fn issue_array_outputs_match_show_sprint_values() {
     let closed = create_task(&db, "Sprint output closed");
     json(&run(&db, &["transition", closed["key"].as_str().unwrap(), "Done"]));
 
-    let closed_sprint = json(&run(&db, &["sprint", "create", "--project", "MYTASK", "--name", "Closed Sprint"]));
+    let closed_sprint = json(&run(&db, &["sprint", "create", "--project", "TASK", "--name", "Closed Sprint"]));
     let closed_id = closed_sprint["id"].as_i64().unwrap().to_string();
     json(&run(&db, &["sprint", "add", &closed_id, closed["key"].as_str().unwrap()]));
     json(&run(&db, &["sprint", "start", &closed_id]));
     json(&run(&db, &["sprint", "complete", &closed_id, "--carry-over", "backlog"]));
 
-    let open_sprint = json(&run(&db, &["sprint", "create", "--project", "MYTASK", "--name", "Open Sprint"]));
+    let open_sprint = json(&run(&db, &["sprint", "create", "--project", "TASK", "--name", "Open Sprint"]));
     let open_id = open_sprint["id"].as_i64().unwrap().to_string();
     json(&run(&db, &["sprint", "add", &open_id, open["key"].as_str().unwrap()]));
 

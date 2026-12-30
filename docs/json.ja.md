@@ -20,6 +20,8 @@
 | `rs-tickets.project-renamed/v1` | `schema`, `old`, `new`, `name`, `issues`, `sprints`, `comments`, `labels`, `links`, `events` | `project rename --yes` |
 | `rs-tickets.sprint/v1` | `schema`, `id`, `project`, `name`, `state`, `start`, `end`, `goal`, `created`, `completed`, `days_left`, `issues?` | sprint の作成・表示・編集・開始・完了・追加 |
 | `rs-tickets.sprints/v1` | `schema`, `sprints` | `sprint list` |
+| `rs-tickets.sprint-groups/v1` | `schema`, `groups`, `candidates` | `sprint groups` |
+| `rs-tickets.sprint-group-result/v1` | `schema`, `results`, `mismatch` | `sprint create --stores`, `link`, `unlink`, `start/edit/complete/delete --linked` |
 | `rs-tickets.burndown/v1` | `schema`, `sprint`, `days` | `sprint burndown` |
 | `rs-tickets.snapshot/v1` | `schema`, `generated_at`, `revision`, `today`, `projects`, `issues`, `sprints`, `links`, `views`, `store`, `default_store` | `snapshot` と自動スナップショット |
 | `rs-tickets.view/v1` | `schema`, `project`, `name`, `definition`, `resulting_jql`, `created`, `updated`, `warnings` | `view save`，`view show`，`view rename` |
@@ -144,6 +146,15 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 
 例: `{"schema":"rs-tickets.sprints/v1","sprints":[]}`．
 
+### スプリントの組
+
+`rs-tickets.sprint-groups/v1` の `groups` は `sides`・`mismatch`・`pending` を持つ配列です．`mismatch` は利用できる側同士の名前・期間・状態のいずれかが異なるときに `true` です．`pending` は作成予定の組で `true` です．`candidates` は開始日と終了日が等しい未終了・未登録スプリントをまとめた配列で，各要素は複数の台帳の側を含みます．各側の `store` は台帳名，`sprint` はスプリントの要約です．利用できない側は `sprint: null` と `reason` を返します．利用できる側の `reason` は `null` です．
+
+`rs-tickets.sprint-group-result/v1` の `results` は台帳ごとの結果です．各結果は `store`・`sprint`（不明なら `null`）・`status`（`applied`，`already`，`failed` のいずれか）・`reason`（通常は `null`）を持ちます．終了時に次のスプリントを作ると `next` にその要約を返します．削除や確認時に件数を取得できれば `issue_count` が付きます．台帳への書き込み後，手元の組の確定に失敗した場合は最上位の `reason` に理由が入ります．あらかじめ検査して止まった場合や一部の書き込みが失敗した場合は，結果を標準出力に出して終了コード 1 を返します．引数や記録ファイルのエラーは標準エラーに出ます．単独の `complete --carry-over new` は従来の `rs-tickets.sprint/v1` で終了したスプリントを返します．
+
+スプリントの要約には `id`・`project`・`name`・`start`・`end`・`state` が含まれます．番号の衝突がある場合は `provisional_id` も含まれます．開始日か終了日が空の場合は `null` です．
+
+
 ### `rs-tickets.snapshot/v1`
 
 | キー | 型 | NULL | 説明・例 |
@@ -262,7 +273,7 @@ tree の task は `{issue,extra,subtasks,subtask_progress}` です．`subtask_pr
 | `sync-rebuild/v1` | `carried` | object | 不可 | `{import_raw,events,operations}`．古い DB から引き継いだ行数 |
 | `sync-rebuild/v1` | `changes` | 比較 | 可 | 作り直した DB と，置き換えた DB の比較 |
 | `config/v1` | `file` | string | 不可 | 読んだ，または書いた設定ファイル |
-| `config/v1` | `key` | string | 不可 | `snapshot.path`，`sync.auto`，`sync.tui_fetch_minutes`，`sync.tui_import_inbox`，`sync.create_fetch_timeout_ms`，`tui.footer`，`tui.layout`，`create.*`，`transition.set_start_date`，`points.sum_children`，`points.suggest.*` の数値・文字列設定のいずれか |
+| `config/v1` | `key` | string | 不可 | `snapshot.path`，`sync.auto`，`sync.tui_fetch_minutes`，`sync.tui_import_inbox`，`sync.create_fetch_timeout_ms`，`tui.footer`，`tui.layout`，`create.*`，`transition.set_start_date`，`points.sum_children`，`points.suggest.*` の真偽値・数値・文字列設定のいずれか |
 | `config/v1` | `value` | string，boolean，integer のいずれか | 可 | コマンド実行後の値．設定されていなければ `null` |
 | `stats-all-stores/v1` | `stores` | object[] | 不可 | `store` 欄を加えた `stats/v1` オブジェクト．台帳ごとに 1 つ |
 | `stats-all-stores/v1` | `total` | `stats/v1` オブジェクト | 不可 | 全台帳の合計 |

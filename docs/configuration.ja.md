@@ -95,7 +95,7 @@ font = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
 | ファイル | git で共有 | 中身 |
 |---|:---:|---|
 | `<データディレクトリ>/config.toml` | しない | `[tui]`・共有の `[create]`・`[transition]`・`points.sum_children`・`[points.suggest]`・`[render]`・`[obsidian]` |
-| `<台帳>/local/config.toml` | しない | この台帳の `[snapshot]`・`[backup]`・`[sync]`・`[points]` と，任意の `[create]`・`[transition]` 上書き |
+| `<台帳>/local/config.toml` | しない | この台帳の `[snapshot]`・`[backup]`・`[sync]`・`[points]` と，任意の `[create]`・`[transition]` 上書き．共有側だけで指定できるキーは [Point の見積もり](#point-の見積もり)を参照 |
 | `<データディレクトリ>/stores.toml` | しない | 登録済みの台帳と既定（[台帳の管理](sync.ja.md#台帳の管理)を参照） |
 | `<台帳>/ledger.toml` | する | 台帳の ID・名前・形式の版．`store init` が書く |
 
@@ -137,10 +137,13 @@ rs-tickets config set --ledger <LAYERED-KEY> <VALUE>
 | `create.templates.<TYPE>` | 空文字列を含む Markdown 文字列 | 通常は共有側．`--ledger` では台帳の `local/config.toml` |
 | `transition.set_start_date` | `true` または `false` | 通常は共有側．`--ledger` では台帳の `local/config.toml` |
 | `points.sum_children` | `true` または `false` | 通常は共有側．`--ledger` では台帳の `local/config.toml` |
-| `points.suggest.model`・`guide_file`・`guide_heading` | モデル名・Markdown のパス・見出しの先頭文字列 | 通常は共有側．`--ledger` では台帳側 |
+| `points.suggest.external` | 真偽値（既定は `true`） | 通常は共有側．`--ledger` では台帳側 |
+| `points.suggest.model` | 先頭が `-` でないモデル名 | 通常は共有側．`--ledger` では台帳側 |
+| `points.suggest.command` | 実行ファイルと引数の TOML 配列 | 共有側のみ |
+| `points.suggest.guide_file`・`points.suggest.guide_heading` | Markdown のパス・見出しの先頭文字列 | 共有側のみ |
 | `points.suggest.timeout_seconds` | 0 以上の整数 | 通常は共有側．`--ledger` では台帳側 |
 
-どのサブコマンドも，キー・値・ファイルを表示します（例: `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`）．`create.*` と `transition.*` の `get` は，`--ledger` が無ければ有効な設定値とその出所ファイルを返します．どちらの層にもキーが無い場合は，組み込みの既定が使われても `（未設定）`（JSON では `null`．`rs-tickets.config/v1`）のままです．`--ledger` の無い `set` と `unset` は共有側を変えます．`--ledger` は台帳の `create.*`・`transition.*`・`points.sum_children` に加え，`points.suggest.*` の下記 4 項目で使え，その `local/config.toml` を対象にします．単一ファイルやほかのキーでは `invalid` エラーです．`config unset --ledger create.default_due` は共有値へ戻し，`config set --ledger create.templates.TASK ""` は共有テンプレートを明示的に打ち消します．`tui.editor`，`tui.keys.*`，`backup.mirrors` などほかのキーは，ファイルを直接編集します．個別の `tui.keys.*` 上書きはこのコマンドでは扱いません．単一ファイルで `sync.*` を指定するとエラーです．台帳はほかのコマンドと同じように選ぶので，`rs-tickets --store work config set sync.auto false` は台帳 `work` の設定を変えます．
+どのサブコマンドも，キー・値・ファイルを表示します（例: `snapshot.path = /home/me/snap.json  (/home/me/.local/share/rs-tickets/stores/personal/local/config.toml)`）．`create.*` と `transition.*` の `get` は，`--ledger` が無ければ有効な設定値とその出所ファイルを返します．どちらの層にもキーが無い場合は，組み込みの既定が使われても `（未設定）`（JSON では `null`．`rs-tickets.config/v1`）のままです．`--ledger` の無い `set` と `unset` は共有側を変えます．`--ledger` は台帳の `create.*`・`transition.*`・`points.sum_children` に加え，`points.suggest.external`・`model`・`timeout_seconds` で使え，その `local/config.toml` を対象にします．共有側だけで指定できるキーの古い値は，`config unset --ledger` で削除できます．`config unset --ledger create.default_due` は共有値へ戻し，`config set --ledger create.templates.TASK ""` は共有テンプレートを明示的に打ち消します．`tui.editor`，`tui.keys.*`，`backup.mirrors` などほかのキーは，ファイルを直接編集します．個別の `tui.keys.*` 上書きはこのコマンドでは扱いません．単一ファイルで `sync.*` を指定するとエラーです．台帳はほかのコマンドと同じように選ぶので，`rs-tickets --store work config set sync.auto false` は台帳 `work` の設定を変えます．
 
 ### tui
 
@@ -204,10 +207,15 @@ points = 8
 
 ### Point の見積もり
 
-`[points.suggest]` は，項目ごとに台帳 → 共有 → 組み込みの既定値の順で決まります．**課題の題名・説明，親・兄弟・子の課題の題名は，設定した外部コマンド（既定は Claude Code）を通じて外部のサービスへ送られることがあります．** 送信するのは `points suggest` や `:points suggest` を実行したときだけで，外部での見積もりが必要な課題に限ります．基準と，参考にする未完了の兄弟課題の Point も渡します．コメントは送りません．CLI で `--no-estimate` を指定すると子の合計と規則だけを使います．
+`model`・`scale`・`timeout_seconds`・`external` は，項目ごとに台帳 → 共有 → 組み込みの既定値の順で決まります．モデル名の先頭に `-` は使えません．`command`・`guide_file`・`guide_heading` は，データディレクトリの共有の `config.toml` に書きます．この 3 項目のいずれかが台帳の `local/config.toml` にあると，見積もりはエラーで止まります．必要な設定を共有側に移し，古い値を `config unset --ledger` で削除してください．
+
+**課題の題名・説明，親・兄弟・子の課題の題名は，設定した外部コマンド（既定は Claude Code）を通じて外部のサービスへ送られることがあります．** 送信するのは `points suggest` や `:points suggest` を実行したときだけで，外部での見積もりが必要な課題に限ります．基準と，参考にする未完了の兄弟課題の Point も渡します．コメントは送りません．CLI で `--no-estimate` を指定すると子の合計と規則だけを使います．
+
+台帳からの外部送信を禁止するには，`rs-tickets --store work config set --ledger points.suggest.external false` を使います．CLI と TUI は子の合計と規則を使い，残りの課題を `undecided` と表示します．外部コマンドは起動せず，送信件数も表示しません．有効な値が真偽値でない場合や設定ファイルを読み取れない場合も送信を禁止します．
 
 ```toml
 [points.suggest]
+external = true
 model = "sonnet"
 guide_file = "~/estimation.md"
 guide_heading = "Point の目安"
@@ -220,7 +228,7 @@ timeout_seconds = 180
 - `guide_file` は Markdown のパスで，先頭の `~` はホームディレクトリに展開します．省略時は，8 を約 6 時間とする相対見積もりの基準を使います．`guide_heading` を指定すると，その文字列で始まる最初の見出しから，次の同じか上の水準の見出しの手前までを使います．コードブロック内は見出しとして扱いません．基準を読めない場合や見出しが無い場合はエラーになります．
 - `scale` には許可する有限で 0 以上の値を並べます．含まれない値は「判断できない」として扱います．`timeout_seconds` は 1 回の呼び出しの上限です．一度に最大 15 件を送り，最大 3 回の呼び出しを並行して実行します．
 
-`config get/set/unset` は `points.suggest.model`・`points.suggest.guide_file`・`points.suggest.guide_heading`・`points.suggest.timeout_seconds` を扱います．`get` ではモデルと時間の既定値を表示し，基準の未設定項目は JSON で `null` と表示します．`command` と `scale` は TOML ファイルで設定します．
+`config get/set/unset` は[上の表](#rs-tickets-config)のキーを扱います．`get` では送信可否・モデル・時間の既定値を表示し，基準の未設定項目は JSON で `null` と表示します．`scale` は TOML ファイルで設定します．
 
 ### エディタ
 

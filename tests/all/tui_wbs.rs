@@ -14,11 +14,11 @@ fn fixture() -> (TempDir, std::path::PathBuf, App) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     let epic = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Epic".into(),
                 summary: "架空のエピック".into(),
                 parent: None,
@@ -35,7 +35,7 @@ fn fixture() -> (TempDir, std::path::PathBuf, App) {
     store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "架空の作業".into(),
                 parent: Some(epic.key),
@@ -52,7 +52,7 @@ fn fixture() -> (TempDir, std::path::PathBuf, App) {
     drop(store);
     let app = App::open_with_editor(
         &db,
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         Lang::Ja,
         Box::new(NoopEditor),
@@ -97,11 +97,11 @@ fn sprint_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App, i64) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     let epic = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Epic".into(),
                 summary: "スプリントの親".into(),
                 parent: None,
@@ -118,7 +118,7 @@ fn sprint_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App, i64) {
     let sprint_issue = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "スプリント内の課題".into(),
                 parent: Some(epic.key),
@@ -135,7 +135,7 @@ fn sprint_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App, i64) {
     store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "スプリント外の課題".into(),
                 parent: None,
@@ -152,7 +152,7 @@ fn sprint_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App, i64) {
     let sprint = store
         .create_sprint(
             CreateSprintInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 name: Some("Week-48".into()),
                 start: Some("2026-11-24".into()),
                 end: Some("2026-11-30".into()),
@@ -166,7 +166,7 @@ fn sprint_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App, i64) {
     drop(store);
     let app = App::open_with_editor(
         &db,
-        Some("project = MYTASK ORDER BY key ASC".into()),
+        Some("project = TASK ORDER BY key ASC".into()),
         GraphicsPreference::Off,
         lang,
         Box::new(NoopEditor),
@@ -179,11 +179,11 @@ fn year_boundary_fixture(lang: Lang) -> (TempDir, App) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     let issue = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "架空の年またぎ作業".into(),
                 parent: None,
@@ -200,7 +200,7 @@ fn year_boundary_fixture(lang: Lang) -> (TempDir, App) {
     let sprint = store
         .create_sprint(
             CreateSprintInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 name: Some("Year boundary".into()),
                 start: Some("2020-12-28".into()),
                 end: Some("2021-01-10".into()),
@@ -214,7 +214,7 @@ fn year_boundary_fixture(lang: Lang) -> (TempDir, App) {
     drop(store);
     let mut app = App::open_with_editor(
         &db,
-        Some("project = MYTASK ORDER BY key ASC".into()),
+        Some("project = TASK ORDER BY key ASC".into()),
         GraphicsPreference::Off,
         lang,
         Box::new(NoopEditor),
@@ -229,11 +229,11 @@ fn folding_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     let epic_one = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Epic".into(),
                 summary: "Epic One With A Summary That Must Be Truncated".into(),
                 parent: None,
@@ -250,7 +250,7 @@ fn folding_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
     let task_one = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "Task One".into(),
                 parent: Some(epic_one.key.clone()),
@@ -267,7 +267,7 @@ fn folding_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
     let _subtask_one = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Subtask".into(),
                 summary: "Subtask One".into(),
                 parent: Some(task_one.key.clone()),
@@ -284,7 +284,7 @@ fn folding_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
     let _subtask_two = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Subtask".into(),
                 summary: "Subtask Two".into(),
                 parent: Some(task_one.key.clone()),
@@ -301,7 +301,7 @@ fn folding_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
     let task_two = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "Task Two".into(),
                 parent: Some(epic_one.key.clone()),
@@ -318,7 +318,7 @@ fn folding_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
     let epic_two = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Epic".into(),
                 summary: "Epic Two".into(),
                 parent: None,
@@ -335,7 +335,7 @@ fn folding_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
     let task_three = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "Task Three".into(),
                 parent: Some(epic_two.key.clone()),
@@ -352,7 +352,7 @@ fn folding_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
     let sprint = store
         .create_sprint(
             CreateSprintInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 name: Some("Fold Sprint".into()),
                 start: Some("2026-11-24".into()),
                 end: Some("2026-12-05".into()),
@@ -368,7 +368,7 @@ fn folding_fixture(lang: Lang) -> (TempDir, std::path::PathBuf, App) {
     drop(store);
     let app = App::open_with_editor(
         &db,
-        Some("project = MYTASK ORDER BY key ASC".into()),
+        Some("project = TASK ORDER BY key ASC".into()),
         GraphicsPreference::Off,
         lang,
         Box::new(NoopEditor),
@@ -405,7 +405,7 @@ fn wbs_header_count_matches_all_issue_rows() {
 
     let screen = render(&app);
     assert!(screen.lines().next().unwrap().contains("2 件"), "{screen}");
-    assert!(screen.contains("MYTASK-1") && screen.contains("MYTASK-2"), "{screen}");
+    assert!(screen.contains("TASK-1") && screen.contains("TASK-2"), "{screen}");
 }
 
 #[test]
@@ -413,28 +413,25 @@ fn wbs_v_switches_between_issue_list_and_selected_sprint_tree() {
     let (_temp, _db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
     app.handle_key(Key::Char('4')).unwrap();
     let issues = render(&app);
-    assert!(issues.contains("MYTASK-1"), "{issues}");
-    assert!(issues.contains("MYTASK-2"), "{issues}");
-    assert!(issues.contains("MYTASK-3"), "{issues}");
+    assert!(issues.contains("TASK-1"), "{issues}");
+    assert!(issues.contains("TASK-2"), "{issues}");
+    assert!(issues.contains("TASK-3"), "{issues}");
 
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Char('v')).unwrap();
     let sprint = render(&app);
-    assert!(sprint.contains("MYTASK-1"), "{sprint}");
-    assert!(sprint.contains("MYTASK-2"), "{sprint}");
-    assert!(!sprint.contains("MYTASK-3"), "{sprint}");
-    assert!(
-        sprint.lines().find(|line| line.starts_with('>')).unwrap().contains("MYTASK-1"),
-        "{sprint}"
-    );
+    assert!(sprint.contains("TASK-1"), "{sprint}");
+    assert!(sprint.contains("TASK-2"), "{sprint}");
+    assert!(!sprint.contains("TASK-3"), "{sprint}");
+    assert!(sprint.lines().find(|line| line.starts_with('>')).unwrap().contains("TASK-1"), "{sprint}");
 
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Char('v')).unwrap();
     let issues_again = render(&app);
-    assert!(issues_again.contains("MYTASK-3"), "{issues_again}");
+    assert!(issues_again.contains("TASK-3"), "{issues_again}");
     assert!(
-        issues_again.lines().find(|line| line.starts_with('>')).unwrap().contains("MYTASK-1"),
+        issues_again.lines().find(|line| line.starts_with('>')).unwrap().contains("TASK-1"),
         "{issues_again}"
     );
 }
@@ -446,7 +443,7 @@ fn wbs_sprint_source_follows_sprint_screen_selection() {
     let issue = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "次のスプリントだけ".into(),
                 parent: None,
@@ -463,7 +460,7 @@ fn wbs_sprint_source_follows_sprint_screen_selection() {
     let second = store
         .create_sprint(
             CreateSprintInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 name: Some("Week-49".into()),
                 start: Some("2026-12-01".into()),
                 end: Some("2026-12-07".into()),
@@ -510,7 +507,7 @@ fn wbs_sprint_source_survives_refresh_and_date_edit_reload() {
     assert!(screen.contains("WBS · スプリント: Week-48"), "{screen}");
     assert!(screen.contains("スプリント内の課題"), "{screen}");
     assert_eq!(
-        Store::open(&db).unwrap().issue("MYTASK-1", false, false).unwrap().start.as_deref(),
+        Store::open(&db).unwrap().issue("TASK-1", false, false).unwrap().start.as_deref(),
         Some("2026-11-24")
     );
 }
@@ -519,7 +516,7 @@ fn wbs_sprint_source_survives_refresh_and_date_edit_reload() {
 fn wbs_sprint_done_visibility_is_shared_with_sprint_screen() {
     let (_temp, db, mut app, _sprint_id) = sprint_fixture(Lang::Ja);
     let mut store = Store::open(&db).unwrap();
-    let issue = store.issue("MYTASK-2", false, false).unwrap();
+    let issue = store.issue("TASK-2", false, false).unwrap();
     store.transition_issue(&issue.key, "Done", Some(issue.version), "test").unwrap();
     drop(store);
 
@@ -561,7 +558,7 @@ fn wbs_v_without_sprints_keeps_issue_source_and_reports_reason() {
 
     assert_eq!(app.status_message(), Some("スプリントがないため，対象を切り替えられません"));
     let screen = render(&app);
-    assert!(screen.contains("MYTASK-1") && screen.contains("MYTASK-2"), "{screen}");
+    assert!(screen.contains("TASK-1") && screen.contains("TASK-2"), "{screen}");
 }
 
 #[test]
@@ -573,10 +570,7 @@ fn wbs_status_header_and_row_values_share_a_display_column() {
         .lines()
         .find(|line| line.contains("ステータス"))
         .unwrap_or_else(|| panic!("{screen}"));
-    let row = screen
-        .lines()
-        .find(|line| line.contains("MYTASK-1"))
-        .unwrap_or_else(|| panic!("{screen}"));
+    let row = screen.lines().find(|line| line.contains("TASK-1")).unwrap_or_else(|| panic!("{screen}"));
 
     assert!(row.contains("To Do"), "{screen}");
     assert_eq!(display_column(header, "ステータス"), display_column(row, "To Do"));
@@ -590,7 +584,7 @@ fn wbs_sprint_header_count_matches_sprint_tree_rows() {
     let screen = render(&app);
 
     assert!(screen.lines().next().unwrap().contains("2 件"), "{screen}");
-    assert_eq!(screen.lines().filter(|line| line.contains("MYTASK-")).count(), 2, "{screen}");
+    assert_eq!(screen.lines().filter(|line| line.contains("TASK-")).count(), 2, "{screen}");
 }
 
 #[test]
@@ -675,7 +669,7 @@ fn dvorak_wbs_uses_t_for_up_and_shift_t_for_today() {
     std::fs::write(temp.path().join("config.toml"), "[tui]\nlayout = \"dvorak\"\n").unwrap();
     let mut app = App::open_with_editor(
         &db,
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         Lang::Ja,
         Box::new(NoopEditor),
@@ -707,7 +701,7 @@ fn wbs_shift_t_stays_today_when_transition_is_bound_to_shift_t() {
     std::fs::write(temp.path().join("config.toml"), "[tui.keys]\ntransition = \"T\"\n").unwrap();
     let mut app = App::open_with_editor(
         &db,
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         Lang::Ja,
         Box::new(NoopEditor),
@@ -731,7 +725,7 @@ fn configured_lowercase_t_transition_uses_shift_t_as_the_wbs_today_fallback() {
     std::fs::write(temp.path().join("config.toml"), "[tui.keys]\ntransition = \"t\"\n").unwrap();
     let mut app = App::open_with_editor(
         &db,
-        Some("project = MYTASK".into()),
+        Some("project = TASK".into()),
         GraphicsPreference::Off,
         Lang::Ja,
         Box::new(NoopEditor),
@@ -808,7 +802,7 @@ fn wbs_date_edit_writes_through_store_with_tui_actor() {
         app.handle_key(Key::Char(character)).unwrap();
     }
     app.handle_key(Key::Enter).unwrap();
-    let issue = Store::open(&db).unwrap().issue("MYTASK-2", false, true).unwrap();
+    let issue = Store::open(&db).unwrap().issue("TASK-2", false, true).unwrap();
     assert_eq!(issue.start.as_deref(), Some("2026-12-01"));
     assert_eq!(issue.history.unwrap().last().unwrap().actor, "tui");
 }
@@ -835,11 +829,11 @@ fn wbs_progress_includes_done_subtasks_excluded_by_the_search() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     let task = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "TASK".into(),
                 issue_type: "Task".into(),
                 summary: "Task with filtered children".into(),
                 parent: None,
@@ -857,7 +851,7 @@ fn wbs_progress_includes_done_subtasks_excluded_by_the_search() {
         let child = store
             .create_issue(
                 CreateIssueInput {
-                    project: "MYTASK".into(),
+                    project: "TASK".into(),
                     issue_type: "Subtask".into(),
                     summary: format!("Child {index}"),
                     parent: Some(task.key.clone()),
@@ -894,12 +888,12 @@ fn wbs_scrolls_to_keep_the_selected_row_visible_and_draws_only_visible_rows() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("TASK", "Tasks", "test").unwrap();
     for index in 0..60 {
         store
             .create_issue(
                 CreateIssueInput {
-                    project: "MYTASK".into(),
+                    project: "TASK".into(),
                     issue_type: "Task".into(),
                     summary: format!("架空の作業 {index:02}"),
                     parent: None,
@@ -917,7 +911,7 @@ fn wbs_scrolls_to_keep_the_selected_row_visible_and_draws_only_visible_rows() {
     drop(store);
     let mut app = App::open_with_editor(
         &db,
-        Some("project = MYTASK ORDER BY key ASC".into()),
+        Some("project = TASK ORDER BY key ASC".into()),
         GraphicsPreference::Off,
         Lang::Ja,
         Box::new(NoopEditor),
@@ -934,7 +928,7 @@ fn wbs_scrolls_to_keep_the_selected_row_visible_and_draws_only_visible_rows() {
         .unwrap_or_else(|| panic!("selected row is off screen:\n{screen}"));
     assert!(selected.contains("51"), "{screen}");
     let bars = screen.lines().filter(|line| line.contains('█')).count();
-    let rows = screen.lines().filter(|line| line.contains("MYTASK-")).count();
+    let rows = screen.lines().filter(|line| line.contains("TASK-")).count();
     assert_eq!(bars, rows, "every visible row and only visible rows get a bar:\n{screen}");
 }
 
@@ -987,18 +981,18 @@ fn wbs_z_folds_everything_moves_selection_to_the_epic_and_uppercase_z_restores_r
     for _ in 0..3 {
         app.handle_key(Key::Down).unwrap();
     }
-    assert!(selected_wbs_line(&render(&app)).contains("MYTASK-4"));
+    assert!(selected_wbs_line(&render(&app)).contains("TASK-4"));
 
     app.handle_key(Key::Char('z')).unwrap();
     let collapsed = render(&app);
-    assert!(selected_wbs_line(&collapsed).contains("MYTASK-1"), "{collapsed}");
-    assert_eq!(collapsed.lines().filter(|line| line.contains("MYTASK-")).count(), 2, "{collapsed}");
-    assert!(collapsed.contains("MYTASK-6"), "{collapsed}");
+    assert!(selected_wbs_line(&collapsed).contains("TASK-1"), "{collapsed}");
+    assert_eq!(collapsed.lines().filter(|line| line.contains("TASK-")).count(), 2, "{collapsed}");
+    assert!(collapsed.contains("TASK-6"), "{collapsed}");
 
     app.handle_key(Key::Char('Z')).unwrap();
     let expanded = render(&app);
-    assert_eq!(expanded.lines().filter(|line| line.contains("MYTASK-")).count(), 7, "{expanded}");
-    assert!(expanded.contains("MYTASK-3") && expanded.contains("MYTASK-7"), "{expanded}");
+    assert_eq!(expanded.lines().filter(|line| line.contains("TASK-")).count(), 7, "{expanded}");
+    assert!(expanded.contains("TASK-3") && expanded.contains("TASK-7"), "{expanded}");
 }
 
 #[test]
@@ -1016,9 +1010,9 @@ fn wbs_h_collapses_an_expanded_parent_or_moves_a_child_to_its_parent_and_l_expan
     assert!(selected_wbs_line(&render(&app)).contains("▸ 1.1"));
     app.handle_key(Key::Char('l')).unwrap();
     app.handle_key(Key::Down).unwrap();
-    assert!(selected_wbs_line(&render(&app)).contains("MYTASK-3"));
+    assert!(selected_wbs_line(&render(&app)).contains("TASK-3"));
     app.handle_key(Key::Char('h')).unwrap();
-    assert!(selected_wbs_line(&render(&app)).contains("MYTASK-2"));
+    assert!(selected_wbs_line(&render(&app)).contains("TASK-2"));
 }
 
 #[test]
@@ -1029,7 +1023,7 @@ fn wbs_fold_keeps_original_numbers_and_header_total() {
 
     let screen = render(&app);
     assert!(screen.lines().next().unwrap().contains("7 issues"), "{screen}");
-    let second_epic = screen.lines().find(|line| line.contains("MYTASK-6")).unwrap();
+    let second_epic = screen.lines().find(|line| line.contains("TASK-6")).unwrap();
     assert!(second_epic.contains("▾ 2"), "{screen}");
 }
 
@@ -1040,11 +1034,11 @@ fn wbs_detail_and_date_edit_target_the_selected_visible_row_after_a_fold() {
     app.handle_key(Key::Down).unwrap();
     app.handle_key(Key::Char(' ')).unwrap();
     app.handle_key(Key::Down).unwrap();
-    assert!(selected_wbs_line(&render(&app)).contains("MYTASK-5"));
+    assert!(selected_wbs_line(&render(&app)).contains("TASK-5"));
 
     app.handle_key(Key::Enter).unwrap();
     let detail = render(&app);
-    assert!(detail.contains("MYTASK-5 · Task Two"), "{detail}");
+    assert!(detail.contains("TASK-5 · Task Two"), "{detail}");
     app.handle_key(Key::Char('h')).unwrap();
     super::support::tui_command(&mut app, "dates");
     for character in "2026-12-03".chars() {
@@ -1052,11 +1046,11 @@ fn wbs_detail_and_date_edit_target_the_selected_visible_row_after_a_fold() {
     }
     app.handle_key(Key::Enter).unwrap();
 
-    let issue = Store::open(&db).unwrap().issue("MYTASK-5", false, false).unwrap();
+    let issue = Store::open(&db).unwrap().issue("TASK-5", false, false).unwrap();
     assert_eq!(issue.start.as_deref(), Some("2026-12-03"));
     assert!(!render(&app).contains("Subtask One"));
     assert_eq!(
-        Store::open(&db).unwrap().issue("MYTASK-3", false, false).unwrap().start.as_deref(),
+        Store::open(&db).unwrap().issue("TASK-3", false, false).unwrap().start.as_deref(),
         Some("2026-11-25")
     );
 }
@@ -1095,11 +1089,11 @@ fn wbs_header_and_rows_align_columns_with_mixed_fold_markers() {
     let status_column = display_column(header, "ステータス");
     let summary_column = display_column(header, "件名");
     for (key, summary) in [
-        ("MYTASK-1", "Epic One"),
-        ("MYTASK-2", "Task One"),
-        ("MYTASK-5", "Task Two"),
-        ("MYTASK-6", "Epic Two"),
-        ("MYTASK-7", "Task Three"),
+        ("TASK-1", "Epic One"),
+        ("TASK-2", "Task One"),
+        ("TASK-5", "Task Two"),
+        ("TASK-6", "Epic Two"),
+        ("TASK-7", "Task Three"),
     ] {
         let row = screen.lines().find(|line| line.contains(key)).unwrap_or_else(|| panic!("{screen}"));
         assert_eq!(display_column(row, key), key_column, "{row:?}");
@@ -1141,7 +1135,7 @@ fn detail_opened_from_wbs_edits_and_comments_on_the_shown_issue() {
     for (command, editor_text) in [("comment", "架空のコメント"), ("edit", "架空の説明")] {
         let mut app = App::open_with_editor(
             &db,
-            Some("project = MYTASK".into()),
+            Some("project = TASK".into()),
             GraphicsPreference::Off,
             Lang::Ja,
             Box::new(FixedEditor(editor_text)),
@@ -1154,7 +1148,7 @@ fn detail_opened_from_wbs_edits_and_comments_on_the_shown_issue() {
         super::support::tui_command(&mut app, command);
     }
     let store = Store::open(&db).unwrap();
-    let task = store.issue("MYTASK-2", true, true).unwrap();
+    let task = store.issue("TASK-2", true, true).unwrap();
     assert_eq!(task.description, "架空の説明");
     let comments = task.comments.unwrap_or_default();
     assert!(
@@ -1162,6 +1156,6 @@ fn detail_opened_from_wbs_edits_and_comments_on_the_shown_issue() {
         "comments: {}",
         comments.len()
     );
-    let epic = store.issue("MYTASK-1", true, true).unwrap();
+    let epic = store.issue("TASK-1", true, true).unwrap();
     assert!(epic.description.is_empty() && epic.comments.unwrap_or_default().is_empty());
 }

@@ -6,15 +6,15 @@ use crate::support::{create_project, error_json, json, run};
 fn create_rejects_every_invalid_parent_combination() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
+    create_project(&db, "TASK");
     create_project(&db, "OTHER");
-    let epic = json(&run(&db, &["create", "--project", "MYTASK", "--type", "Epic", "--summary", "Epic"]));
+    let epic = json(&run(&db, &["create", "--project", "TASK", "--type", "Epic", "--summary", "Epic"]));
     let task = json(&run(
         &db,
         &[
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -29,7 +29,7 @@ fn create_rejects_every_invalid_parent_combination() {
         vec![
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Epic",
             "--summary",
@@ -40,7 +40,7 @@ fn create_rejects_every_invalid_parent_combination() {
         vec![
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -48,11 +48,11 @@ fn create_rejects_every_invalid_parent_combination() {
             "--parent",
             task["key"].as_str().unwrap(),
         ],
-        vec!["create", "--project", "MYTASK", "--type", "Subtask", "--summary", "Bad"],
+        vec!["create", "--project", "TASK", "--type", "Subtask", "--summary", "Bad"],
         vec![
             "create",
             "--project",
-            "MYTASK",
+            "TASK",
             "--type",
             "Task",
             "--summary",
@@ -70,9 +70,9 @@ fn create_rejects_every_invalid_parent_combination() {
 fn edit_allows_same_level_type_change_and_rejects_cross_level_change() {
     let temp = TempDir::new().unwrap();
     let db = temp.path().join("tickets.db");
-    create_project(&db, "MYTASK");
-    let task = json(&run(&db, &["create", "--project", "MYTASK", "--type", "Task", "--summary", "Task"]));
-    let changed = json(&run(&db, &["edit", "MYTASK-1", "--type", "バグ"]));
+    create_project(&db, "TASK");
+    let task = json(&run(&db, &["create", "--project", "TASK", "--type", "Task", "--summary", "Task"]));
+    let changed = json(&run(&db, &["edit", "TASK-1", "--type", "バグ"]));
     assert_eq!(changed["type"], "Bug");
     let error = error_json(&run(&db, &["edit", task["key"].as_str().unwrap(), "--type", "Epic"]), 1);
     assert_eq!(error["code"], "hierarchy");

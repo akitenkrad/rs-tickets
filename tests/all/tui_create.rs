@@ -14,10 +14,10 @@ use rs_tickets::store::issues::CreateIssueInput;
 use rs_tickets::tui::app::{App, EditorEnvironment, Key, LedgerEntry, SyncLauncher, TuiLedgers};
 use rs_tickets::tui::editor::{Editor, NoopEditor};
 
-const PROJECT: &str = "NTTTASK";
+const PROJECT: &str = "TASK";
 
 fn configure_project(store: &mut Store, required_dates: bool) {
-    store.create_project(PROJECT, "NTT tasks", "test").unwrap();
+    store.create_project(PROJECT, "Work tasks", "test").unwrap();
     for (old, new) in [("Epic", "EPIC"), ("Task", "TASK"), ("Bug", "BUG"), ("Subtask", "SUBTASK")] {
         store.rename_issue_type(PROJECT, old, new, "test").unwrap();
     }
@@ -73,7 +73,7 @@ fn fixture(required_dates: bool, lang: Lang) -> (TempDir, std::path::PathBuf, Ap
     let mut store = Store::open(&db).unwrap();
     configure_project(&mut store, required_dates);
     drop(store);
-    let app = open(&db, "key = NTTTASK-999", lang);
+    let app = open(&db, "key = TASK-999", lang);
     (temp, db, app)
 }
 
@@ -158,7 +158,7 @@ fn configured_fixture(config_text: &str, required_dates: bool, editor: Box<dyn E
     let mut store = Store::open(&db).unwrap();
     configure_project(&mut store, required_dates);
     drop(store);
-    let app = App::open_with_editor(&db, Some("key = NTTTASK-999".into()), GraphicsPreference::Off, Lang::En, editor).unwrap();
+    let app = App::open_with_editor(&db, Some("key = TASK-999".into()), GraphicsPreference::Off, Lang::En, editor).unwrap();
     (temp, db, app)
 }
 
@@ -402,7 +402,7 @@ fn template_follows_type_until_description_is_edited_and_prefilled_type_uses_its
     assert!(screen(&app, 80, 24).contains("Description: 2 lines · edited"));
     app.handle_key(Key::Char('y')).unwrap();
     assert_eq!(
-        Store::open(&db).unwrap().issue("NTTTASK-1", false, false).unwrap().description,
+        Store::open(&db).unwrap().issue("TASK-1", false, false).unwrap().description,
         "Bug template\nedited"
     );
 }
@@ -446,7 +446,7 @@ fn required_description_warns_only_when_blank_and_focuses_description() {
         .unwrap();
     let mut blank = App::open_with_editor(
         &db,
-        Some("key = NTTTASK-999".into()),
+        Some("key = TASK-999".into()),
         GraphicsPreference::Off,
         Lang::En,
         Box::new(NoopEditor),
@@ -468,7 +468,7 @@ fn required_description_treats_whitespace_only_template_as_blank() {
         .unwrap()
         .set_required_fields(PROJECT, "TASK", &["description".into()], true, "test")
         .unwrap();
-    let mut app = open(&db, "key = NTTTASK-999", Lang::En);
+    let mut app = open(&db, "key = TASK-999", Lang::En);
     open_create(&mut app);
     type_text(&mut app, "Whitespace body");
     app.handle_key(Key::Enter).unwrap();
@@ -556,7 +556,7 @@ fn candidate_fixture() -> (TempDir, std::path::PathBuf, App, Vec<String>) {
     let task = issue(&mut store, "TASK", "Implementation Alpha", Some(&epic));
     let bug = issue(&mut store, "BUG", "Beta regression", Some(&theme));
     drop(store);
-    let app = open(&db, "key = NTTTASK-999", Lang::En);
+    let app = open(&db, "key = TASK-999", Lang::En);
     (temp, db, app, vec![epic, theme, finished, task, bug])
 }
 
@@ -626,7 +626,7 @@ fn parent_arrows_and_enter_pick_without_creating() {
 fn parent_candidates_and_warning_leave_the_full_hint_visible_at_eighty_by_twenty_four() {
     let (_temp, _db, mut app, _keys) = candidate_fixture();
     focus_parent(&mut app);
-    type_text(&mut app, "NTTTASK-404");
+    type_text(&mut app, "TASK-404");
     app.handle_key(Key::Enter).unwrap();
     let shown = screen(&app, 80, 24);
     assert!(shown.contains("Parent does not exist"), "{shown}");
@@ -681,7 +681,7 @@ fn create_validation_rejects_date_order_invalid_dates_and_invalid_parent() {
     assert!(shown.contains("Start must not be after Due"), "{shown}");
     assert!(shown.contains("> Start: 2026-12-20"), "{shown}");
 
-    let mut invalid_date = open(&db, "key = NTTTASK-999", Lang::En);
+    let mut invalid_date = open(&db, "key = TASK-999", Lang::En);
     open_create(&mut invalid_date);
     type_text(&mut invalid_date, "Bad date");
     press(&mut invalid_date, &[Key::Tab, Key::Tab, Key::Tab, Key::Tab]);
@@ -693,15 +693,15 @@ fn create_validation_rejects_date_order_invalid_dates_and_invalid_parent() {
     assert!(shown.contains("Start must be YYYY-MM-DD"), "{shown}");
     assert!(shown.contains("> Start: 2026-02-30"), "{shown}");
 
-    let mut invalid_parent = open(&db, "key = NTTTASK-999", Lang::En);
+    let mut invalid_parent = open(&db, "key = TASK-999", Lang::En);
     open_create(&mut invalid_parent);
     type_text(&mut invalid_parent, "Bad parent");
     press(&mut invalid_parent, &[Key::Tab, Key::Tab, Key::Tab]);
-    type_text(&mut invalid_parent, "NTTTASK-404");
+    type_text(&mut invalid_parent, "TASK-404");
     invalid_parent.handle_key(Key::Enter).unwrap();
     let shown = screen(&invalid_parent, 100, 28);
     assert!(shown.contains("Parent does not exist"), "{shown}");
-    assert!(shown.contains("> Parent: NTTTASK-404"), "{shown}");
+    assert!(shown.contains("> Parent: TASK-404"), "{shown}");
     assert!(shown.contains("Bad parent"), "{shown}");
     assert_eq!(
         Store::open(&db)
@@ -719,7 +719,7 @@ fn confirmation_can_return_to_the_form_and_then_creates_exactly_once() {
     let mut store = Store::open(&db).unwrap();
     let epic = issue(&mut store, "EPIC", "Roadmap parent", None);
     drop(store);
-    let mut app = open(&db, "key = NTTTASK-999", Lang::En);
+    let mut app = open(&db, "key = TASK-999", Lang::En);
     open_create(&mut app);
     type_text(&mut app, "Confirmed issue");
     app.handle_key(Key::Tab).unwrap();
@@ -738,7 +738,7 @@ fn confirmation_can_return_to_the_form_and_then_creates_exactly_once() {
     let confirmation = screen(&app, 100, 28);
     assert!(confirmation.contains("Confirm issue creation"), "{confirmation}");
     for expected in [
-        "Project: NTTTASK",
+        "Project: TASK",
         "Type: BUG",
         "Priority: 必ずやる",
         "Summary: Confirmed issue",
@@ -764,7 +764,7 @@ fn confirmation_can_return_to_the_form_and_then_creates_exactly_once() {
     let store = Store::open(&db).unwrap();
     let listed = store.list_issues(&format!("project = {PROJECT}"), None, true).unwrap();
     assert_eq!(listed.total, 2);
-    let created = store.issue("NTTTASK-2", false, false).unwrap();
+    let created = store.issue("TASK-2", false, false).unwrap();
     assert_eq!(created.issue_type, "BUG");
     assert_eq!(created.priority.as_deref(), Some("必ずやる"));
     assert_eq!(created.parent.as_deref(), Some(epic.as_str()));
@@ -851,9 +851,9 @@ fn transitions_use_the_start_date_setting_of_the_ledger_written_to() {
             due: Some(None),
             ..Default::default()
         };
-        store.edit_issue("NTTTASK-1", input, "test").unwrap();
+        store.edit_issue("TASK-1", input, "test").unwrap();
     }
-    let start = |db: &Path| Store::open(db).unwrap().issue("NTTTASK-1", false, false).unwrap().start.unwrap();
+    let start = |db: &Path| Store::open(db).unwrap().issue("TASK-1", false, false).unwrap().start.unwrap();
     let mut app = ledger_app(data, "personal", Box::new(NoopEditor));
     super::support::tui_command(&mut app, "transition In Progress");
     assert_eq!(start(&personal), "2026-01-01");

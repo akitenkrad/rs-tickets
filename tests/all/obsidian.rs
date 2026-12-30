@@ -45,11 +45,11 @@ fn frontmatter_scan_accepts_list_scalar_and_inline_list_aliases_excludes_and_ded
     fs::create_dir_all(vault.join(".obsidian")).unwrap();
     fs::create_dir_all(vault.join(".git/objects")).unwrap();
     let mut store = Store::open(&db).unwrap();
-    store.create_project("MYTASK", "Tasks", "test").unwrap();
+    store.create_project("OLD", "Tasks", "test").unwrap();
     let old_key = store
         .create_issue(
             CreateIssueInput {
-                project: "MYTASK".into(),
+                project: "OLD".into(),
                 issue_type: "Task".into(),
                 summary: "Obsidian target".into(),
                 parent: None,
@@ -64,10 +64,10 @@ fn frontmatter_scan_accepts_list_scalar_and_inline_list_aliases_excludes_and_ded
         )
         .unwrap()
         .key;
-    store.rename_project("MYTASK", "TASK", None, "test").unwrap();
-    let key = old_key.replacen("MYTASK", "TASK", 1);
+    store.rename_project("OLD", "TASK", None, "test").unwrap();
+    let key = old_key.replacen("OLD", "TASK", 1);
 
-    fs::write(vault.join("One.md"), "---\ntickets:\n  - MYTASK-1\n---\n").unwrap();
+    fs::write(vault.join("One.md"), "---\ntickets:\n  - OLD-1\n---\n").unwrap();
     fs::write(vault.join("Two.md"), "---\ntickets: TASK-1\n---\n").unwrap();
     fs::write(vault.join("Three.md"), "---\ntickets: [OTHER-9, TASK-1]\n---\n").unwrap();
     fs::write(vault.join("Folder/Same.md"), "---\ntickets: TASK-1\n---\n").unwrap();

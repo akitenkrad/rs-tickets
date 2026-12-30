@@ -96,14 +96,15 @@ fn render(app: &App, width: u16, height: u16) -> String {
 }
 
 fn find(buffer: &Buffer, needle: &str) -> Option<(u16, u16)> {
-    find_from(buffer, needle, buffer.area.y)
-}
-
-fn find_from(buffer: &Buffer, needle: &str, start_y: u16) -> Option<(u16, u16)> {
-    for y in start_y..buffer.area.bottom() {
-        let line = (buffer.area.x..buffer.area.right()).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-        if let Some(column) = line.find(needle) {
-            return Some((u16::try_from(column).ok()?, y));
+    for y in buffer.area.y..buffer.area.bottom() {
+        let mut line = String::new();
+        let mut columns = Vec::new();
+        for x in buffer.area.x..buffer.area.right() {
+            columns.push((line.len(), x));
+            line.push_str(buffer[(x, y)].symbol());
+        }
+        if let Some(offset) = line.find(needle) {
+            return columns.into_iter().find(|(byte, _)| *byte == offset).map(|(_, x)| (x, y));
         }
     }
     None
@@ -700,9 +701,14 @@ fn calendar_styles_overdue_today_and_done_and_periodic_reload_updates_rows() {
     assert_eq!(buffer[(overdue_x, overdue_y)].fg, Color::Red);
     let (done_x, done_y) = find(&buffer, &done.key).unwrap();
     assert!(buffer[(done_x, done_y)].modifier.contains(Modifier::DIM));
+    // The single-day issue is in the first lane, just below its date.
+    let today_y = done_y - 1;
     let day = today.day().to_string();
-    let (today_x, today_y) = find_from(&buffer, &day, 2).unwrap();
-    assert!(buffer[(today_x, today_y)].modifier.contains(Modifier::BOLD | Modifier::REVERSED));
+    let label = (done_x..done_x + u16::try_from(day.len()).unwrap())
+        .map(|x| buffer[(x, today_y)].symbol())
+        .collect::<String>();
+    assert_eq!(label, day);
+    assert!(buffer[(done_x, today_y)].modifier.contains(Modifier::BOLD | Modifier::REVERSED));
 
     let mut outside = Store::open(&db).unwrap();
     let added = create(&mut outside, "added outside", Some(today), Some(today));
