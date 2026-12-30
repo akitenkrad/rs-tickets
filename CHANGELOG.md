@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.1] - 2026-12-30
 
 ### Added
 
@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Linked lifecycle commands validate every side and can resume interrupted
   creates with the same sprint UIDs and dates. Group membership stays in
   local `sprint-groups.toml`. Each ledger keeps its own goals and issues.
+  `unlink --force` discards a pending creation, and `groups --all` includes
+  finished groups.
 - `points.suggest.external` can disable external estimation for a ledger
   in the CLI and TUI. Invalid or unreadable configuration blocks sending.
 - `sprint complete --carry-over new` creates the next sprint. The next
@@ -84,26 +86,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `create.default_due` counted from today instead of leaving it empty. Due
   still follows Start once a Start is entered.
 
-### Fixed
-
-- Re-running `sprint create --stores` without a start date creates another
-  group after the previous creation finishes. Unlinking removes groups with
-  fewer than two sides. Use `unlink --force` to discard a pending creation
-  and `groups --all` to include finished groups.
-- `sprint create --stores` で開始日を省略すると，前回の作成完了後は新しい組を
-  作ります．解除後に側が 2 つ未満の組は削除します．作成予定は `unlink --force` で
-  取り消せます．終了済みの組は `groups --all` で表示します．
-
 ### Security
 
-- Sync and clone reject commits that track a top-level `local` entry in any
-  letter case. `sync verify` warns if the current HEAD already tracks it.
-  Point suggestion commands and guide settings come from shared configuration.
-  Model names starting with `-` are rejected.
-- 同期と clone は，大文字小文字を問わず最上位の `local` を追跡するコミットを
-  拒否します．手元の HEAD がすでに追跡していれば，`sync verify` が警告します．
-  見積もりの外部コマンドと基準ファイルの設定は共有設定から読み込みます．
-  `-` で始まるモデル名は拒否します．
+- Upgrade from 0.3.0 and earlier if anyone else can push to a ledger's remote.
+  A remote that tracked a top-level `local` entry could replace this machine's
+  own settings for that ledger. Sync and clone now reject such commits,
+  whatever the letter case, and `sync verify` warns if the current HEAD already
+  tracks one.
+- The command and guide settings of `points suggest` are read only from the
+  shared configuration, never from a ledger's own. Model names starting with
+  `-` are rejected.
 
 ## [0.3.0] - 2026-12-14
 
@@ -217,6 +209,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - First release.
 
+[0.3.1]: https://github.com/akitenkrad/rs-tickets/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/akitenkrad/rs-tickets/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/akitenkrad/rs-tickets/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/akitenkrad/rs-tickets/compare/v0.1.0...v0.1.1
